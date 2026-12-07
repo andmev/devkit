@@ -8,6 +8,8 @@ Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_unhappy.py; changes:
   answer) and "strength_score" (the expected level, 0.0 to 2.0). Score type docs:
   https://docs.typesafe.ai/primitives/score
 - removed the KIT_CODEX_REVIEW guard (v1 kit-codex only).
+- sends nothing when the project's AGENTS.md "Permissions" section denies Jev (devkit D19),
+  the same switch as jev_router.py (devkitlib.jev_denied).
 - the work after the fork is in handle(), so that tests can call it without a fork.
 
 Positive results go to ~/.claude/feedback/unhappy.jsonl for the `learn` skill. The file and
@@ -16,6 +18,9 @@ The hook never blocks the prompt: it forks, the parent exits 0 at once, and all 
 The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
 """
 import json, os, re, subprocess, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import devkitlib  # noqa: E402
 
 THRESHOLD = 0.8
 LOG_DIR = os.path.expanduser("~/.claude/feedback")
@@ -123,6 +128,8 @@ def classify(prompt: str, key: str) -> tuple:
 
 def handle(event: dict) -> None:
     """The work of the forked child. May raise; the caller is silent."""
+    if devkitlib.jev_denied(event.get("cwd") or os.getcwd()):
+        return                          # project denies Jev (D19): send nothing
     key = api_key()
     if len(key) < 20 or " " in key:   # not an API key: never send it
         return

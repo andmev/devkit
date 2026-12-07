@@ -61,6 +61,18 @@ class UnhappyTest(unittest.TestCase):
         with open(path) as f:
             return [json.loads(line) for line in f]
 
+    # --- project switch (D19) -----------------------------------------------
+
+    def test_agents_md_deny_sends_nothing(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+            f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n")
+        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
+            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op.assert_not_called()
+        self.assertEqual(self.records(), [])
+
     # --- request shape -----------------------------------------------------
 
     def test_one_request_with_both_questions(self):
