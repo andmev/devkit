@@ -23,7 +23,7 @@ claude plugin install devkit@devkit
    that you can change item by item. Finds the base branch and test commands. Writes the
    `AGENTS.md` "Permissions" and "devkit" sections, `.claude/settings.json` rules and
    `.claude/rules/testing.md` (local-only mode: `CLAUDE.local.md` and
-   `.claude/settings.local.json`). Enables devkit for this project only.
+   `.claude/settings.local.json`). Its `## devkit` section turns devkit on for this project; without it the hooks do nothing.
 2. `/devkit:brainstorm`: questions one at a time, options with pros and cons.
 3. `/devkit:plan`: a plan in `docs/plans/` with `### Task N` and `- [ ]` boxes, validation commands
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
@@ -42,7 +42,7 @@ claude plugin install devkit@devkit
 | `backlog` | cc-thingz workflow/backlog | used by itself during a task; writes into the task branch |
 | `ask-codex` | cc-thingz thinking-tools/ask-codex | Codex effort high; no polling |
 | `learn` | cc-thingz learn + v1 learn | unhappy events -> deny rule / dated rule / memory note; only stricter, never looser |
-| `setup` | own | one question (personal or work), permissions preset, project-scope activation |
+| `setup` | own | one question (personal or work), permissions preset, activation by the `## devkit` section |
 
 ## Hooks
 

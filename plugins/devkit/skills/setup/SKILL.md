@@ -1,9 +1,9 @@
 ---
 name: setup
-description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, writes the "Permissions" and "devkit" sections of AGENTS.md (or CLAUDE.local.md in local-only mode), .claude/settings.json (or settings.local.json) deny/ask rules and .claude/rules/testing.md, and enables devkit for this project. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project where neither AGENTS.md nor CLAUDE.local.md has a "## devkit" section.
+description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, writes the "Permissions" and "devkit" sections of AGENTS.md (or CLAUDE.local.md in local-only mode), .claude/settings.json (or settings.local.json) deny/ask rules and .claude/rules/testing.md. The "devkit" section turns devkit on for this project. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project where neither AGENTS.md nor CLAUDE.local.md has a "## devkit" section.
 ---
 
-# Setup: one question, a preset, project activation
+# Setup: one question, a preset, activation by the devkit section
 
 Ask one question, apply the preset, record it. Speak the user's language; write files in
 English. Deny rules block in every permission mode
@@ -128,14 +128,11 @@ values with the table in step 3). Remove only these from the settings file, then
 rules. Keep the self-protect rules and all other rules. If a deny rule blocks the write, do
 not try other write paths: show the full new JSON and tell the user to paste it.
 
-## 5. Activate devkit for this project
+## 5. Activation
 
-devkit works only in projects where setup ran. Run `claude plugin enable devkit@devkit
---scope project` (mode `local only`: `--scope local`). The CLI writes `enabledPlugins` to the
-settings file; this is not an agent edit. Then run `claude plugin list`. If devkit shows
-`Scope: user` and enabled, tell the user once that devkit should be disabled globally with
-`claude plugin disable devkit@devkit --scope user`. Run it only after the user says yes: it
-changes the global setup.
+devkit is enabled globally, but its hooks do nothing in a project until the `## devkit` section
+exists (D27). The section you wrote in step 4 turns devkit on for this project. Do not change
+plugin scopes.
 
 ## 6. Report
 
