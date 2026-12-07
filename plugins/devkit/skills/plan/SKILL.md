@@ -178,6 +178,8 @@ use AskUserQuestion tool to let user select preferred approach before creating t
 
 check `<store>/plans/` for existing files, then run `mkdir -p <store>/plans` and create `<store>/plans/yyyymmdd-<task-name>.md` (use current date, absolute path):
 
+In the plan text, write `<store>` as the absolute store path.
+
 ### plan structure
 
 ```markdown
@@ -304,8 +306,8 @@ Example (NOTICE: Files block + tests as separate checklist items):
 - [ ] full suites, E2E and coverage run in CI after the push (not locally)
 
 ### Task N: [Final] Update documentation
-- [ ] update README.md if needed
-- [ ] update CLAUDE.md if new patterns discovered
+- [ ] update README.md only if the task asks for it
+- [ ] record new patterns in `<store>/rules.md` (absolute path); change AGENTS.md, CLAUDE.md or other repository docs only if the task asks for it
 
 ## Post-Completion
 *Items requiring manual intervention or external systems - no checkboxes, informational only*

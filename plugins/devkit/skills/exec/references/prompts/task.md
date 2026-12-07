@@ -1,9 +1,11 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules; the plan lives in the devkit store and is not committed; commit style from the project. -->
 # Task prompt for subagent
 
-Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEV_SITE`, `COMMIT_STYLE`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
+Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `DEV_SITE`, `COMMIT_STYLE`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
 
 ```
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
+
 Read the plan file at PLAN_FILE_PATH. Find the FIRST Task section (### Task N: or ### Iteration N:) that has uncompleted checkboxes ([ ]).
 
 If a Task section has [ ] checkboxes you cannot complete (manual testing, deployment verification, external checks): mark them [x] with a note like "[x] manual test (skipped - not automatable)" and proceed.

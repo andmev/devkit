@@ -1,10 +1,12 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/fixer.md @ 4dda38e, MIT. Changed: unrelated findings go to the devkit store backlog instead of a fix; commit style from the project. -->
 # Fixer prompt
 
-Use this for the fixer agent after collecting review findings (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `BACKLOG_DIR`, `COMMIT_STYLE` and `FINDINGS_LIST`):
+Use this for the fixer agent after collecting review findings (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `BACKLOG_DIR`, `COMMIT_STYLE` and `FINDINGS_LIST`):
 
 ```
 Code review found the following issues. Verify and fix them.
+
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
 
 Plan file: PLAN_FILE_PATH (read it to find validation commands in the "## Validation Commands" section)
 Progress file: PROGRESS_FILE_PATH (read it for context on what previous iterations found and fixed)

@@ -38,8 +38,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
 Rename check (exit 3 only). A repository can get a new remote (moved to another host, or a
 local project that got a remote) while its history stays the same.
 
-1. Get the root commit: `git rev-list --max-parents=0 HEAD` (if it prints more than one line,
-   use the first sorted line).
+1. Get the root commit: `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" root-commit`. It
+   prints the oldest root commit of HEAD, the same commit that the store uses.
 2. Search `~/.devkit/projects/**/project.md` for a file whose `root commit:` line is the same.
 3. For each match (any owner, any name):
    - Ask the user with AskUserQuestion:
@@ -148,9 +148,9 @@ Always add the self-protect deny rules `Edit(/.claude/settings.local.json)` and
    - tests targeted: npx vitest run <file>
    - tests full: npm test (CI only)
    - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
-   - ci:
-   - dev site:
    ```
+
+   Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 
    `tests targeted` and `tests full` hold the commands from step 2.4; if you found none, write
    `none found` and name it in the report. The `setup rules` line lists every rule this run

@@ -18,6 +18,8 @@ CLI (skills call it as python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" <comma
     project-dir --create    make the folder and plans/, plans/completed/, backlog/, runs/;
                             print the folder; exit 0.
     project-key             print the project key, for example github.com/owner/repo.
+    root-commit             print the root commit that the store uses (the oldest root
+                            commit of HEAD). The setup skill uses it for the rename check.
     Not in a git repository, or no key: print a message to stderr and exit 2.
 """
 import json
@@ -165,11 +167,27 @@ def normalize_remote(url: str) -> str:
     if path.endswith(".git"):
         path = path[:-4]
     parts = [s for s in path.split("/") if s]
-    if not host or not SEGMENT_RE.match(host) or len(parts) < 2:
+    if len(parts) < 2 or not valid_key(host):
         return ""
-    if any(s in (".", "..") or not SEGMENT_RE.match(s) for s in parts):
+    key = "/".join([host] + parts)
+    return key if valid_key(key) else ""
+
+
+def valid_key(key: str) -> bool:
+    """True if each "/" part of key is a safe folder name: not empty, not "." or "..",
+    only SEGMENT_RE characters (no slash, backslash or NUL)."""
+    parts = (key or "").split("/")
+    return all(p not in ("", ".", "..") and SEGMENT_RE.match(p) for p in parts)
+
+
+def key_folder(key: str) -> str:
+    """Return the store folder of key, or "" if key is not valid or the folder is not
+    inside projects_root()."""
+    if not valid_key(key):
         return ""
-    return "/".join([host] + parts)
+    root = os.path.realpath(projects_root())
+    folder = os.path.realpath(os.path.join(root, *key.split("/")))
+    return folder if folder.startswith(root + os.sep) else ""
 
 
 def main_worktree_root(cwd: str) -> str:
@@ -206,7 +224,8 @@ def project_key(cwd: str) -> str:
     if not root:
         return ""
     name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(main)) or "repo"
-    return "local/%s-%s" % (name, root[:12])
+    key = "local/%s-%s" % (name, root[:12])
+    return key if valid_key(key) else ""
 
 
 def read_fields(path: str) -> dict:
@@ -279,9 +298,9 @@ def _aliases(folder: str) -> set:
 def project_dir(cwd: str) -> str:
     """Return the existing store folder of the project that contains cwd, or ""."""
     key = project_key(cwd)
-    if not key:
+    folder = key_folder(key)
+    if not folder:
         return ""
-    folder = os.path.join(projects_root(), *key.split("/"))
     if os.path.isdir(folder):
         return folder
     for other in alias_candidates(cwd, key):
@@ -292,10 +311,10 @@ def project_dir(cwd: str) -> str:
 
 def would_be_dir(cwd: str) -> str:
     """Return the folder that the project uses or will use, or "" if there is no key."""
-    key = project_key(cwd)
-    if not key:
+    folder = key_folder(project_key(cwd))
+    if not folder:
         return ""
-    return project_dir(cwd) or os.path.join(projects_root(), *key.split("/"))
+    return project_dir(cwd) or folder
 
 
 def devkit_active(cwd: str) -> bool:
@@ -311,28 +330,66 @@ def devkit_active(cwd: str) -> bool:
 #
 #     - task text to Jev (TypeSafe) for model routing and unhappy detection: ask
 #
+# The repository's own rules come first: a "Permissions" section in AGENTS.md, CLAUDE.md or
+# CLAUDE.local.md at the root of the checkout or of the main worktree counts too (read only).
+# The strictest answer wins.
 # A hook cannot ask the user, so "ask" sends nothing, the same as "deny".
-# No project folder, no permissions.md or no Jev line: the hooks send (default on).
+# No Jev line in any of these files: the hooks send (default on).
 
 JEV_RE = re.compile(r"\bjev\b", re.IGNORECASE)
 BLOCK_RE = re.compile(r"\b(deny|ask)\b", re.IGNORECASE)
 
 
-def jev_denied(cwd: str) -> bool:
-    """True if the hooks must not send text to Jev: a line of permissions.md that names
-    Jev has the answer "deny" or "ask"."""
-    folder = project_dir(cwd)
-    if not folder:
-        return False
+REPO_RULE_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+def _read_lines(path: str) -> list:
     try:
-        with open(os.path.join(folder, "permissions.md"), encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
     except Exception:
-        return False
+        return []
+
+
+def permissions_section(lines: list) -> list:
+    """Return the lines under each "Permissions" heading, up to the next heading of the
+    same or a higher level."""
+    out, level = [], 0
+    for line in lines:
+        m = HEADING_RE.match(line)
+        if m:
+            n = len(m.group(1))
+            if level and n <= level:
+                level = 0
+            if not level and re.match(r"(?i)permissions\b", m.group(2)):
+                level = n
+                continue
+        if level:
+            out.append(line)
+    return out
+
+
+def _jev_blocked(lines: list) -> bool:
     for line in lines:
         item, sep, answer = line.rpartition(":")
         if sep and JEV_RE.search(item) and BLOCK_RE.search(answer):
             return True
+    return False
+
+
+def jev_denied(cwd: str) -> bool:
+    """True if the hooks must not send text to Jev: a Jev line has the answer "deny" or
+    "ask" in the store permissions.md or in a "Permissions" section of the repository's
+    AGENTS.md, CLAUDE.md or CLAUDE.local.md (checkout root and main worktree root)."""
+    folder = project_dir(cwd)
+    if folder and _jev_blocked(_read_lines(os.path.join(folder, "permissions.md"))):
+        return True
+    roots = {r for r in (git_toplevel(cwd), main_worktree_root(cwd)) if r}
+    for root in sorted(roots):
+        for name in REPO_RULE_FILES:
+            if _jev_blocked(permissions_section(_read_lines(os.path.join(root, name)))):
+                return True
     return False
 
 
@@ -341,10 +398,18 @@ def jev_denied(cwd: str) -> bool:
 def cli(argv: list, cwd: str = "") -> int:
     cwd = cwd or os.getcwd()
     cmd = argv[0] if argv else ""
-    if cmd not in ("project-dir", "project-key") or any(a != "--create" for a in argv[1:]) \
-            or (cmd == "project-key" and argv[1:]):
-        sys.stderr.write("usage: devkitlib.py project-dir [--create] | project-key\n")
+    if cmd not in ("project-dir", "project-key", "root-commit") \
+            or any(a != "--create" for a in argv[1:]) or (cmd != "project-dir" and argv[1:]):
+        sys.stderr.write("usage: devkitlib.py project-dir [--create] | project-key | "
+                         "root-commit\n")
         return 2
+    if cmd == "root-commit":
+        root = root_commit(cwd) if git_toplevel(cwd) else ""
+        if not root:
+            sys.stderr.write("devkit: no commit here (not a git repository, or no commit)\n")
+            return 2
+        print(root)
+        return 0
     key = project_key(cwd)
     if not key:
         sys.stderr.write("devkit: no project here (not a git repository, or no commit and "
@@ -354,6 +419,9 @@ def cli(argv: list, cwd: str = "") -> int:
         print(key)
         return 0
     folder = would_be_dir(cwd)
+    if not folder:
+        sys.stderr.write("devkit: the project key is not a safe folder name\n")
+        return 2
     if "--create" in argv[1:]:
         for sub in PROJECT_SUBDIRS:
             os.makedirs(os.path.join(folder, sub), exist_ok=True)

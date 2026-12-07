@@ -35,9 +35,43 @@ class NormalizeRemoteTest(unittest.TestCase):
     def test_no_host_or_bad_path_gives_no_key(self):
         for url in ("", "/srv/git/repo.git", "file:///srv/git/repo.git", "../other",
                     "https://github.com/Repo", "https://github.com/../etc/passwd",
-                    "git@host:owner/../x"):
+                    "git@host:owner/../x", "ssh://git@../owner/repo.git",
+                    "ssh://git@./owner/repo.git", "git@..:owner/repo.git",
+                    "https://github.com/Owner/Re%00po"):
             with self.subTest(url=url):
                 self.assertEqual(devkitlib.normalize_remote(url), "")
+
+
+class KeyFolderTest(unittest.TestCase):
+    def setUp(self):
+        self.home = use_store(self)
+
+    def test_valid_key(self):
+        self.assertTrue(devkitlib.valid_key("github.com/Owner/Repo"))
+        for key in ("", "../owner/repo", "host//repo", "host/./repo", "host/a\\b",
+                    "host/a\x00b", "/host/repo", "host/repo/", "host/a b"):
+            with self.subTest(key=key):
+                self.assertFalse(devkitlib.valid_key(key))
+                self.assertEqual(devkitlib.key_folder(key), "")
+
+    def test_folder_is_inside_projects_root(self):
+        root = os.path.realpath(devkitlib.projects_root())
+        self.assertEqual(devkitlib.key_folder("github.com/Owner/Repo"),
+                         os.path.join(root, "github.com", "Owner", "Repo"))
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        os.makedirs(os.path.join(root, "evil.com"))
+        os.symlink(outside, os.path.join(root, "evil.com", "owner"))
+        self.assertEqual(devkitlib.key_folder("evil.com/owner/repo"), "")
+
+    def test_cli_create_refuses_bad_remote(self):
+        d = make_repo(remote="ssh://git@../owner/repo.git")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        p = subprocess.run([sys.executable, LIB, "project-dir", "--create"], cwd=d,
+                           capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0)          # no remote key: the local key is used
+        self.assertTrue(p.stdout.startswith(os.path.join(self.home, "projects", "local") + os.sep))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "owner")))
 
 
 class ProjectKeyTest(unittest.TestCase):
@@ -212,9 +246,34 @@ class JevDeniedTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, other, ignore_errors=True)
         self.assertFalse(devkitlib.jev_denied(other))
 
-    def test_repository_files_are_ignored(self):
-        write(os.path.join(self.repo, "AGENTS.md"), "## Permissions\n- Jev: deny\n")
+    def test_repository_permissions_section_counts(self):
+        for name in ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"):
+            with self.subTest(name=name):
+                path = os.path.join(self.repo, name)
+                write(path, "# Rules\n## Permissions\n- task text to Jev: deny\n")
+                self.assertTrue(devkitlib.jev_denied(self.repo))
+                write(path, "## Permissions\n- Jev: ask\n")
+                self.assertTrue(devkitlib.jev_denied(self.repo))
+                os.remove(path)
         self.assertFalse(devkitlib.jev_denied(self.repo))
+
+    def test_strictest_answer_wins(self):
+        write(os.path.join(self.repo, "AGENTS.md"), "## Permissions\n- Jev: deny\n")
+        self.assertTrue(self.denied("- Jev: allow\n"))
+        write(os.path.join(self.repo, "AGENTS.md"), "## Permissions\n- Jev: allow\n")
+        self.assertTrue(self.denied("- Jev: deny\n"))
+        self.assertFalse(self.denied("- Jev: allow\n"))
+
+    def test_jev_line_outside_permissions_section_does_not_count(self):
+        write(os.path.join(self.repo, "AGENTS.md"),
+              "## Notes\n- Jev: deny\n## Permissions\n- push: deny\n## Other\n- Jev: ask\n")
+        self.assertFalse(devkitlib.jev_denied(self.repo))
+
+    def test_main_worktree_rules_count_in_linked_worktree(self):
+        wt = os.path.join(self.repo, ".claude", "worktrees", "y")
+        git(self.repo, "worktree", "add", "-q", wt, "-b", "y")
+        write(os.path.join(self.repo, "CLAUDE.local.md"), "## Permissions\n- Jev: deny\n")
+        self.assertTrue(devkitlib.jev_denied(wt))
 
     def test_linked_worktree_reads_same_file(self):
         wt = os.path.join(self.repo, ".claude", "worktrees", "x")
@@ -238,6 +297,12 @@ class CliTest(unittest.TestCase):
         p = self.run_cli("project-key")
         self.assertEqual((p.returncode, p.stdout), (0, "github.com/Owner/Repo\n"))
 
+    def test_root_commit(self):
+        p = self.run_cli("root-commit")
+        self.assertEqual((p.returncode, p.stdout.strip()),
+                         (0, devkitlib.root_commit(self.repo)))
+        self.assertRegex(p.stdout.strip(), r"^[0-9a-f]{40}$")
+
     def test_project_dir_inactive_then_create_then_active(self):
         p = self.run_cli("project-dir")
         self.assertEqual((p.returncode, p.stdout), (3, self.folder + "\n"))
@@ -259,7 +324,10 @@ class CliTest(unittest.TestCase):
         for args in (("project-dir",), ("project-key",)):
             p = self.run_cli(*args, cwd=plain)
             self.assertEqual((p.returncode, p.stdout), (2, ""), args)
-        for args in ((), ("nope",), ("project-dir", "--force"), ("project-key", "--create")):
+        p = self.run_cli("root-commit", cwd=plain)
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        for args in ((), ("nope",), ("project-dir", "--force"), ("project-key", "--create"),
+                     ("root-commit", "--create")):
             self.assertEqual(self.run_cli(*args).returncode, 2, args)
 
 
