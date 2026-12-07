@@ -5,6 +5,8 @@ allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, Skill, AskUserQuestio
 ---
 <!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading. -->
 
+Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
+
 # Brainstorm
 
 Turn ideas into designs through collaborative dialogue before implementation.
@@ -59,7 +61,11 @@ Do not present entire design at once. Incremental validation catches misundersta
 
 ### Phase 4: Next Steps
 
-After design is validated, use AskUserQuestion tool:
+After design is validated, select the plan mode:
+- `full` — the default. Use it for a complex or risky task.
+- `short` — use it when the brainstorm showed that the task is small (few files, one clear approach, no risky area). Tell the user: "The brainstorm shows that this task is small, so I use the plan skill in short mode."
+
+Then use AskUserQuestion tool:
 
 ```json
 {
@@ -67,18 +73,16 @@ After design is validated, use AskUserQuestion tool:
     "question": "Design looks complete. What's next?",
     "header": "Next step",
     "options": [
-      {"label": "Write plan", "description": "Create docs/plans/yyyymmdd-<task-name>.md with implementation steps via /devkit:plan"},
-      {"label": "Plan mode", "description": "Enter plan mode for structured implementation planning"},
-      {"label": "Start now", "description": "Begin implementing directly"}
+      {"label": "Write plan", "description": "Create docs/plans/yyyymmdd-<task-name>.md with implementation steps via /devkit:plan (full or short mode)"},
+      {"label": "Quick plan", "description": "The design is small: write a one-task plan via /devkit:plan quick and run /devkit:exec"}
     ],
     "multiSelect": false
   }]
 }
 ```
 
-- **Write plan**: invoke `/devkit:plan` command to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan command has full context without re-asking questions
-- **Plan mode**: uses EnterPlanMode tool for detailed planning with user approval workflow
-- **Start now**: proceeds directly if design is simple enough
+- **Write plan**: invoke `/devkit:plan full <task>` (or `/devkit:plan short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a `risky` route, the session guide also runs `ask-codex` on the plan before approval
+- **Quick plan**: invoke `/devkit:plan quick <task>`. Code changes always go through `/devkit:exec` (task subagent, review, Codex loop, PR), even when the design is simple.
 
 ## Key Principles
 

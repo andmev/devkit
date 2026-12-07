@@ -11,6 +11,7 @@ needs it, for example "do performance testing" -> `performance.md`, "review auth
 | `security.md` | auth, input, secrets, data exposure |
 | `performance.md` | measure first; SQL, server hot path and bundle rules |
 | `idempotency.md` | side effects that can run twice (retries, webhooks) |
+| `routing.md` | the route of each prompt; the exception: the SessionStart hook loads it in every session (D28) |
 | `sources.md` | where the rules come from (5 repos, commits, licenses) |
 
 `cc-thingz-LICENSE` is the MIT license of the files copied from umputun/cc-thingz (see NOTICE).

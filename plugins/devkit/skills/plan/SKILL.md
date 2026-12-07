@@ -1,10 +1,12 @@
 ---
 name: plan
-description: Create a structured implementation plan in docs/plans/ with interactive context gathering. Use when the user asks to plan a feature, fix, refactor or migration, or after a brainstorm. Offers review (plan-review agent or codex) and hands off to /devkit:exec.
-argument-hint: describe the feature or task to plan
+description: Create a structured implementation plan in docs/plans/ with interactive context gathering. Use when the user asks to plan a feature, fix, refactor or migration, or after a brainstorm. Three modes - quick (no questions, straight to exec), short (up to 3 questions, then approval) and full (default - questions, options, review, approval). Hands off to /devkit:exec.
+argument-hint: "[quick|short|full] describe the feature or task to plan"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion, Task, EnterPlanMode, TaskCreate, TaskUpdate, TaskList
 ---
 <!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a git diff loop; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
+
+Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
 Reference rules: when the plan needs them, read the matching file in
 `${CLAUDE_PLUGIN_ROOT}/references/` (planning.md for criteria, slices and rollback; security.md,
@@ -12,6 +14,40 @@ performance.md and others when the task touches that area). They are not loaded 
 # Implementation Plan Creation
 
 create an implementation plan in `docs/plans/yyyymmdd-<task-name>.md` with interactive context gathering.
+
+## Modes
+
+This skill has three modes. The caller selects the mode. The devkit session guide selects it from the
+`devkit route: <class>` line: `simple` gives `quick`, `medium` gives `short`, `complex` and `risky`
+give `full`. A user can also select it: when the first word of the arguments is `quick`, `short` or
+`full`, use that mode and remove the word from the task text. If no mode is given, use `full`.
+
+| Step | quick | short | full |
+|------|-------|-------|------|
+| step 0: context | yes | yes | yes |
+| step 1: questions | no | at most 3, one at a time | yes, all 5 |
+| step 1.5: approaches | no | no | yes |
+| step 2: plan file | yes | yes | yes |
+| step 3: next steps | hand off to exec at once | short summary, then approve or change | review options, then approval |
+
+All modes write the same plan format (step 2). `/devkit:exec` runs a plan from each mode in the same
+way. The execution and the reviews in exec are always the full pipeline.
+
+**quick mode:**
+- Do not ask questions. Do not show approaches. Do not offer a review. Do not ask for approval.
+- Use the defaults: the goal is the task text, the testing approach is "Regular", the title comes from the task text.
+- Write ONE task in Implementation Steps. Write more tasks only when one task cannot hold the change (for example, two independent parts that each need their own tests).
+- Each task has its tests and the validation commands (the targeted test command from `.claude/rules/testing.md`, else the project test command).
+- Keep the two trailing tasks (verify acceptance criteria, update documentation). Keep sections short: write "n/a" for a section that does not apply.
+- Then go to step 3 (quick).
+
+**short mode:**
+- Ask at most 3 focused questions, one at a time, with AskUserQuestion. Select the questions that remove the largest doubts (usually goal, scope and constraints). Do not ask a question when the context already gives the answer.
+- Skip step 1.5. If a problem has no clear approach, select the recommended option and write it in Solution Overview.
+- Testing approach: "Regular", unless the user asked for TDD.
+- Then go to step 3 (short).
+
+**full mode:** do all steps below as written.
 
 ## step 0: parse intent and gather context
 
@@ -55,6 +91,8 @@ before asking questions, understand what the user is working on:
 
 ## step 1: present context and ask focused questions
 
+(full mode. short mode: at most 3 questions, see "Modes". quick mode: skip this step.)
+
 show the discovered context, then ask questions **one at a time** using the AskUserQuestion tool:
 
 "based on your request, i found: [context summary]"
@@ -84,6 +122,8 @@ show the discovered context, then ask questions **one at a time** using the AskU
 after all questions answered, synthesize responses into plan context.
 
 ## step 1.5: explore approaches
+
+(full mode only. Skip it in quick and short mode.)
 
 once the problem is understood, propose implementation approaches:
 
@@ -267,7 +307,30 @@ Example (NOTICE: Files block + tests as separate checklist items):
 
 after creating the file, tell user: "created plan: `docs/plans/yyyymmdd-<task-name>.md`"
 
-then use AskUserQuestion:
+**quick mode:** do not ask anything. Do not commit the plan (see "Plan commit rule" below). Invoke
+`/devkit:exec <plan-file-path>` at once.
+
+**short mode:** show a short summary of the plan (at most 8 lines: goal, tasks by title, the
+validation commands). Then use AskUserQuestion:
+
+```json
+{
+  "questions": [{
+    "question": "Approve the plan, or change it?",
+    "header": "Plan",
+    "options": [
+      {"label": "Approve", "description": "Run /devkit:exec on this plan"},
+      {"label": "Change", "description": "Tell me what to change; I update the plan and ask again"}
+    ],
+    "multiSelect": false
+  }]
+}
+```
+
+- **Approve**: do not commit the plan. Invoke `/devkit:exec <plan-file-path>`.
+- **Change**: apply the changes to the plan file, show the summary again and ask again.
+
+**full mode:** use AskUserQuestion:
 
 ```json
 {
@@ -307,22 +370,7 @@ then use AskUserQuestion:
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with AskUserQuestion, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
-- **Implement**: do not commit the plan (see "Plan commit rule" below), then ask implementation mode:
-  ```json
-  {
-    "questions": [{
-      "question": "Implementation mode?",
-      "header": "Mode",
-      "options": [
-        {"label": "Interactive", "description": "Implement task by task in this session"},
-        {"label": "Autonomous", "description": "Run /devkit:exec for autonomous execution with reviews"}
-      ],
-      "multiSelect": false
-    }]
-  }
-  ```
-  - **Interactive**: begin implementing task 1 interactively in this session. Commit the plan file together with the first task commit on the feature branch. Use TodoWrite tool to track progress and mark todos completed immediately (do not batch)
-  - **Autonomous**: invoke `/devkit:exec <plan-file-path>` for autonomous execution with multi-phase review
+- **Implement**: do not commit the plan (see "Plan commit rule" below). Invoke `/devkit:exec <plan-file-path>` at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
 - **Done**: do not commit the plan, stop.
 
 **Plan commit rule.** This skill never commits the plan. The plan file stays uncommitted where it was written. Reason: `/devkit:exec` makes its worktree from `origin/<base>`, which never has a local commit of the base branch. exec copies the plan into its worktree and commits it there as the first commit of the feature branch.
@@ -372,9 +420,10 @@ this ensures each task is solid before building on top of it.
 
 ## key principles
 
+- **mode decides the questions** - quick asks nothing, short asks at most 3, full asks all (see "Modes")
 - **one question at a time** - do not overwhelm user with multiple questions in a single message
 - **multiple choice preferred** - easier to answer than open-ended when possible
 - **DRY, YAGNI ruthlessly** - avoid unnecessary duplication and features, keep scope minimal (but prefer duplication over premature abstraction when it reduces coupling)
 - **lead with recommendation** - have an opinion, explain why, but let user decide
-- **explore alternatives** - always propose 3 options for each unclear problem before settling (unless obvious)
+- **explore alternatives** - in full mode, always propose 3 options for each unclear problem before settling (unless obvious)
 - **duplication vs abstraction** - when code repeats, ask user: prefer duplication (simpler, no coupling) or abstraction (DRY but adds complexity)? explain trade-offs before deciding

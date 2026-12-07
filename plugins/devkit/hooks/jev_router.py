@@ -6,7 +6,7 @@ Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_router.py; changes:
   router is ON unless the "Permissions" section of the project's AGENTS.md or
   CLAUDE.local.md answers "deny" or "ask" for Jev. A hook cannot ask, so "ask" sends
   nothing. See devkitlib.jev_denied().
-- the secret patterns are in devkitlib.SECRET_PATTERNS (shared with jev_unhappy.py).
+- the secret patterns are in devkitlib.SECRET_PATTERNS (shared with jev_prompt.py).
 - removed the Codex spawn_agent path: it needed the v1 kit Codex role files
   (plugins/kit/codex/agents, install-agents), which devkit does not have.
 - ALLOWLIST: removed "kit:implementer" (no such agent in devkit).
@@ -109,6 +109,8 @@ def decide(event: dict, ask=None) -> dict:
     stype = tool_input.get("subagent_type") or "general-purpose"
     if stype not in ALLOWLIST:
         return {}
+    if not devkitlib.devkit_active(event.get("cwd") or os.getcwd()):
+        return {}               # devkit is not set up in this project (D27)
     if devkitlib.jev_denied(event.get("cwd") or os.getcwd()):
         return {}
     entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "type": stype}

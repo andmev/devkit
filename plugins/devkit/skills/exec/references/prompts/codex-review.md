@@ -9,7 +9,7 @@ Step 7 of the exec skill is authoritative for how the script's exit codes are ha
 
 ## Prompt
 
-Review code changes. Run DIFF_COMMAND to see changes. Read source files for context. Read the plan at PLAN_FILE_PATH to understand the intent before evaluating findings — this lets you distinguish intentional design decisions from real defects. Read the progress file at PROGRESS_FILE_PATH for context on previous review iterations and fixes — re-evaluate all findings independently, previous fixes may be incomplete or wrong. Check for: bugs, security issues, race conditions, error handling, code quality.
+Review code changes. Run DIFF_COMMAND to see changes. Read source files for context. Check each library, SDK or API use against its docs with the context7 MCP tools, and each fact that can change with the exa MCP tools; do not judge from memory. Read the plan at PLAN_FILE_PATH to understand the intent before evaluating findings — this lets you distinguish intentional design decisions from real defects. Read the progress file at PROGRESS_FILE_PATH for context on previous review iterations and fixes — re-evaluate all findings independently, previous fixes may be incomplete or wrong. Check for: bugs, security issues, race conditions, error handling, code quality.
 
 Tag each finding with severity:
 - CRITICAL: bugs causing crashes, data loss, security holes, race conditions

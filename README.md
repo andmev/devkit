@@ -19,9 +19,11 @@ claude plugin install devkit@devkit
 
 ## Flow
 
-1. `/devkit:setup` once per project: permissions questionnaire (personal or work, then allow /
-   ask / deny per item). Writes the `AGENTS.md` "Permissions" section and `.claude/settings.json`
-   rules (local-only mode: `CLAUDE.local.md` and `.claude/settings.local.json`).
+1. `/devkit:setup` once per project: one question (personal or work), then a permissions preset
+   that you can change item by item. Finds the base branch and test commands. Writes the
+   `AGENTS.md` "Permissions" and "devkit" sections, `.claude/settings.json` rules and
+   `.claude/rules/testing.md` (local-only mode: `CLAUDE.local.md` and
+   `.claude/settings.local.json`). Its `## devkit` section turns devkit on for this project; without it the hooks do nothing.
 2. `/devkit:brainstorm`: questions one at a time, options with pros and cons.
 3. `/devkit:plan`: a plan in `docs/plans/` with `### Task N` and `- [ ]` boxes, validation commands
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
@@ -40,19 +42,32 @@ claude plugin install devkit@devkit
 | `backlog` | cc-thingz workflow/backlog | used by itself during a task; writes into the task branch |
 | `ask-codex` | cc-thingz thinking-tools/ask-codex | Codex effort high; no polling |
 | `learn` | cc-thingz learn + v1 learn | unhappy events -> deny rule / dated rule / memory note; only stricter, never looser |
-| `setup` | own | permissions questionnaire |
+| `setup` | own | one question (personal or work), permissions preset, activation by the `## devkit` section |
 
 ## Hooks
 
 | Hook | Event | What it does |
 |---|---|---|
-| `jev_unhappy.py` | UserPromptSubmit | asks Jev (TypeSafe) if you are unhappy and how strongly; logs to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
+| `session_guide.py` | SessionStart | gives Claude the routing guide (`references/routing.md`): what to do for each prompt class |
+| `jev_prompt.py` | UserPromptSubmit | one Jev (TypeSafe) request per prompt: prints `devkit route: <class> (p=0.00)` (question, simple, medium, complex, risky; `unknown` on error, timeout of 3 s, no key or Jev denied); logs unhappy prompts and their strength to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
 | `jev_router.py` | PreToolUse (Agent) | Jev picks the subagent model per step |
 
-Both send nothing when the "Permissions" section of the project's `AGENTS.md` or
+The two Jev hooks send nothing when the "Permissions" section of the project's `AGENTS.md` or
 `CLAUDE.local.md` answers `deny` or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
+
+## Context7 and Exa
+
+Both MCP servers are on in Claude Code and Codex (user scope). Their API keys stay in Keychain;
+`scripts/mcp-headers/{context7,exa}` print the header. Install the helpers to the stable path
+`~/.config/devkit/bin/` (both configs point there):
+
+```bash
+sh scripts/install-mcp-headers.sh
+```
+
+Store a key with `scripts/keychain-set <service>` (services: `dev-kit-context7`, `exa-api-key`).
 
 ## Reference rules
 

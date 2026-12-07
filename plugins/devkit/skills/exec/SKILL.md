@@ -33,7 +33,54 @@ Read prompt files from `${CLAUDE_PLUGIN_ROOT}/skills/exec/references/prompts/` (
 
 After reading a prompt file, replace ALL placeholders with actual values before passing to a subagent. Subagents run in fresh contexts without plugin env vars.
 
-Always substitute: `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEFAULT_BRANCH`, `${CLAUDE_PLUGIN_ROOT}` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
+Always substitute: `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${CLAUDE_PLUGIN_ROOT}` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
+
+## Project settings (lazy questions)
+
+exec keeps two project settings in a `## devkit` section: `ci:` and `dev site:`. Read the section in
+`AGENTS.md`, else in `CLAUDE.local.md` (at the worktree root and at the main worktree root, as in
+Step 1). Example:
+
+```markdown
+## devkit
+- ci: github
+- dev site: https://dev.example.com
+```
+
+Rules:
+- Ask about a setting only when a step needs it and the section does not have it. Ask once per
+  project. Do not ask at the start of the run.
+- Write the answer to the `## devkit` section in `AGENTS.md` of the worktree. Make the section if it
+  is not there. Commit the change with the current task or with a separate commit before the push:
+  `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "docs: devkit project setting" AGENTS.md`.
+- Local-only mode (the "Permissions" section is in `CLAUDE.local.md`, not in `AGENTS.md`): do not
+  change `AGENTS.md`. The main checkout is blocked after `EnterWorktree`, so exec cannot write
+  `CLAUDE.local.md` there. Give the line to the user in the final report and tell them to add it to
+  the `## devkit` section of `CLAUDE.local.md`.
+- Task subagents never ask. The orchestrator gets the value and gives it to them in the prompt.
+
+**`ci:`** (values `github`, `hetzner`, `none`). Get it in Step 10 item 0.
+
+**`dev site:`** (a URL). Get it before the first task whose checkboxes need a live check (a check
+on a running or deployed site, for example "check the page on the dev site"):
+1. Use the `dev site:` line, if the section has it.
+2. Else use a URL that is clearly NOT production: a preview URL deployed in this session, or a
+   route or domain of a named dev/staging/preview environment (for example `[env.dev]` in
+   `wrangler.toml`, a host that starts with `dev.`, `staging.` or `preview.`). Never use a route of
+   the default (production) environment. Show the URL to the user in one line, then write it as
+   `dev site: <url>`. If you are not sure that it is not production, go to item 3.
+3. Else ask the user once with AskUserQuestion: "Which URL is the dev site for live checks?" Write
+   the answer as `dev site: <url>`. If the user has no dev site, write `dev site: none`.
+
+Substitute the value for `DEV_SITE` in each task prompt. With `none`, the task subagent marks the
+live check as skipped and logs a `[deviation]` line.
+
+## Language
+
+- The final report (Step 11) and the PR text (title and body) are in the user's language: the
+  language the user uses in this conversation.
+- Plans, subagent prompts, progress files, commit messages and `docs/backlog/` items stay in English
+  (ASD-STE100: short sentences, active verbs).
 
 ## Process
 
@@ -217,6 +264,12 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 - Never merge the PR.
 - Never push to the default branch. Push only `<name>`.
 
+0. **Get the CI setting** (see "Project settings"):
+   - If the `## devkit` section has a `ci:` line, use it.
+   - Else run `gh repo view --json visibility -q .visibility`. If it prints `PUBLIC`, CI runs on GitHub Actions: write `ci: github`.
+   - Else ask the user once with AskUserQuestion: "Where does CI run for this project: GitHub Actions, Hetzner on-demand, or none?" (options `GitHub Actions`, `Hetzner on-demand`, `None`). Write the answer as `ci: github`, `ci: hetzner` or `ci: none`.
+   - Commit the new line before the push (see "Project settings").
+
 1. **Collect the report parts**:
    - Decisions: `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>`
    - Backlog items added by this branch: `git diff --name-only --diff-filter=A origin/DEFAULT_BRANCH...HEAD -- docs/backlog/`
@@ -227,6 +280,7 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 3. **Open the PR**:
    - If a PR for `<name>` exists (`gh pr view <name> --json number,url`), use it. Do not open a second one.
    - Else write the PR body to `/tmp/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<plan title>" --body-file /tmp/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
+   - Write the title and the body in the user's language (see "Language").
    - The body has these sections:
      - **Summary** — the plan's goal in 2-5 lines (from its Overview).
      - **Decisions made autonomously / Deviations from the plan** — one bullet per grep line, with its reason. If there are none, write "None logged."
@@ -234,7 +288,12 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
      - **Backlog items added** — one bullet per file, with its title line. If there are none, write "None."
    - Record the PR number and URL.
 
-4. **Watch CI**: run `gh pr checks <pr> --watch --fail-fast` with `run_in_background: true`. You will be notified when done — do NOT poll. Then read the result:
+4. **Watch CI** — first check the `ci:` value from item 0:
+   - `ci: none` → do not watch. Report "CI: none (project setting)" and go to Step 11.
+   - `ci: hetzner` → do not start a server. The user starts Hetzner runs only on their own demand, and a run costs money. Ask the user with AskUserQuestion: "CI for this project runs on Hetzner on-demand. Start a paid run for PR <url> now?" Without a clear yes, report "CI: not run (Hetzner run needs your yes)" and go to Step 11. With a yes, start the run in the way that the project documents (AGENTS.md, CLAUDE.md or `.github/workflows/`), reuse a running lease when there is one, and report its result. If the project documents no way, report "CI: Hetzner run not documented" and go to Step 11.
+   - `ci: github` → continue below.
+
+   Run `gh pr checks <pr> --watch --fail-fast` with `run_in_background: true`. You will be notified when done — do NOT poll. Then read the result:
    - **All checks pass** → CI is green.
    - **No checks reported** → look for workflows: `ls .github/workflows/` and `gh workflow list`. No checks and no workflows = no CI. This is not a failure. Report "CI: none in this repository". No checks but `.github/workflows/` exists → the workflows have not started yet. Wait 30 s (a background `sleep 30`, then its notice) and watch again. Do this up to 5 times. Then report "CI: did not start".
    - **An auth or lookup error** (gh is not logged in, the PR or repository is not found) is not "no CI". Report the error as "CI: unknown — <error line>".
@@ -249,9 +308,14 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 
 ### Step 11. Completion
 
+Write this report in the user's language (see "Language").
+
+Write this report in the user's language (see "Language").
+
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
 - **Report the backlog items** this branch added in `docs/backlog/` (one line each), or "no backlog items added".
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
+- In local-only mode, report each `## devkit` line that the user must add to `CLAUDE.local.md` (see "Project settings").
 - Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero
 
 ## Key rules
@@ -269,6 +333,7 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 - All `subagent_type` values must be `general-purpose`
 - Agent calls pass neither `mode` nor `model` — subagents run in the session's permission mode on Claude Code's default model
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
+- Ask about `ci:` and `dev site:` only when a step needs them and the `## devkit` section does not have them (see "Project settings")
 - Subagents run with NO human available — they must NEVER ask the user a question (no AskUserQuestion, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, CLAUDE.md, and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
 - The main working directory is never touched — no branch is created or checked out there and no changes land there; all git operations run inside the worktree
 - Never merge the PR and never push to the default branch, unless the project permissions allow it
