@@ -123,8 +123,9 @@ One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
 the project root (https://code.claude.com/docs/en/permissions#how-path-patterns-match).
-Always add the self-protect deny rules `Edit(/.claude/settings.local.json)` and
-`Write(/.claude/settings.local.json)`.
+Always add the self-protect deny rule `Edit(/.claude/settings.local.json)`. An `Edit` rule
+covers every built-in tool that edits files, Write included; a `Write(...)` rule never matches
+(https://code.claude.com/docs/en/permissions). On a rerun, remove an old `Write(...)` rule.
 
 ## 5. Write the files
 
