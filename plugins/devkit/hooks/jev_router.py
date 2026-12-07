@@ -3,9 +3,9 @@
 
 Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_router.py; changes:
 - the switch is no longer "router: on" in .claude/conveyor.md (that file is gone). The
-  router is ON unless the "Permissions" section of the project's AGENTS.md or
-  CLAUDE.local.md answers "deny" or "ask" for Jev. A hook cannot ask, so "ask" sends
-  nothing. See devkitlib.jev_denied().
+  router is ON unless the project's permissions.md in the devkit store
+  (~/.devkit/projects/<key>/) answers "deny" or "ask" for Jev. A hook cannot ask, so
+  "ask" sends nothing. See devkitlib.jev_denied().
 - the secret patterns are in devkitlib.SECRET_PATTERNS (shared with jev_prompt.py).
 - removed the Codex spawn_agent path: it needed the v1 kit Codex role files
   (plugins/kit/codex/agents, install-agents), which devkit does not have.
@@ -16,7 +16,7 @@ The hook runs only when all of these are true:
 - tool Agent (alias Task);
 - subagent_type is in ALLOWLIST (no subagent_type means general-purpose);
 - the call does not set "model";
-- the project Permissions do not answer "deny" or "ask" for Jev.
+- the project permissions.md does not answer "deny" or "ask" for Jev.
 
 The hook sends a redacted excerpt of description + prompt to Jev. If the
 confidence is 0.6 or more, it returns "allow" with updatedInput, which is the
