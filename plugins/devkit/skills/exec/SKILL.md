@@ -162,6 +162,10 @@ First check where the session is:
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
+   Then copy the project's permission rules into the new worktree, so they apply there too:
+   if `$main_tree/.claude/settings.local.json` exists, `mkdir -p "<worktree>/.claude"` and
+   `cp "$main_tree/.claude/settings.local.json" "<worktree>/.claude/"` (the user's global
+   gitignore keeps it out of git).
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard** — run it BEFORE `EnterWorktree`. After `EnterWorktree`, Claude Code blocks every command that sends git into the main checkout (`git -C`, `GIT_DIR`, `cd` then git; see https://code.claude.com/docs/en/worktrees#how-claude-code-enforces-isolation), so the guard cannot run later. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then call the `EnterWorktree` tool with `path` set to the new worktree, and capture its absolute path as `worktree_path`. From now on, Claude Code itself blocks edits and git commands in the main checkout.
 6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.

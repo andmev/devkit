@@ -43,13 +43,12 @@ local project that got a remote) while its history stays the same.
 2. Search `~/.devkit/projects/**/project.md` for a file whose `root commit:` line is the same.
 3. For each match, compare the repo name of its key (for a `local/` key, the folder name
    without `-<root12>`):
-   - Same root commit, a different owner, both keys with an owner: this is a fork. It is a
-     separate project. Do not ask. Do not use that folder.
-   - Same root commit and same repo name (and not a fork): ask the user with AskUserQuestion:
-     "Is this the same project as <old key>?" (`yes`, `no`).
-     - `yes`: add the current key to the `aliases:` line of that project.md (comma-separated, no
+   - Same root commit and same repo name: ask the user with AskUserQuestion:
+     "Is this the same project as <old key> (moved or renamed), or a fork?" (`same project`,
+     `fork` (Recommended when the owner differs)). A fork is a separate project.
+     - `same project`: add the current key to the `aliases:` line of that project.md (comma-separated, no
        duplicates). Use that folder as the store folder. Continue as a rerun.
-     - `no`: continue with a new folder for the current key.
+     - `fork`: continue with a new folder for the current key.
 4. No match: continue with a new folder.
 
 Create the new folder only in step 5: `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py"
