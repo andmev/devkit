@@ -127,6 +127,20 @@ def permission_files(cwd: str) -> list:
     return [p for p in paths if os.path.isfile(p)]
 
 
+def devkit_active(cwd: str) -> bool:
+    """True if /devkit:setup ran in this project: AGENTS.md or CLAUDE.local.md (here or in the
+    main worktree) has a "## devkit" section. Without it every devkit hook does nothing (D27)."""
+    for path in permission_files(cwd):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if re.match(r"^#{1,6}\s+devkit\s*$", line.strip(), re.IGNORECASE):
+                        return True
+        except Exception:
+            pass
+    return False
+
+
 def permissions_section(text: str) -> str:
     """Return the body of the first "Permissions" heading, up to the next heading
     of the same or a higher level. Return "" if there is no such heading."""

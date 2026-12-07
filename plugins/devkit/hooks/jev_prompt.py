@@ -278,6 +278,8 @@ def main() -> None:
         return
     if not isinstance(event, dict):
         return
+    if not devkitlib.devkit_active(event.get("cwd") or os.getcwd()):
+        return                  # devkit is not set up in this project (D27)
     prompt = (event.get("prompt") or "").strip()
     if not prompt or prompt.startswith("/"):
         return                  # slash command: a manual override, no route

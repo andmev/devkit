@@ -17,8 +17,8 @@ import devkitlib
 import jev_router
 
 KEY = "k" * 32
-DENY = "# proj\n\n## Permissions\n\n- Push to main? ask\n- May task text go to Jev (TypeSafe)? deny\n\n## Other\n"
-ALLOW = "# proj\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n"
+DENY = "# proj\n\n## devkit\n\n## Permissions\n\n- Push to main? ask\n- May task text go to Jev (TypeSafe)? deny\n\n## Other\n"
+ALLOW = "# proj\n\n## devkit\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n"
 
 
 class RouterTest(unittest.TestCase):
@@ -52,6 +52,17 @@ class RouterTest(unittest.TestCase):
         base.update(tool_input)
         return {"tool_name": "Agent", "cwd": cwd, "tool_input": base}
 
+    def test_no_devkit_section_gives_no_output(self):
+        for text in (None, "# proj\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n"):
+            d = make_repo()
+            self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+            if text:
+                write(os.path.join(d, "AGENTS.md"), text)
+            with self.subTest(text=text):
+                self.assertEqual(jev_router.decide(self.event(d), self.ask()), {})
+        self.assertEqual(self.calls, [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "router.log")))
+
     def test_agents_md_deny_gives_no_output(self):
         self.assertEqual(jev_router.decide(self.event(self.off), self.ask()), {})
         self.assertEqual(self.calls, [])
@@ -62,8 +73,9 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(jev_router.decide(self.event(sub), self.ask()), {})
         self.assertEqual(self.calls, [])
 
-    def test_no_agents_md_is_on(self):
+    def test_no_permissions_section_is_on(self):
         d = make_repo()
+        write(os.path.join(d, "AGENTS.md"), "# proj\n\n## devkit\n")
         try:
             self.assertTrue(jev_router.decide(self.event(d), self.ask()))
         finally:

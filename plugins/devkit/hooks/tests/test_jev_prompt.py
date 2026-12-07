@@ -310,6 +310,12 @@ class UnhappyTest(unittest.TestCase):
 class ScriptTest(unittest.TestCase):
     """Run the script as Claude Code does. The key is invalid, so the script never sends."""
 
+    def setUp(self):
+        self.proj = tempfile.mkdtemp(prefix="devkit-proj-")
+        self.addCleanup(shutil.rmtree, self.proj, ignore_errors=True)
+        with open(os.path.join(self.proj, "AGENTS.md"), "w") as f:
+            f.write("# p\n\n## devkit\n")
+
     def run_script(self, stdin):
         home = tempfile.mkdtemp(prefix="devkit-home-")
         try:
@@ -325,9 +331,46 @@ class ScriptTest(unittest.TestCase):
         for prompt in ("hello there", "ok"):
             with self.subTest(prompt=prompt):
                 p, took = self.run_script(json.dumps({"hook_event_name": "UserPromptSubmit",
-                                                      "prompt": prompt, "cwd": "/tmp"}))
+                                                      "prompt": prompt, "cwd": self.proj}))
                 self.assertEqual((p.returncode, p.stdout), (0, "devkit route: unknown\n"))
                 self.assertLess(took, 3)
+
+    def test_script_does_nothing_without_devkit_section(self):
+        bare = tempfile.mkdtemp(prefix="devkit-bare-")
+        self.addCleanup(shutil.rmtree, bare, ignore_errors=True)
+        with open(os.path.join(bare, "AGENTS.md"), "w") as f:
+            f.write("# p\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n")
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        os.makedirs(os.path.join(home, ".claude", "feedback"))
+        with open(os.path.join(home, ".claude", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
+        env = dict(os.environ, HOME=home, TYPESAFE_API_KEY=KEY)
+        # A local fake server would be overkill: an unreachable proxy would hide a call, so
+        # check by log: no HTTP means no write to the log dir, and no output.
+        before = sorted(os.listdir(os.path.join(home, ".claude", "feedback")))
+        p = subprocess.run([sys.executable, os.path.join(HOOKS, "jev_prompt.py")],
+                           input=json.dumps({"prompt": "you broke it again!", "cwd": bare}),
+                           capture_output=True, text=True, timeout=5, env=env)
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        self.assertEqual(sorted(os.listdir(os.path.join(home, ".claude", "feedback"))), before)
+
+    def test_main_makes_no_http_call_and_no_log_without_devkit_section(self):
+        bare = tempfile.mkdtemp(prefix="devkit-bare-")
+        self.addCleanup(shutil.rmtree, bare, ignore_errors=True)
+        logdir = tempfile.mkdtemp(prefix="devkit-feedback-")
+        self.addCleanup(shutil.rmtree, logdir, ignore_errors=True)
+        event = json.dumps({"prompt": "you broke it again!", "cwd": bare})
+        out = io.StringIO()
+        with mock.patch.object(jev_prompt, "LOG_DIR", logdir), \
+                mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": KEY}), \
+                mock.patch.object(jev_prompt.urllib.request, "urlopen") as op, \
+                mock.patch.object(jev_prompt.sys, "stdin", io.StringIO(event)), \
+                mock.patch("sys.stdout", out):
+            jev_prompt.main()
+        op.assert_not_called()
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(os.listdir(logdir), [])
 
     def test_script_exits_zero_silently(self):
         for stdin in (json.dumps({"prompt": "/clear"}), json.dumps({"prompt": "/devkit:plan x"}),
@@ -345,7 +388,7 @@ class ScriptTest(unittest.TestCase):
             f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
         env = dict(os.environ, HOME=home, TYPESAFE_API_KEY="short key")
         p = subprocess.run([sys.executable, os.path.join(HOOKS, "jev_prompt.py")],
-                           input=json.dumps({"prompt": "hello there", "cwd": "/tmp"}),
+                           input=json.dumps({"prompt": "hello there", "cwd": self.proj}),
                            capture_output=True, text=True, timeout=5, env=env)
         lines = p.stdout.splitlines()
         self.assertEqual(len(lines), 2)

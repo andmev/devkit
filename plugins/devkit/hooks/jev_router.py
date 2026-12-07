@@ -109,6 +109,8 @@ def decide(event: dict, ask=None) -> dict:
     stype = tool_input.get("subagent_type") or "general-purpose"
     if stype not in ALLOWLIST:
         return {}
+    if not devkitlib.devkit_active(event.get("cwd") or os.getcwd()):
+        return {}               # devkit is not set up in this project (D27)
     if devkitlib.jev_denied(event.get("cwd") or os.getcwd()):
         return {}
     entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "type": stype}
