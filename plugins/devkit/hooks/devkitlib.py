@@ -109,7 +109,7 @@ def redact_secrets(text: str) -> str:
 # devkit is active for a project when <folder>/project.md exists.
 #
 # Renamed or moved repository: when the key folder does not exist, project_dir() returns
-# another folder only if its project.md has the same "root commit:", the same repo name, AND
+# another folder only if its project.md has the same "root commit:" AND
 # lists the current key under "aliases:". The setup skill adds the alias after it asks the
 # user (alias_candidates() finds the folders to ask about). A fork has the same root commit
 # but no alias, so it is a separate project.
@@ -255,7 +255,8 @@ def _store_projects() -> list:
 
 def alias_candidates(cwd: str, key: str = "") -> list:
     """Return the store folders (other than the key folder) whose project.md has the same
-    root commit and the same repo name as cwd. The setup skill asks the user about them."""
+    root commit as cwd (any owner, any name: a moved, renamed or forked repo). The setup skill
+    asks the user about them. Only an alias that the user confirmed joins two keys."""
     key = key or project_key(cwd)
     root = root_commit(cwd) if key else ""
     if not key or not root:
@@ -263,8 +264,6 @@ def alias_candidates(cwd: str, key: str = "") -> list:
     out = []
     for other, folder in _store_projects():
         if other == key:
-            continue
-        if _repo_name(other) != _repo_name(key):
             continue
         fields = read_fields(os.path.join(folder, "project.md"))
         if any(_same_commit(c, root) for c in fields.get("root commit", [])):

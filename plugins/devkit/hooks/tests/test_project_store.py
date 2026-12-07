@@ -155,11 +155,14 @@ class AliasTest(unittest.TestCase):
               "- root commit: %s\n- aliases: github.com/new-owner/Repo\n" % ("0" * 40))
         self.assertEqual(devkitlib.project_dir(self.repo), "")
 
-    def test_alias_needs_same_repo_name(self):
+    def test_renamed_repo_joins_only_with_alias(self):
+        # A renamed repo (other name) is a candidate to ask about, and it joins only
+        # after the user confirmed it (the alias).
         git(self.repo, "remote", "set-url", "origin", "git@github.com:new-owner/Other.git")
-        self.project_md("- aliases: github.com/new-owner/Other\n")
-        self.assertEqual(devkitlib.alias_candidates(self.repo), [])
+        self.assertEqual(devkitlib.alias_candidates(self.repo), [self.old])
         self.assertEqual(devkitlib.project_dir(self.repo), "")
+        self.project_md("- aliases: github.com/new-owner/Other\n")
+        self.assertEqual(devkitlib.project_dir(self.repo), self.old)
 
     def test_existing_key_folder_wins(self):
         self.project_md("- aliases: github.com/new-owner/Repo\n")

@@ -16,7 +16,7 @@ Use these rules when you write or review `spec.md` and `plan.md`. The formats ar
     decision (see the project permissions). A Pre-decision settles a dependency or a dev migration.
   - **Never**: forbidden (secrets in code, edits outside the scope, production actions).
 - Write `## Out of scope (deferred)`. Name each item and say why it waits. Record each deferred
-  item that matters with the devkit `backlog` skill (`docs/backlog/`).
+  item that matters with the devkit `backlog` skill (store `backlog/`).
 - Put a version in the spec title: `# Spec: <task> v1`. Raise it when the goal changes.
 - Do not edit a shipped spec. Write a delta `SPEC-<change>.md` with: Status, Current behaviour,
   New behaviour, Success criteria, Boundaries. Fold the delta into the main spec after the change

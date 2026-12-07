@@ -39,11 +39,10 @@ Rename check (exit 3 only). A repository can get a new remote (moved to another 
 local project that got a remote) while its history stays the same.
 
 1. Get the root commit: `git rev-list --max-parents=0 HEAD` (if it prints more than one line,
-   use the first sorted line). Get the repo name: the last part of the current key.
+   use the first sorted line).
 2. Search `~/.devkit/projects/**/project.md` for a file whose `root commit:` line is the same.
-3. For each match, compare the repo name of its key (for a `local/` key, the folder name
-   without `-<root12>`):
-   - Same root commit and same repo name: ask the user with AskUserQuestion:
+3. For each match (any owner, any name):
+   - Ask the user with AskUserQuestion:
      "Is this the same project as <old key> (moved or renamed), or a fork?" (`same project`,
      `fork` (Recommended when the owner differs)). A fork is a separate project.
      - `same project`: add the current key to the `aliases:` line of that project.md (comma-separated, no

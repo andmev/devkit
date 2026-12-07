@@ -30,10 +30,7 @@ Consult OpenAI Codex as a second opinion for investigation, debugging, or review
 
 Run `which codex` to verify the CLI is installed. If not found, inform the user and stop.
 
-Then read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository
-root AND at the main worktree root (the parent folder of
-`git rev-parse --path-format=absolute --git-common-dir`); in a linked worktree the ignored
-`CLAUDE.local.md` is only in the main one. The strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
+Then read `<store>/permissions.md` (the folder that `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir` prints). If the repository has its own rules about AI tools or external services, they come first; the strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
 - `deny`: do not call Codex. Tell the user and stop.
 - `ask`: ask the user before the call, unless the user asked for this Codex call in the
   current message.
