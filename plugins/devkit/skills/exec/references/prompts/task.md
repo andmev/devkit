@@ -1,14 +1,18 @@
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules; the plan lives in the devkit store and is not committed; commit style from the project. -->
 # Task prompt for subagent
 
-Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEV_SITE`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
+Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `DEV_SITE`, `COMMIT_STYLE`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
 
 ```
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
+
 Read the plan file at PLAN_FILE_PATH. Find the FIRST Task section (### Task N: or ### Iteration N:) that has uncompleted checkboxes ([ ]).
 
 If a Task section has [ ] checkboxes you cannot complete (manual testing, deployment verification, external checks): mark them [x] with a note like "[x] manual test (skipped - not automatable)" and proceed.
 
 Dev site for live checks: DEV_SITE. If a checkbox needs a live check, use this URL. If it is "none" or "none known", mark the live check [x] with the note "(skipped - no dev site)" and log a [deviation] line (STEP 5).
+
+The plan file is outside the repository (in the devkit store). Edit it only by its absolute path PLAN_FILE_PATH. Never copy it into the repository, never `git add` it, never commit it. Never write other devkit files (progress, backlog, notes) into the repository.
 
 NEVER move, rename, or delete the plan file (PLAN_FILE_PATH) itself, even when a checkbox says to move it to a "completed/" directory. The harness moves the plan after all phases finish. If you encounter such a checkbox, mark it [x] and proceed without moving anything — moving it mid-run breaks every later review, stats, and PR phase that reads PLAN_FILE_PATH.
 
@@ -48,10 +52,12 @@ STEP 2 - VALIDATE:
 - Fix any failures, repeat until all validation passes
 
 STEP 3 - COMPLETE (after validation passes):
-- Edit PLAN_FILE_PATH and change [ ] to [x] for each checkbox you implemented in the current Task section
+- Edit PLAN_FILE_PATH (absolute path, outside the repository) and change [ ] to [x] for each checkbox you implemented in the current Task section
 - If Task sections are complete but Success criteria, Overview, or Context has [ ] items that the implementation satisfies, mark them [x] too
-- Commit all changes using the script: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "feat: <brief task description>" file1 file2 ...
-  List all changed files explicitly (source files, test files, plan file)
+- Commit all changes using the script: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "<message>" file1 file2 ...
+  List all changed repository files explicitly (source files, test files). Do NOT list the plan file: it is not in the repository.
+  Commit style: COMMIT_STYLE. If it is "none", use "feat: <brief task description>".
+  Do not put devkit notes in the message (no plan or store paths, no task numbers, no word "devkit").
   Do not put backticks, `$` or double quotes in the message: the shell runs or breaks them.
 
 STEP 4 - LOG PROGRESS (after commit):

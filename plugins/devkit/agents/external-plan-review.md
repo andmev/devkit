@@ -1,6 +1,6 @@
 ---
 name: external-plan-review
-description: "Sends a plan file to the codex CLI and returns its findings verbatim with a one-line status. Used by /devkit:plan when the user picks the external reviewer under Auto review. The prompt must name the plan file path. <example>Context: User picked the external reviewer for a new plan. user: \"Review docs/plans/20260101-auth.md with the external reviewer\" assistant: \"I'll use the external-plan-review agent to send the plan to codex.\" <commentary>Plan review by an outside tool, before any code exists.</commentary></example>"
+description: "Sends a plan file to the codex CLI and returns its findings verbatim with a one-line status. Used by /devkit:plan when the user picks the external reviewer under Auto review. The prompt must name the plan file path. <example>Context: User picked the external reviewer for a new plan. user: \"Review ~/.devkit/projects/github.com/acme/app/plans/20260101-auth.md with the external reviewer\" assistant: \"I'll use the external-plan-review agent to send the plan to codex.\" <commentary>Plan review by an outside tool, before any code exists.</commentary></example>"
 color: cyan
 tools: Read, Write, Bash
 ---

@@ -3,7 +3,7 @@ name: exec
 description: "Execute plan tasks sequentially using subagents. Use when user says 'exec', 'execute plan', 'run plan', or wants to implement a plan file task by task with isolated subagents."
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash(bash:*), Agent, AskUserQuestion, TaskCreate, TaskUpdate, EnterWorktree
 ---
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec @ 4dda38e, MIT. Changed: review phases 1, 2 and 4 replaced by one fresh review + fixer; no bypassPermissions; always a worktree (no question); finalize removed; Mercurial removed; override chain, custom rules and user_config removed (fixed defaults); unrelated findings go to docs/backlog/; added push, PR and CI watch. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec @ 4dda38e, MIT. Changed: review phases 1, 2 and 4 replaced by one fresh review + fixer; no bypassPermissions; always a worktree (no question); finalize removed; Mercurial removed; override chain, custom rules and user_config removed (fixed defaults); unrelated findings go to the devkit store backlog; plans, progress files and project settings live in the devkit store (~/.devkit), never in the repository; the plan is not committed or copied into the worktree; PR body by project profile; added push, PR and CI watch. -->
 
 # exec
 
@@ -11,7 +11,7 @@ Execute plan file tasks sequentially, each in an isolated subagent.
 
 ## Arguments
 
-- `$ARGUMENTS` — path to plan file (optional; if omitted, ask user to pick from `docs/plans/`)
+- `$ARGUMENTS` — absolute path to plan file (optional; if omitted, ask user to pick from `<store>/plans/`)
 
 ## Settings
 
@@ -19,11 +19,62 @@ These values are fixed:
 
 - task retries: 1
 - external review iterations: 10
-- plans directory: `docs/plans/`
+- plans directory: `<store>/plans/` (see "Store")
 - subagent model: Claude Code default. Do not pass `model` on Agent calls.
 - external reviewer: codex CLI through `run-external-review.sh` (reasoning effort `high`)
 
 Subagents run in the permission mode of this session. Do not pass `mode` on Agent calls.
+
+## Store
+
+devkit keeps all its own files outside the repository, in the devkit store. Get the store folder
+first (Step 1):
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
+```
+
+- Exit 0: stdout is the absolute path of the store. In this skill, `<store>` is that path.
+- Other exit: devkit is not active in this project. Tell the user, suggest `/devkit:setup`, and stop.
+
+The store has these items:
+- `<store>/project.md` — project settings, one `- key: value` line each (for example
+  `- profile: personal`, `- base branch: develop`, `- ci: github`, `- dev site: <url>`).
+- `<store>/permissions.md` — the answers of `/devkit:setup`.
+- `<store>/plans/` and `<store>/plans/completed/` — plans.
+- `<store>/backlog/` — deferred-work items, one file per item.
+- `<store>/runs/` — progress files and other files of a run.
+
+Rules:
+- Never write a devkit file (plan, progress file, backlog item, note, setting) into the repository
+  or the worktree. Never commit or push a devkit file. The feature branch has only code commits.
+- The plan stays in `<store>/plans/`. exec and its subagents read and edit it by its absolute path.
+- Use absolute paths for all store files. Run `mkdir -p` on a store folder before the first write.
+- In a work project or a foreign project, the project's own rules (PR template, commit style,
+  CONTRIBUTING) come first. See "Project profile".
+
+## Project profile
+
+Read the `profile:` line in `<store>/project.md` in Step 1. Then find out who owns the repository:
+`gh repo view --json owner -q .owner.login` and `gh api user -q .login`.
+- `personal` and the user owns the repository (the two logins are the same) → the personal rules.
+- `work`, no `profile:` line with a repository that the user does not own, or a repository that
+  the user does not own (also with `personal`) → the work rules.
+- No `profile:` line and the user owns the repository → the personal rules.
+- A `gh` command fails or prints nothing (no login, no network, repository not found) → the work
+  rules. They are the stricter default.
+
+The profile changes only the commit messages and the PR text (Step 10):
+- Personal rules: commit messages as in the prompts; the PR body has the devkit sections.
+- Work rules: read the project's rules before the first commit: `CONTRIBUTING.md`,
+  `.github/PULL_REQUEST_TEMPLATE.md` (or `.github/pull_request_template.md`,
+  `.github/PULL_REQUEST_TEMPLATE/`), `AGENTS.md`/`CLAUDE.md`, and `git log --oneline -15` for the
+  commit style. Give the commit style to each subagent as `COMMIT_STYLE`. The PR has only what the
+  project expects. The decisions, deviations, stats and backlog list go only to the final report
+  (Step 11), never to GitHub.
+
+In both profiles, commit messages never contain devkit notes (plan paths, task numbers, store
+paths, the word "devkit").
 
 ## Prompt files
 
@@ -33,37 +84,33 @@ Read prompt files from `${CLAUDE_PLUGIN_ROOT}/skills/exec/references/prompts/` (
 
 After reading a prompt file, replace ALL placeholders with actual values before passing to a subagent. Subagents run in fresh contexts without plugin env vars.
 
-Always substitute: `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${CLAUDE_PLUGIN_ROOT}` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
+Subagents do not get the SessionStart context of this session, so they do not see the store rules (see https://code.claude.com/docs/en/sub-agents#what-loads-at-startup). Each prompt to a subagent (task, review, fixer, CI fix) tells it to read `RULES_FILE` and `PERMISSIONS_FILE` first and to obey them. The prompt files have this line. Add it to the prompts that this file writes inline.
+
+Always substitute: `PLAN_FILE_PATH` (absolute store path), `PROGRESS_FILE_PATH` (absolute store path), `BACKLOG_DIR` (`<store>/backlog`, absolute), `RULES_FILE` (`<store>/rules.md`, absolute), `PERMISSIONS_FILE` (`<store>/permissions.md`, absolute), `COMMIT_STYLE` (see "Project profile"; `none` with the personal rules), `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${CLAUDE_PLUGIN_ROOT}` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
 
 ## Project settings (lazy questions)
 
-exec keeps two project settings in a `## devkit` section: `ci:` and `dev site:`. Read the section in
-`AGENTS.md`, else in `CLAUDE.local.md` (at the worktree root and at the main worktree root, as in
-Step 1). Example:
+exec keeps two project settings in `<store>/project.md`: `ci:` and `dev site:`. Example lines:
 
 ```markdown
-## devkit
 - ci: github
 - dev site: https://dev.example.com
 ```
 
 Rules:
-- Ask about a setting only when a step needs it and the section does not have it. Ask once per
+- A line with an empty value (for example `- ci:`) is the same as no line.
+- Ask about a setting only when a step needs it and `project.md` does not have it. Ask once per
   project. Do not ask at the start of the run.
-- Write the answer to the `## devkit` section in `AGENTS.md` of the worktree. Make the section if it
-  is not there. Commit the change with the current task or with a separate commit before the push:
-  `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "docs: devkit project setting" AGENTS.md`.
-- Local-only mode (the "Permissions" section is in `CLAUDE.local.md`, not in `AGENTS.md`): do not
-  change `AGENTS.md`. The main checkout is blocked after `EnterWorktree`, so exec cannot write
-  `CLAUDE.local.md` there. Give the line to the user in the final report and tell them to add it to
-  the `## devkit` section of `CLAUDE.local.md`.
+- Write the answer as a new `- key: value` line in `<store>/project.md` with the Edit tool (or
+  replace the old line). Do not commit it. Never write it into `AGENTS.md`, `CLAUDE.md` or another
+  repository file.
 - Task subagents never ask. The orchestrator gets the value and gives it to them in the prompt.
 
 **`ci:`** (values `github`, `hetzner`, `none`). Get it in Step 10 item 0.
 
 **`dev site:`** (a URL). Get it before the first task whose checkboxes need a live check (a check
 on a running or deployed site, for example "check the page on the dev site"):
-1. Use the `dev site:` line, if the section has it.
+1. Use the `dev site:` line, if it has a value.
 2. Else use a URL that is clearly NOT production: a preview URL deployed in this session, or a
    route or domain of a named dev/staging/preview environment (for example `[env.dev]` in
    `wrangler.toml`, a host that starts with `dev.`, `staging.` or `preview.`). Never use a route of
@@ -79,23 +126,29 @@ live check as skipped and logs a `[deviation]` line.
 
 - The final report (Step 11) and the PR text (title and body) are in the user's language: the
   language the user uses in this conversation.
-- Plans, subagent prompts, progress files, commit messages and `docs/backlog/` items stay in English
+- Plans, subagent prompts, progress files, commit messages and backlog items stay in English
   (ASD-STE100: short sentences, active verbs).
+- With the work rules, the project's rules come first: if the project or its recent PRs use another
+  language for commits or PRs, use that language.
 
 ## Process
 
 ### Step 1. Resolve plan file
 
-If `$ARGUMENTS` contains a file path, use it. Otherwise, list `.md` files in `docs/plans/`, excluding `completed/`. If exactly one plan found, use it automatically. If multiple found, ask the user to pick one using AskUserQuestion.
+Get `<store>` (see "Store"). If the command fails, stop.
+
+If `$ARGUMENTS` contains a file path, use it as an absolute path. If that path is not inside `<store>/plans/` (compare the `realpath` values), copy the file to `<store>/plans/<same file name>` (if that name exists, add `-2`, `-3`) and use the copy. Never edit, move or delete the original file: it can be a file in the repository. Tell the user the path of the copy. Otherwise, list `.md` files in `<store>/plans/`, excluding `completed/`. If exactly one plan found, use it automatically. If multiple found, ask the user to pick one using AskUserQuestion. `PLAN_FILE_PATH` is the absolute path of the plan in `<store>/plans/`. Do not copy the plan anywhere else.
+
+Read `<store>/project.md` and find the profile (see "Project profile").
 
 Read the plan file. Count total Task sections (`### Task N:` or `### Iteration N:`) to know the scope.
 
-Check the Codex permission now, while the user is present. Read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository root AND at the main worktree root (the parent folder of `git rev-parse --path-format=absolute --git-common-dir`); in a linked worktree the ignored `CLAUDE.local.md` is only in the main one. The strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
+Check the Codex permission now, while the user is present. Run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only).
 - `deny`: Step 7 does not run. Report "External review: skipped — project permissions deny Codex".
 - `ask`: ask the user once now with AskUserQuestion: "May this run send its diffs to Codex (OpenAI) for review?". A "no" works like `deny`.
 - `allow`, no line or no section: Step 7 runs.
 
-Determine the default branch: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/detect-branch.sh` (it prints `develop` when `origin/develop` exists, else the remote default). All diffs use `origin/DEFAULT_BRANCH`, so run `git fetch origin DEFAULT_BRANCH` first.
+Determine the default branch: use the `base branch:` line of `<store>/project.md` when it has one. Else run `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/detect-branch.sh` (it prints `develop` when `origin/develop` exists, else the remote default). All diffs use `origin/DEFAULT_BRANCH`, so run `git fetch origin DEFAULT_BRANCH` first.
 
 ### Step 2. Worktree
 
@@ -105,7 +158,7 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. If the plan file is not inside this worktree, or `git status --porcelain -- <plan-file>` shows it, do item 7 below with this worktree as `worktree_path`. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Copy the project's permission rules here too: `main_tree=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`; if `$main_tree/.claude/settings.local.json` exists and `.claude/settings.local.json` of this worktree is missing or older (`[ "$main_tree/.claude/settings.local.json" -nt .claude/settings.local.json ]`), run `mkdir -p .claude` and `cp "$main_tree/.claude/settings.local.json" .claude/`. This only reads the main checkout. Go to Step 3.
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
@@ -114,13 +167,13 @@ First check where the session is:
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
+   Then copy the project's permission rules into the new worktree, so they apply there too:
+   if `$main_tree/.claude/settings.local.json` exists, `mkdir -p "<worktree>/.claude"` and
+   `cp "$main_tree/.claude/settings.local.json" "<worktree>/.claude/"` (the user's global
+   gitignore keeps it out of git).
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard** — run it BEFORE `EnterWorktree`. After `EnterWorktree`, Claude Code blocks every command that sends git into the main checkout (`git -C`, `GIT_DIR`, `cd` then git; see https://code.claude.com/docs/en/worktrees#how-claude-code-enforces-isolation), so the guard cannot run later. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then call the `EnterWorktree` tool with `path` set to the new worktree, and capture its absolute path as `worktree_path`. From now on, Claude Code itself blocks edits and git commands in the main checkout.
-6. Every later step (task execution, reviews, stats, the plan move, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. At completion, report `worktree_path` and `<name>`.
-7. **Plan into the worktree.** The plan skill does not commit the plan (its "Plan commit rule"), and `origin/DEFAULT_BRANCH` does not have it. Let `rel` be the plan path relative to the main tree root (for example `docs/plans/20261207-feature.md`). Always copy it from the main tree (overwrite the worktree copy, so the newest plan edits arrive), then commit it inside the worktree:
-   `mkdir -p "$worktree_path/$(dirname "$rel")" && cp "$main_tree/$rel" "$worktree_path/$rel"`, then in the worktree
-   `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "docs: add plan $(basename "$rel")" "$rel"`.
-   Skip the commit only when `git status --porcelain -- "$rel"` prints nothing (the copy is the same as the committed file). The `cp` reads the main tree but does not run git there, so the isolation checks allow it. In Case A, the copy source is the plan path the user gave; when that path is already `$worktree_path/$rel`, do not copy. From now on, `PLAN_FILE_PATH` is the absolute path `$worktree_path/$rel`. Use it in every later step and every subagent prompt. Do not change or delete the original file in the main tree; report at completion that it is still there.
+6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.
 
 ### Step 3. Create task list
 
@@ -140,7 +193,11 @@ Update tasks as you go: `TaskUpdate(taskId, status="in_progress")` when starting
 
 ### Step 4. Initialize progress file
 
-Initialize the progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/init-progress.sh /tmp/progress-<plan-name>.txt PLAN_FILE_PATH <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `fix-issues.md` → `progress-fix-issues`). The script creates the file with a header. Report the full progress file path to the user.
+Initialize the progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/init-progress.sh <store>/runs/progress-<plan-name>.txt PLAN_FILE_PATH <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `20261207-fix-issues.md` → `<store>/runs/progress-20261207-fix-issues.txt`). The script makes the `runs/` folder and creates the file with a header. Report the full progress file path to the user.
+
+Record the backlog items that exist before the run: `mkdir -p <store>/backlog && ls <store>/backlog > <store>/runs/backlog-before-<plan-name>.txt`. Step 10 uses this list to find the items that this run added.
+
+All other run files of this skill (review findings, the external review prompt and its `.err` file, the PR body) also go to `<store>/runs/`, never to the repository or the worktree.
 
 IMPORTANT: Always use `${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh` to write to the progress file after initialization. Never write directly.
 
@@ -183,16 +240,16 @@ Report to user: "--- Review ---"
 
 Run once (no loop):
 
-1. **Spawn one review agent** — one Agent tool call with `subagent_type: "general-purpose"`, `description: "Review"`, and this prompt (substitute `DEFAULT_BRANCH` and `PLAN_FILE_PATH`):
+1. **Spawn one review agent** — one Agent tool call with `subagent_type: "general-purpose"`, `description: "Review"`, and this prompt (substitute `DEFAULT_BRANCH`, `PLAN_FILE_PATH`, `RULES_FILE` and `PERMISSIONS_FILE`):
 
    ```
-   Review the diff `git diff origin/DEFAULT_BRANCH...HEAD` against the plan PLAN_FILE_PATH. Report real bugs, missing tests and broken requirements, each as `SEVERITY: file:line - description` with CRITICAL/MAJOR/MINOR, or NO ISSUES FOUND.
+   First read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them. Review the diff `git diff origin/DEFAULT_BRANCH...HEAD` against the plan PLAN_FILE_PATH. Report real bugs, missing tests and broken requirements, each as `SEVERITY: file:line - description` with CRITICAL/MAJOR/MINOR, or NO ISSUES FOUND.
    Do not change files. Do not ask the user anything.
    ```
 
 2. **Collect findings** — report to user with a compact list of findings (one line per finding). Log findings to progress file:
    `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> "review: findings"`
-   Then write the findings with the Write tool to `/tmp/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> < /tmp/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
+   Then write the findings with the Write tool to `<store>/runs/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> < <store>/runs/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
 
 3. **If the output has `NO ISSUES FOUND` and no `CRITICAL`, `MAJOR` or `MINOR` tag** → report "Review: clean" and proceed to step 7.
 
@@ -216,9 +273,9 @@ Any other non-zero exit is a reviewer failure too, not a clean review: report `E
 
 Loop up to 10 times:
 
-1. **Resolve the review prompt** — read `prompts/codex-review.md`. Replace `DIFF_COMMAND` with `git diff origin/DEFAULT_BRANCH...HEAD` on every iteration. Fixers commit their changes, so later reviews must include the committed branch diff. Also replace `PLAN_FILE_PATH` (so the reviewer can read the plan for intent) and `PROGRESS_FILE_PATH` (so the reviewer can read prior review iterations and fixer responses and avoid re-reporting fixed issues).
+1. **Resolve the review prompt** — read `prompts/codex-review.md`. Replace `DIFF_COMMAND` with `git diff origin/DEFAULT_BRANCH...HEAD` on every iteration. Fixers commit their changes, so later reviews must include the committed branch diff. Also replace `PLAN_FILE_PATH` (so the reviewer can read the plan for intent) `PROGRESS_FILE_PATH` (so the reviewer can read prior review iterations and fixer responses and avoid re-reporting fixed issues), `RULES_FILE` and `PERMISSIONS_FILE`.
 
-2. **Run the external reviewer** — first write the resolved prompt to `/tmp/external-review-<plan-name>.txt` with the Write tool (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/run-external-review.sh "$(cat /tmp/external-review-<plan-name>.txt)" 2>/tmp/external-review-<plan-name>.err` with `run_in_background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the Write tool for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
+2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the Write tool (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with `run_in_background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the Write tool for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
 
 3. **Check the output** — the `NO ISSUES FOUND` marker counts as clean only when item 4's severity scan also comes back empty, so run that scan first. Marker present and no `CRITICAL` or `MAJOR` found → phase is done, proceed to step 8. That marker is the only clean result — the contract makes it mandatory — so never infer "clean" from output that lacks it. But the marker alone does not make a review clean either: a reviewer that echoes the phrase while still reporting a blocking finding is treated like any other finding output, and the findings win. Non-empty output without the marker must carry at least one `CRITICAL`, `MAJOR` or `MINOR` tag somewhere in stdout — a tag is what makes the output a review rather than a message. Output with neither the marker nor any tag is a reviewer failure: report `External review: reviewer failed (no findings and no clean marker)`, quoting the reviewer's first output line, and proceed to step 8. This is a whole-output check, not a per-line one — do not require every line to be tagged, or wrapped descriptions and blank separators would fail a real review. Output that clears this gate falls through to item 4 for severity classification.
 
@@ -240,9 +297,7 @@ If 10 iterations are reached with critical/major issues still found, report "Ext
 
 Log completion to progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> "completed"`
 
-Move the finished plan into its `completed/` subdirectory and commit it (best-effort): `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/move-plan.sh PLAN_FILE_PATH`. The script is a no-op when the plan is already under `completed/` or missing, derives the target as a `completed/` sibling of the plan's directory (so it respects worktrees), and commits the move. If the script exits non-zero, report the failure but do not block completion.
-
-This step comes before the push, so the move is part of the PR.
+Move the finished plan to `<store>/plans/completed/` (best-effort): `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/move-plan.sh PLAN_FILE_PATH`. The script is a no-op when the plan is already under `completed/` or missing. It does a plain `mv` into the `completed/` sibling of the plan's folder. It does not run git: the plan is not in the repository. If the script exits non-zero, report the failure but do not block completion.
 
 When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` (the file under `completed/`). Use this new value in every later step, also in the CI fix prompt of Step 10.
 
@@ -260,32 +315,36 @@ The stats are a report, never a gate. This step is best-effort — if the stats 
 
 Report to user: "--- Push, PR and CI ---"
 
-The project permissions (the "Permissions" section of the project's `AGENTS.md` or `CLAUDE.local.md`) can allow more than this step does. Follow them. Without them, use these rules:
+The project permissions (`<store>/permissions.md`) can allow more than this step does. Follow them. Without them, use these rules:
 - Never merge the PR.
 - Never push to the default branch. Push only `<name>`.
 
 0. **Get the CI setting** (see "Project settings"):
-   - If the `## devkit` section has a `ci:` line, use it.
+   - If `<store>/project.md` has a `ci:` line with a value, use it.
    - Else run `gh repo view --json visibility -q .visibility`. If it prints `PUBLIC`, CI runs on GitHub Actions: write `ci: github`.
    - Else ask the user once with AskUserQuestion: "Where does CI run for this project: GitHub Actions, Hetzner on-demand, or none?" (options `GitHub Actions`, `Hetzner on-demand`, `None`). Write the answer as `ci: github`, `ci: hetzner` or `ci: none`.
-   - Commit the new line before the push (see "Project settings").
+   - Write the new line to `<store>/project.md` (see "Project settings"). Do not commit it.
 
 1. **Collect the report parts**:
    - Decisions: `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>`
-   - Backlog items added by this branch: `git diff --name-only --diff-filter=A origin/DEFAULT_BRANCH...HEAD -- docs/backlog/`
+   - Backlog items added by this run: `ls <store>/backlog | grep -vxF -f <store>/runs/backlog-before-<plan-name>.txt` (each file in `<store>/backlog/` that is not in the list of Step 4).
    - The Stats report from Step 9 (or "stats failed: <reason>").
 
 2. **Push**: `git push -u origin <name>`. If the push fails, report the error and skip the rest of this step.
 
 3. **Open the PR**:
    - If a PR for `<name>` exists (`gh pr view <name> --json number,url`), use it. Do not open a second one.
-   - Else write the PR body to `/tmp/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<plan title>" --body-file /tmp/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
+   - Else write the PR body to `<store>/runs/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<title>" --body-file <store>/runs/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
    - Write the title and the body in the user's language (see "Language").
-   - The body has these sections:
+   - **Personal rules** (see "Project profile"): the title is the plan title. The body has these sections:
      - **Summary** — the plan's goal in 2-5 lines (from its Overview).
      - **Decisions made autonomously / Deviations from the plan** — one bullet per grep line, with its reason. If there are none, write "None logged."
      - **Stats** — the Stats report.
      - **Backlog items added** — one bullet per file, with its title line. If there are none, write "None."
+   - **Work rules**: follow the project's PR template and contribution rules (title format, sections, checklists, linked issue). Fill each template section from the plan and the diff. Without a template, the body has only:
+     - **What and why** — the change and its reason in 2-5 lines.
+     - **Tests** — the tests that were added or changed and the commands that passed.
+     Do not put devkit content in the PR: no decisions list, no deviations list, no stats, no backlog list, no plan or store paths. These go only to the final report (Step 11).
    - Record the PR number and URL.
 
 4. **Watch CI** — first check the `ci:` value from item 0:
@@ -301,7 +360,7 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
    - **A check fails** → go to item 5.
 
 5. **Fix CI** (max 3 rounds):
-   - Spawn a fresh Agent with `subagent_type: "general-purpose"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "fix: CI failure" <files>`, and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
+   - Spawn a fresh Agent with `subagent_type: "general-purpose"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: first read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them; no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "<message>" <files>` (message in the project's commit style COMMIT_STYLE, else `fix: CI failure`; no devkit notes; only code files, never a store file), and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
    - If the agent replies `NOT CAUSED BY THIS CHANGE`, stop the CI loop and report its reason.
    - Else run `git push` and go back to item 4.
    - After 3 rounds with CI still red, stop and report "CI: still failing after 3 fix rounds" with the failing check names.
@@ -310,13 +369,14 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 
 Write this report in the user's language (see "Language").
 
-Write this report in the user's language (see "Language").
+With the work rules, this report is the only place for the decisions, deviations, stats and backlog list. Give all of them here.
 
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
-- **Report the backlog items** this branch added in `docs/backlog/` (one line each), or "no backlog items added".
+- **Report the backlog items** this run added in `<store>/backlog/` (one line each, absolute path and title), or "no backlog items added".
+- With the work rules, also show the Stats report from Step 9 here (it is not in the PR).
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
-- In local-only mode, report each `## devkit` line that the user must add to `CLAUDE.local.md` (see "Project settings").
-- Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero
+- Report the progress file path (`<store>/runs/progress-<plan-name>.txt`).
+- Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to <store>/plans/completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero
 
 ## Key rules
 
@@ -324,16 +384,17 @@ Write this report in the user's language (see "Language").
 - Parent session only tracks: task number, success/failure, retry count
 - Plan file is the single source of truth for progress — always re-read it
 - No signals — just checkboxes in the plan for task progress
-- Maintain progress file (`/tmp/progress-<plan-name>.txt`) — see `prompts/progress-file.md` for format and when to write
+- Maintain progress file (`<store>/runs/progress-<plan-name>.txt`) — see `prompts/progress-file.md` for format and when to write
 - Do not modify the plan file yourself during the task and review phases — only subagents modify it. The sole exception is the move in step 8 (after all reviews finish), which the orchestrator performs via `move-plan.sh`
 - Do not implement or fix code yourself — only subagents implement and fix
 - If a subagent fails or leaves broken code, re-run the loop — do NOT investigate or fix it yourself
-- A finding that blocks the task or stops a full implementation: fix it. A finding about unrelated code (not part of the task): do not fix it; record it in `docs/backlog/` (one file per item, front matter `worth`/`where`/`added`) and list it in the final report
+- A finding that blocks the task or stops a full implementation: fix it. A finding about unrelated code (not part of the task): do not fix it; record it in `<store>/backlog/` (one file per item, front matter `worth`/`where`/`added`; never in the repository, no commit) and list it in the final report
 - NEVER summarize or filter agent findings — pass the full output to the fixer agent verbatim
 - All `subagent_type` values must be `general-purpose`
 - Agent calls pass neither `mode` nor `model` — subagents run in the session's permission mode on Claude Code's default model
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
-- Ask about `ci:` and `dev site:` only when a step needs them and the `## devkit` section does not have them (see "Project settings")
+- Ask about `ci:` and `dev site:` only when a step needs them and `<store>/project.md` does not have them with a value (see "Project settings")
+- Never write devkit files (plan, progress, backlog, notes, settings) into the repository or the worktree, and never commit them. The branch has only code commits. Commit messages follow the project's style and have no devkit notes
 - Subagents run with NO human available — they must NEVER ask the user a question (no AskUserQuestion, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, CLAUDE.md, and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
 - The main working directory is never touched — no branch is created or checked out there and no changes land there; all git operations run inside the worktree
 - Never merge the PR and never push to the default branch, unless the project permissions allow it

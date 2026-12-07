@@ -80,7 +80,7 @@ suites.
 - The commit message holds the evidence (the command run and its result).
 - End clean: the tree is committed, the build or type check passes, and the Verify command
   passes.
-- Push and production access follow the project's permissions (AGENTS.md "Permissions").
+- Push and production access follow the devkit project permissions (store `permissions.md`, `.claude/settings.local.json`).
 - Write the reply in at most 15 lines: status, commit, files, tests with results, deviations,
   open points.
 

@@ -10,6 +10,34 @@ plan alone and opens a PR. You merge.
 - **Learning loop:** Jev notices when you are unhappy; the agent turns it into a deny rule, a
   dated rule or a memory note, by strength.
 
+## devkit puts nothing in your repositories
+
+devkit is a personal plugin. It never writes `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`,
+`.claude/settings.json`, `.claude/rules/*`, `docs/` or `.git/info/exclude`, and it never commits or
+pushes its own files. In a work project or a project of another person, the project's own rules
+come first. The only file in a checkout that devkit writes is `.claude/settings.local.json` (deny
+and ask rules; Claude Code reads it, and the global gitignore ignores it).
+
+All devkit data lives in one store folder per project, outside the repository:
+
+```text
+~/.devkit/projects/<key>/
+  project.md        - key: value lines: remote, root commit, paths, aliases, profile,
+                      base branch, setup date, tests targeted, tests full, ci, dev site
+  permissions.md    - <item>: allow|ask|deny
+  rules.md          dated project lessons (from learn)
+  plans/            plans; plans/completed/ after exec
+  backlog/          deferred work, one file per item
+  runs/             run logs
+```
+
+`<key>` comes from the origin remote: `host/owner/repo`. A repository without a remote gets
+`local/<folder>-<root12>` (the first 12 characters of the root commit). devkit is active in a project
+when `project.md` exists. `python3 plugins/devkit/hooks/devkitlib.py project-dir` prints the folder
+(exit 0: active; exit 3: not set up). If the remote changes, setup finds the old folder by the root
+commit and the repo name, asks you, and adds the new key under `aliases:`. A fork is a separate
+project.
+
 ## Install
 
 ```bash
@@ -20,12 +48,12 @@ claude plugin install devkit@devkit
 ## Flow
 
 1. `/devkit:setup` once per project: one question (personal or work), then a permissions preset
-   that you can change item by item. Finds the base branch and test commands. Writes the
-   `AGENTS.md` "Permissions" and "devkit" sections, `.claude/settings.json` rules and
-   `.claude/rules/testing.md` (local-only mode: `CLAUDE.local.md` and
-   `.claude/settings.local.json`). Its `## devkit` section turns devkit on for this project; without it the hooks do nothing.
+   that you can change item by item. Finds the base branch and test commands. Writes `project.md`
+   and `permissions.md` into the store folder and the deny/ask rules into
+   `.claude/settings.local.json`. No commit, no push, no PR. `project.md` turns devkit on for this
+   project; without it the hooks do nothing.
 2. `/devkit:brainstorm`: questions one at a time, options with pros and cons.
-3. `/devkit:plan`: a plan in `docs/plans/` with `### Task N` and `- [ ]` boxes, validation commands
+3. `/devkit:plan`: a plan in the store `plans/` folder with `### Task N` and `- [ ]` boxes, validation commands
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
    "done").
 4. `/devkit:exec`: a worktree from fresh `origin/<base>`, one fresh subagent per task, one plain
@@ -39,10 +67,10 @@ claude plugin install devkit@devkit
 | `brainstorm` | cc-thingz brainstorm | custom rules removed |
 | `plan` | cc-thingz planning/make | terminal overlay removed (Rex is not supported); you edit the file and say "done"; 3 options per problem |
 | `exec` | cc-thingz planning/exec | 5-lens, smells and critical-only reviews -> one plain review; no bypassPermissions; always a worktree; no finalize, no Mercurial, no override chain; found problems: blocking -> fix, unrelated -> backlog; added push, PR, CI watch |
-| `backlog` | cc-thingz workflow/backlog | used by itself during a task; writes into the task branch |
+| `backlog` | cc-thingz workflow/backlog | used by itself during a task; items in `~/.devkit/projects/<key>/backlog/`, not in git; close = delete the file |
 | `ask-codex` | cc-thingz thinking-tools/ask-codex | Codex effort high; no polling |
-| `learn` | cc-thingz learn + v1 learn | unhappy events -> deny rule / dated rule / memory note; only stricter, never looser |
-| `setup` | own | one question (personal or work), permissions preset, activation by the `## devkit` section |
+| `learn` | cc-thingz learn + v1 learn | unhappy events -> deny rule / dated rule / memory note; only stricter, never looser; project lessons go to the store `rules.md`, project deny rules to `.claude/settings.local.json` |
+| `setup` | own | one question (personal or work), permissions preset, store folder; activation by `project.md` |
 
 ## Hooks
 
@@ -52,8 +80,8 @@ claude plugin install devkit@devkit
 | `jev_prompt.py` | UserPromptSubmit | one Jev (TypeSafe) request per prompt: prints `devkit route: <class> (p=0.00)` (question, simple, medium, complex, risky; `unknown` on error, timeout of 3 s, no key or Jev denied); logs unhappy prompts and their strength to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
 | `jev_router.py` | PreToolUse (Agent) | Jev picks the subagent model per step |
 
-The two Jev hooks send nothing when the "Permissions" section of the project's `AGENTS.md` or
-`CLAUDE.local.md` answers `deny` or `ask` for Jev (a hook cannot ask). Secrets are
+The two Jev hooks send nothing when the project's `permissions.md` in the store answers `deny`
+or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
 

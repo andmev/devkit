@@ -1,42 +1,84 @@
 ---
 name: setup
-description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, writes the "Permissions" and "devkit" sections of AGENTS.md (or CLAUDE.local.md in local-only mode), .claude/settings.json (or settings.local.json) deny/ask rules and .claude/rules/testing.md. The "devkit" section turns devkit on for this project. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project where neither AGENTS.md nor CLAUDE.local.md has a "## devkit" section.
+description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to the project's .claude/settings.local.json. Writes nothing else into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project that has no devkit store folder.
 ---
 
-# Setup: one question, a preset, activation by the devkit section
+# Setup: one question, a preset, a store folder outside the repository
 
 Ask one question, apply the preset, record it. Speak the user's language; write files in
 English. Deny rules block in every permission mode
 (https://code.claude.com/docs/en/permission-modes). Bash rules match only the command form that
 they name (https://code.claude.com/docs/en/permissions#bash-rule-limits).
 
-## 1. Find the project facts (do not ask)
+## Rules for this skill
 
-1. Repository root: `git rev-parse --show-toplevel`. Remote host: `git remote get-url origin`.
+- devkit puts NOTHING into the project repository. All devkit data goes into the store folder
+  `~/.devkit/projects/<key>/`. The only file in the checkout that this skill writes is
+  `.claude/settings.local.json` (Claude Code reads it; the user's global gitignore ignores it).
+- Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json`,
+  `.claude/rules/*`, `.gitignore` or `.git/info/exclude`. Read them only.
+- Never commit, never push, never open a PR. Do not make a branch or a worktree.
+- In a work project or a project of another person, the project's own rules come first. If a
+  project rule conflicts with a preset item, keep the stricter value and tell the user.
+
+## 1. Find the store folder (do not ask)
+
+Run:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
+```
+
+- Exit 0: devkit is active. The output is the store folder. This is a rerun: read
+  `project.md` and `permissions.md`, show the values and ask if the user wants to change them.
+- Exit 3: devkit is not set up. The output is the folder that the current key gives
+  (`host/owner/repo` from the origin remote; no remote: `local/<folder>-<root12>`). Do the
+  rename check below before you create anything.
+
+Rename check (exit 3 only). A repository can get a new remote (moved to another host, or a
+local project that got a remote) while its history stays the same.
+
+1. Get the root commit: `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" root-commit`. It
+   prints the oldest root commit of HEAD, the same commit that the store uses.
+2. Search `~/.devkit/projects/**/project.md` for a file whose `root commit:` line is the same.
+3. For each match (any owner, any name):
+   - Ask the user with AskUserQuestion:
+     "Is this the same project as <old key> (moved or renamed), or a fork?" (`same project`,
+     `fork` (Recommended when the owner differs)). A fork is a separate project.
+     - `same project`: add the current key to the `aliases:` line of that project.md (comma-separated, no
+       duplicates). Use that folder as the store folder. Continue as a rerun.
+     - `fork`: continue with a new folder for the current key.
+4. No match: continue with a new folder.
+
+Create the new folder only in step 5: `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py"
+project-dir --create`. It prints the folder.
+
+## 2. Find the project facts (do not ask)
+
+1. Repository root: `git rev-parse --show-toplevel`. Remote: `git remote get-url origin` (none:
+   write `none`). Root commit: from step 1.
 2. Base branch: if `git ls-remote --heads origin develop` returns a line, the base is `develop`.
    Else use the remote default: `git symbolic-ref --short refs/remotes/origin/HEAD` (strip
    `origin/`); if that fails, `git remote show origin` ("HEAD branch").
 3. Deploy and database commands: read `package.json` "scripts", `Makefile` targets and
    `wrangler.toml` / `wrangler.json` / `wrangler.jsonc`. Record each command and what it does.
 4. Test commands: read `package.json` "scripts", `Makefile`, `pyproject.toml` (pytest, tox,
-   nox), `Cargo.toml`, `go.mod` and `.claude/rules/testing.md`. Find the targeted command (one
-   file or one test) and the full-suite command(s). Do not run the full suites.
-5. Read `AGENTS.md`, `CLAUDE.md` (and `test -L CLAUDE.md`), `CLAUDE.local.md`,
-   `.claude/settings.json`, `.claude/settings.local.json` and `.gitignore`, if they exist.
-   If a "## Permissions" section exists, this is a rerun: show the section and ask if the user
-   wants to change it.
+   nox), `Cargo.toml`, `go.mod` and an existing `.claude/rules/testing.md` (read only). Find the
+   targeted command (one file or one test) and the full-suite command(s). Do not run the full
+   suites.
+5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json` and
+   `.claude/settings.local.json`, if they exist. Note the project rules that touch a preset item
+   (for example "never push to main", "ask before deploy"). Do not change these files.
 
 Do not ask about CI or a dev site: exec asks when it first needs them.
 
-## 2. Ask one question
+## 3. Ask one question
 
 Use AskUserQuestion: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
-A personal project gets no other question: the files go into the repository, in a worktree on a
-`claude/devkit-setup` branch, with a PR (the personal preset allows push and merge). A work
-project gets one more question, "Where do the files go?" (`in the repository` (Recommended), with
-a PR that the user merges; or `local only` for a repository that must not get these files). Apply the preset; use the base branch name in item 1.
+Apply the preset; use the base branch name in item 1. A project rule from step 2.5 that is
+stricter than the preset wins.
 
-| # | Item (the AGENTS.md key) | Personal | Work |
+| # | Item (the permissions.md key) | Personal | Work |
 |---|---|---|---|
 | 1 | push to <base> | allow | deny |
 | 2 | merge a PR | allow | deny |
@@ -57,7 +99,7 @@ items only when the user asks. If the user sets item 12 or 13 to `ask`, tell the
 item 12 the ask-codex and exec skills ask before each Codex call (exec asks once, at the
 start); for item 13 the hooks cannot ask, so `ask` works like `deny`.
 
-## 3. Make the rules
+## 4. Make the rules
 
 Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow` gives no rule.
 
@@ -73,73 +115,85 @@ Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow
 | dev secrets and variables | Project commands only, for example `Bash(wrangler secret *)` |
 | paid services, messages | Project commands only |
 
-"Project commands only": write a rule only for a command that you found in step 1.3. Do not
-guess. If you found none, keep only the AGENTS.md line and name the item in the report. Items
-6, 12 and 13 never give settings rules.
+"Project commands only": write a rule only for a command that you found in step 2.3. Do not
+guess. If you found none, keep only the permissions.md line and name the item in the report.
+Items 6, 12 and 13 never give settings rules.
 
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
 the project root (https://code.claude.com/docs/en/permissions#how-path-patterns-match).
-Always add the deny rules `Edit(/.claude/settings.json)` and `Write(/.claude/settings.json)`.
+Always add the self-protect deny rules `Edit(/.claude/settings.local.json)` and
+`Write(/.claude/settings.local.json)`.
 
-## 4. Write the files
+## 5. Write the files
 
-Mode `in the repository`:
-
-1. AGENTS.md. Create it if it does not exist. Add or replace only these two sections:
+1. Store folder. If it does not exist, create it with
+   `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir --create`. Create the
+   subfolders `plans/`, `plans/completed/`, `backlog/` and `runs/` if they do not exist.
+2. `<store>/project.md`. One `- key: value` line per fact. Keep lines that this run does not
+   set (for example `ci:` and `dev site:`, which exec adds later, and `aliases:`). On a rerun
+   from another checkout, add the current checkout path to `paths:` (comma-separated, no
+   duplicates).
 
    ```markdown
-   ## Permissions
-   Only the user changes this section. Claude and Codex obey it.
+   # devkit project
+   - remote: git@github.com:owner/repo.git
+   - root commit: 4f1c0d2e9a7b...
+   - paths: /Users/me/Developer/repo
+   - aliases:
+   - profile: work
+   - base branch: develop
+   - setup date: 2026-12-08
+   - tests targeted: npx vitest run <file>
+   - tests full: npm test (CI only)
+   - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
+   ```
+
+   Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
+
+   `tests targeted` and `tests full` hold the commands from step 2.4; if you found none, write
+   `none found` and name it in the report. The `setup rules` line lists every rule this run
+   writes, with its list. A later run reads it.
+3. `<store>/permissions.md`. One line per item, all 13 items:
+
+   ```markdown
+   # Permissions
+   Only the user changes this file. Claude and Codex obey it.
 
    - push to develop: deny
    - merge a PR: deny
-   - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
-
-   ## devkit
-   - profile: work
-   - base branch: develop
-   - setup date: 2026-12-07
+   - ...
    ```
 
-   The "setup rules" line lists every rule this run writes, with its list. A later run reads
-   it. The exec skill adds `ci:` and `dev site:` lines to "## devkit" later; keep them.
-2. CLAUDE.md. If it exists, is not a symlink to AGENTS.md and has no `@AGENTS.md` line, add
-   `@AGENTS.md` at the top (https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
-3. `.claude/rules/testing.md`. Create or update it: the targeted test command(s) to use while
-   working, and the full-suite command(s) with the note "Full suites run in CI only." Keep
-   other content. If you found no test command, write that and name it in the report.
-4. `.claude/settings.json`. Read the JSON. Remove the old setup rules (see "Rerun"), add the
-   new rules, keep every other key and rule, no duplicates. Write the whole file in ONE Write
-   call: after it the self-protect deny rule is active. Validate it with `python3 -m json.tool`.
+4. `<checkout>/.claude/settings.local.json`. Before you write, run
+   `git check-ignore -q .claude/settings.local.json`. If git does not ignore it, do not write
+   any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
+   gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
+   there only after the user's yes. Then read the JSON (no file: `{}`). Remove the old setup
+   rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, keep every
+   other key and rule, no duplicates. Write the whole file in ONE Write call: after it the
+   self-protect deny rule is active. Validate it with `python3 -m json.tool`.
 
-Mode `local only`: write the rules to `.claude/settings.local.json` (self-protect rules
-`Edit(/.claude/settings.local.json)`, `Write(/.claude/settings.local.json)`), and the two
-sections to `CLAUDE.local.md` at the repository root. If the repository has AGENTS.md and no
-CLAUDE.md, put `@AGENTS.md` at the top of CLAUDE.local.md: with a CLAUDE.local.md, Claude Code
-stops reading AGENTS.md by itself (https://code.claude.com/docs/en/memory#agents-md). Codex
-reads only AGENTS.md. Write the testing rules into CLAUDE.local.md too, not into
-`.claude/rules/`. Run `git check-ignore -q <file>` for each file; if one is not ignored,
-propose the `.gitignore` line and add it only after the user's yes.
+Rerun. Find the old setup rules on the old `setup rules` line of project.md (no line: make them
+from the old values with the table in step 4). Remove only these from settings.local.json, then
+add the new rules. Keep the self-protect rules and all other rules. If a deny rule blocks the
+write, do not try other write paths: show the full new JSON and tell the user to paste it.
 
-Rerun. Find the old setup rules on the old "setup rules" line (no line: make them from the old
-values with the table in step 3). Remove only these from the settings file, then add the new
-rules. Keep the self-protect rules and all other rules. If a deny rule blocks the write, do
-not try other write paths: show the full new JSON and tell the user to paste it.
+## 6. Activation
 
-## 5. Activation
-
-devkit is enabled globally, but its hooks do nothing in a project until the `## devkit` section
-exists (D27). The section you wrote in step 4 turns devkit on for this project. Do not change
+devkit is enabled globally, but its hooks do nothing in a project until `<store>/project.md`
+exists. The file that you wrote in step 5 turns devkit on for this project. Do not change
 plugin scopes.
 
-## 6. Report
+## 7. Report
 
-1. Show: each item, value, rules written (or "AGENTS.md line only"); base branch; test commands.
+1. Show: the store folder; each item, value, rules written (or "permissions.md line only");
+   base branch; test commands.
 2. Work project: tell the user to turn on branch protection for <base> (and `main`) in the
    repository settings (another command form can bypass a Bash deny rule). Do not change them.
-3. In-repository mode: commit AGENTS.md, CLAUDE.md, `.claude/rules/testing.md` and
-   `.claude/settings.json` on the `claude/devkit-setup` branch in its worktree, push, open a PR.
-   Personal: merge it when CI is green. Work: the user merges. Never commit local-only files.
-4. Tell the user to run `/permissions` to see the active rules.
+3. Say that nothing in the repository changed except `.claude/settings.local.json`, and that
+   nothing was committed or pushed.
+4. The rules live in this checkout only. Another checkout or worktree of the same project gets
+   them when setup runs there, or when the project's `.worktreeinclude` copies the file.
+5. Tell the user to run `/permissions` to see the active rules.
