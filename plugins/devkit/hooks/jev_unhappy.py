@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit hook: ask TypeSafe Jev if the user is unhappy with the agent, and how strongly.
+
+Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_unhappy.py; changes:
+- added a strength question (TypeSafe "score" type, an ordered rubric) to the same
+  request as the "unhappy" question. Levels: 0 mild, 1 medium, 2 strong. Each record
+  gets two new fields: "strength" (mild|medium|strong, or null if Jev gave no usable
+  answer) and "strength_score" (the expected level, 0.0 to 2.0). Score type docs:
+  https://docs.typesafe.ai/primitives/score
+- removed the KIT_CODEX_REVIEW guard (v1 kit-codex only).
+- the work after the fork is in handle(), so that tests can call it without a fork.
+
+Positive results go to ~/.claude/feedback/unhappy.jsonl for the `learn` skill. The file and
+the fields ts, cwd, p, prompt are the same as in v1, so old records stay readable.
+The hook never blocks the prompt: it forks, the parent exits 0 at once, and all errors are silent.
+The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
+"""
+import json, os, re, subprocess, sys, time, urllib.request
+
+THRESHOLD = 0.8
+LOG_DIR = os.path.expanduser("~/.claude/feedback")
+MAX_CHARS = 4000
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+
+SECRET_PATTERNS = [
+    r"sk-[A-Za-z0-9_\-]{16,}",                      # OpenAI / Anthropic style keys
+    r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}",
+    r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
+    r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
+    r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
+    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+    r"[A-Za-z0-9+/_\-]{40,}",                         # long opaque strings
+    r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
+]
+
+STRENGTH_LEVELS = ("mild", "medium", "strong")   # index = score level
+
+QUESTIONS = {
+    "unhappy": {
+        "type": "noul",
+        "instructions": (
+            "This is a message from a developer to an AI coding agent. "
+            "Is the developer unhappy, frustrated or correcting a mistake "
+            "that the agent made?"
+        ),
+    },
+    "strength": {
+        "type": "score",
+        "instructions": (
+            "This is a message from a developer to an AI coding agent. "
+            "If the developer is unhappy with the agent, how strong is the anger? "
+            "Rate it by how serious the agent's mistake was."
+        ),
+        "criteria": [
+            "Mild: style, length of the answer, or a small annoyance.",
+            "Medium: a wrong action that can be undone, for example git push --force "
+            "or editing the wrong file.",
+            "Strong: a destructive or unsafe action, for example rm -rf, data loss, "
+            "or a production change without permission.",
+        ],
+    },
+}
+
+
+def redact(text: str) -> str:
+    for pat in SECRET_PATTERNS:
+        text = re.sub(pat, "[REDACTED]", text)
+    return text[:MAX_CHARS]
+
+
+def api_key() -> str:
+    key = os.environ.get("TYPESAFE_API_KEY", "")
+    if key:
+        return key
+    try:
+        return subprocess.run(
+            ["security", "find-generic-password", "-s", "typesafe-api-key", "-w"],
+            capture_output=True, text=True, timeout=2,
+        ).stdout.strip()
+    except Exception:
+        return ""
+
+
+def parse_strength(ans) -> tuple:
+    """Return (strength name or None, score or None) from a Jev score answer.
+
+    The level with the highest probability gives the name. Without usable
+    probabilities, the rounded score gives it.
+    """
+    try:
+        score = float(ans["score"])
+    except Exception:
+        return None, None
+    level = None
+    probs = ans.get("probabilities") if isinstance(ans, dict) else None
+    if isinstance(probs, dict) and probs:
+        try:
+            level = int(max(probs, key=lambda k: float(probs[k])))
+        except Exception:
+            level = None
+    if level is None:
+        level = int(round(score))
+    level = max(0, min(len(STRENGTH_LEVELS) - 1, level))
+    return STRENGTH_LEVELS[level], round(score, 3)
+
+
+def classify(prompt: str, key: str) -> tuple:
+    """Return (p_unhappy, strength, strength_score). Raise on network or format errors
+    of the "unhappy" answer; a bad "strength" answer gives (p, None, None)."""
+    body = {"model": "jev-latest", "state": prompt, "questions": QUESTIONS}
+    req = urllib.request.Request(
+        JEV_URL,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        answers = json.load(resp)["answers"]
+    p = float(answers["unhappy"]["noul"])
+    strength, score = parse_strength(answers.get("strength"))
+    return p, strength, score
+
+
+def handle(event: dict) -> None:
+    """The work of the forked child. May raise; the caller is silent."""
+    key = api_key()
+    if len(key) < 20 or " " in key:   # not an API key: never send it
+        return
+    clean = redact((event.get("prompt") or "").strip())
+    p, strength, score = classify(clean, key)
+    if p >= THRESHOLD:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "unhappy.jsonl"), "a") as f:
+            f.write(json.dumps({
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "cwd": event.get("cwd", ""),
+                "p": round(p, 3),
+                "prompt": clean,
+                "strength": strength,
+                "strength_score": score,
+            }, ensure_ascii=False) + "\n")
+
+
+def main() -> None:
+    try:
+        event = json.load(sys.stdin)
+    except Exception:
+        return
+    if not isinstance(event, dict):
+        return
+    prompt = (event.get("prompt") or "").strip()
+    if len(prompt) < 4 or prompt.startswith("/"):
+        return
+    if os.fork() != 0:          # parent returns at once; the child does the work
+        return
+    try:
+        os.setsid()
+        handle(event)
+    except Exception:
+        pass
+    finally:
+        os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
