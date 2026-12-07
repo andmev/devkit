@@ -28,32 +28,35 @@ https://code.claude.com/docs/en/permissions#bash-rule-limits).
 
 ## 2. Ask the questions
 
-Use AskUserQuestion. Ask ONE question at a time. Each question has the options `allow`,
-`ask`, `deny`. Put the recommended option first and add "(Recommended)" to its label.
-Use the base branch name in question 1.
+Use AskUserQuestion. Ask ONE question at a time. First ask "Personal or work project?"
+(options `personal`, `work`). The answer sets the recommended option of each item below. Then
+ask each item with the options `allow`, `ask`, `deny`. Put the recommended option first and add
+"(Recommended)" to its label. Use the base branch name in question 1.
 
-| # | Item (the AGENTS.md key) | Recommended |
-|---|---|---|
-| 1 | push to <base> | deny |
-| 2 | merge a PR | deny |
-| 3 | prod deploy | deny |
-| 4 | prod DB read | ask |
-| 5 | prod DB write and migrations | deny |
-| 6 | dev DB migrations without data loss | allow |
-| 7 | dev secrets and variables | ask |
-| 8 | secrets read (.env files) | deny |
-| 9 | force push and reset | deny |
-| 10 | paid services (anything billed) | ask |
-| 11 | messages to outside people (email, chat) | deny |
-| 12 | diffs to Codex (OpenAI) for review | allow |
-| 13 | task text to Jev (TypeSafe) for model routing and unhappy detection | allow |
+| # | Item (the AGENTS.md key) | Personal | Work |
+|---|---|---|---|
+| 1 | push to <base> | allow | deny |
+| 2 | merge a PR | ask | deny |
+| 3 | prod deploy | ask | deny |
+| 4 | prod DB read | allow | ask |
+| 5 | prod DB write and migrations | ask | deny |
+| 6 | dev DB migrations without data loss | allow | allow |
+| 7 | dev secrets and variables | allow | ask |
+| 8 | secrets read (.env files) | ask | deny |
+| 9 | force push and reset | ask | deny |
+| 10 | paid services (anything billed) | ask | ask |
+| 11 | messages to outside people (email, chat) | ask | deny |
+| 12 | diffs to Codex (OpenAI) for review | allow | ask |
+| 13 | task text to Jev (TypeSafe) for model routing and unhappy detection | allow | ask |
+
+The personal defaults follow the user's word (2026-12-07): on personal projects the agent may
+push to main and work with the prod database when needed. The user changes any default.
 
 Write question 12 as "May diffs go to Codex (OpenAI) for review?". Write question 13 as
 "May task text go to Jev (TypeSafe) for model routing and unhappy detection?".
 
-Then ask three more questions, one at a time:
+Then ask two more questions, one at a time:
 
-- "Personal or work project?" Options: `personal`, `work`.
 - "Where do the files go?" Options: `in the repository` (Recommended), `local only`.
   Use `local only` for a work repository that must not get these files.
 - "May I commit the changes in this worktree?" Options: `yes`, `no` (Recommended).
