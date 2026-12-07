@@ -1,34 +1,44 @@
 ---
 name: backlog
-description: Read, work, and maintain a Git repo's deferred-work items in docs/backlog/, one file per item. Use when the user says "backlog", "check backlog", "what's on my backlog", "work the backlog", "address the backlog", "add to backlog", "clean up backlog", or when a review or task produced items that are real but not being fixed now. Use it by yourself when a task finds a problem that is unrelated to the task and does not block it. Owns the item format and the create-then-delete lifecycle.
+description: Read, work, and maintain a project's deferred-work items in the devkit store ~/.devkit/projects/<key>/backlog/, one file per item, outside the repository. Use when the user says "backlog", "check backlog", "what's on my backlog", "work the backlog", "address the backlog", "add to backlog", "clean up backlog", or when a review or task produced items that are real but not being fixed now. Use it by yourself when a task finds a problem that is unrelated to the task and does not block it. Owns the item format and the create-then-delete lifecycle.
 allowed-tools: Read, Edit, Write, Bash, Grep, Glob, AskUserQuestion
 ---
-<!-- Source: umputun/cc-thingz plugins/workflow/skills/backlog/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT. Changed: /workflow:backlog -> /devkit:backlog; added the "use by yourself" rule and its write rule; description names the unrelated-problem trigger. -->
+<!-- Source: umputun/cc-thingz plugins/workflow/skills/backlog/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT. Changed: /workflow:backlog -> /devkit:backlog; added the "use by yourself" rule and its write rule; description names the unrelated-problem trigger; v0.3 (2026-12-08): the store is <store>/backlog/ outside the repository, no git branch checks, staging or commits; close = delete the file. -->
 
 # Backlog
 
 **Use this skill by yourself** when, during a task, you find a problem that is unrelated to the task
 (not blocking it). A problem that blocks the task is fixed in the task, not recorded.
-In this case, do not offer and do not stop the task. Do the dedupe from **Appending**. Inside a devkit
-task (a worktree on the task branch), write the item into the task branch and commit it with the
-task: it goes into the PR, and the exec skill lists it in the PR body. Outside a task, use the branch
-check from **Appending**. Report
-each item in one line (path or slug, and title).
+In this case, do not offer and do not stop the task. Do the dedupe from **Appending**, then write the
+item to `<store>/backlog/` with its absolute path. This works the same from the main checkout and from an
+isolated worktree: the store is not in the repository, so the item is not in any branch or commit. Inside
+a devkit task, the exec skill lists the items of the run in the PR body. Report each item in one line
+(absolute path and title).
 
-`docs/backlog/` at a repo root holds work that is real but not being done now: a defect a change did not
+## The store
+
+`<store>/backlog/` holds work that is real but not being done now: a defect a change did not
 introduce, drift with no user-visible symptom, a fix whose blast radius exceeded its value, an idea worth
 keeping. One file per item. It is the maintainer's own list — it never gates anything and never reaches a
 contributor.
 
-The directory path is fixed, so every invocation in a repo reads and writes one predictable store.
+`<store>` is the project's devkit store folder `~/.devkit/projects/<key>/`. Get it with:
 
-**Git only.** The lifecycle is expressed in Git — `git rm` to close an item, branch detection before
-writing, staging and committing the file. Outside a Git repository, say so plainly and stop; do not
-improvise an equivalent in another VCS.
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
+```
+
+- Exit 0: the output is the store folder. Use `<store>/backlog/` with absolute paths.
+- Exit 3: devkit is not set up for this project. Say so plainly, offer `/devkit:setup`, and stop. Do not
+  write `docs/backlog/` or any other file in the repository.
+
+devkit puts nothing into the repository, and the store is not in git. Do not stage, commit or push an
+item file. A project that has its own `docs/backlog/` keeps it: read it if the user asks, but do not write
+it. In a work project or a project of another person, the project's own rules come first.
 
 ## Item format
 
-`docs/backlog/<slug>.md`. The slug names the defect, not the file it lives in
+`<store>/backlog/<slug>.md`. The slug names the defect, not the file it lives in
 (`reopen-fallback-ignores-frontmost.md`), so it can be cited from a commit and dedupe is a filename check.
 
 ```markdown
@@ -68,9 +78,9 @@ the anti-rediscovery job it is kept for.
 
 ## Lifecycle
 
-Create the file. When the work lands, `git rm` it in the commit that lands the fix — not a separate cleanup
-commit. There is no checkbox, no in-progress marker: the staged deletion is the state. Dropping an item
-decided against is the same operation with a different reason.
+Create the file. When the fix is committed, delete the file (`rm <store>/backlog/<slug>.md`) and name the
+slug in the fix's commit message. There is no checkbox, no in-progress marker: the file exists or it does
+not. Dropping an item decided against is the same operation with a different reason.
 
 ## Briefing an item
 
@@ -99,7 +109,7 @@ the item's own account: the reasoning in a file goes stale the same way its `whe
 An argument that starts with `-` is option syntax, so a file whose name begins with `-` cannot be reached
 as a slug; `all.md` is still an ordinary slug and unaffected.
 
-1. Glob `docs/backlog/*.md` from the repo root and read every file in full. Keep `worth: no` items in the
+1. Glob `<store>/backlog/*.md` and read every file in full. Keep `worth: no` items in the
    walk: worth informs the recommendation, it does not filter the list.
 2. Before asking anything, verify every `where` and analyze each item's value, complexity, and blockers.
    Identify explicit blockers and relationships between items, ask about real prerequisites before their
@@ -118,15 +128,15 @@ as a slug; `all.md` is still an ordinary slug and unaffected.
    fix may have moved or changed it. If that materially changes the recommendation or any part of the
    briefing, print the updated briefing and ask about that item again — an answer given against a
    briefing now known to be stale is not an answer to act on.
-   Apply the usual tests, formatters, and linters, and `git rm` a fixed or dropped item under the
+   Apply the usual tests, formatters, and linters, and delete a fixed or dropped item file under the
    lifecycle rule above.
-5. Continue until every item has a disposition. Never auto-commit. If the user later authorizes commits,
-   default to one commit per independent fix with its item deletion; pure drops may share one backlog-only
-   cleanup commit.
+5. Continue until every item has a disposition. Never auto-commit the code fixes. If the user later
+   authorizes commits, default to one commit per independent fix; delete each item file when its fix is
+   committed. A drop needs no commit: delete the file.
 
 ## A slug as the argument
 
-`/devkit:backlog <slug>` names one item: `docs/backlog/<slug>.md`, the file name without its extension. Read
+`/devkit:backlog <slug>` names one item: `<store>/backlog/<slug>.md`, the file name without its extension. Read
 that file alone, verify its `where` the same way step 2 below does when it has one, print the briefing
 above for it, and go straight to the fix-or-drop question — skip the listing, which is not what was
 asked for. A slug matching no file is a mistake worth saying plainly: report it and list what is there
@@ -134,7 +144,7 @@ instead of guessing at the nearest name.
 
 ## Reading and working the list
 
-1. Glob `docs/backlog/*.md` from the repo root and read each file's frontmatter and H1. If the directory
+1. Glob `<store>/backlog/*.md` and read each file's frontmatter and H1. If the directory
    does not exist, say so plainly and offer to start one — do not create it empty.
 2. **Verify before reporting.** `where` goes stale when a file is renamed or a line moves. For each item
    that has one, check the location still exists and still says what the item claims; report a stale item
@@ -148,34 +158,12 @@ instead of guessing at the nearest name.
    - **leave it** — report only, nothing changes.
 
    With more than four items, group them across several questions rather than truncating the list.
-5. On "fix it now": do the work under the usual gates — tests, formatters, linters — and `git rm` the file
-   in the same commit. Never auto-commit.
+5. On "fix it now": do the work under the usual gates — tests, formatters, linters. Never auto-commit the
+   fix. Delete the item file when the fix is committed.
 
 ## Appending
 
 When a run produces deferred items, offer to append them; never write silently.
-
-**Never add a backlog item to an unrelated work branch.** Repo-wide notes dropped into someone else's
-in-progress branch get swept into that branch's diff or vanish with it. Check the branch before creating
-the directory or writing any file:
-
-1. Detect the repository's default branch: read `git symbolic-ref refs/remotes/origin/HEAD` and strip
-   the `refs/remotes/origin/` prefix. If that command fails or returns nothing — it exits non-zero when
-   the ref is not symbolic, which is the usual signal — fall back to two ordered passes with
-   `git rev-parse --verify`, remote first and complete before local: `refs/remotes/origin/master`, then
-   `refs/remotes/origin/main`, then `refs/remotes/origin/trunk`; only if none of the three resolves, try
-   `refs/heads/master`, then `refs/heads/main`, then `refs/heads/trunk`. Never interleave the two passes
-   per candidate — a repo migrated to `main` can keep a stale local `master`, and checking local `master`
-   before remote `main` picks the dead branch as the default. Probe the full ref paths, so a tag of the
-   same name cannot answer for a branch.
-2. Compare it with `git branch --show-current`. If no default branch was found at all, say so and take
-   the "anywhere else" case below: there is nothing to compare against, so the answer must come from
-   the user rather than from a guess.
-   - **On the default branch** — write in place.
-   - **Anywhere else** — report the current branch by name, or `detached HEAD at <sha>` when the command
-     returns nothing, and ask whether to write in this checkout anyway. On yes, write here. On no, change
-     nothing: do not create a branch, a worktree, or a temp checkout, do not switch the current checkout,
-     and do not pick a destination the user did not name.
 
 **Dedupe before writing.** The `where` path and the slug find the candidates; what settles it is the defect
 each one claims. A shared path is not a duplicate on its own, since one file holds several unrelated defects,
@@ -184,22 +172,14 @@ review that touches its file, so the same item arrives repeatedly. If it is alre
 it alone. If the new sighting sharpens the description or changes the `worth` call, edit that file in place
 rather than adding a second one.
 
-Create `docs/backlog/` if it does not exist — after the branch check above, never before it.
-
-When the files are written, read `git diff --cached --name-only` before offering anything. Nothing has
-been staged yet at that point, so anything it lists is pre-existing — including another backlog file from
-an earlier run. If it lists anything at all, do not commit: report what is staged and let the user resolve
-it, because a plain `git commit` would sweep it in alongside the item. With an empty index, offer the next
-step with **AskUserQuestion**, staging the exact paths this invocation created or edited and not the
-directory — an item bundled with the run's other changes violates the rule below. Never commit without that
-answer. Offer commit and push together: a backlog item is notes with no code in it, and unpushed it stays
-invisible from every other machine, so the push is part of filing rather than an upsell.
-
+Create `<store>/backlog/` if it does not exist. Write each item with its absolute path. Do not stage,
+commit or push it: the store is not in git. Report the absolute path of each file written.
+ 
 ## Rules
 
 - **Never post a backlog item to a PR, MR, or issue thread** unless the user explicitly asks. These are the
   maintainer's cleanup notes; surfacing them on a contributor's change reads as scope pressure.
-- **Never auto-commit** an item file, and never commit it alongside unrelated work.
+- **Never put an item into the repository.** No `docs/backlog/`, no staging, no commit of an item file.
 - **Do not fix an item without being asked.** Reading the backlog is not permission to work it.
 - **Prefer deleting to demoting** for an item nobody will ever do and whose reasoning nobody needs — say
   so and offer to drop it. This does not reach a `no` that is still doing its job of stopping a

@@ -1,9 +1,9 @@
 ---
 name: learn
-description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/unhappy.jsonl) into stricter rules - a deny rule or hook, a dated CLAUDE.md/AGENTS.md line, or a memory note, by strength. (2) Update project CLAUDE.md with strategic knowledge discovered during this session — or CLAUDE.local.md when the discovery is per-developer/per-checkout and that file already exists. Defers to any project- or user-defined memory-placement guidance instead of overriding it. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update claude.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
+description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/unhappy.jsonl) into stricter rules - a deny rule or hook, a dated rule line (global ~/.claude/CLAUDE.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a memory note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md or CLAUDE.local.md in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update claude.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, AskUserQuestion
 ---
-<!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT; andmev/dev-kit plugins/kit/skills/learn/SKILL.md part B @ main (export 2026-12-07), own code. Changed: description and tools; removed the commit-skill reference; added "Two jobs" and the section "Rules from the user's frustration" (decision D25: strength-based fixes, add or make stricter only, handled.jsonl); the knowledge part no longer claims that the skill never writes ~/.claude/CLAUDE.md. -->
+<!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT; andmev/dev-kit plugins/kit/skills/learn/SKILL.md part B @ main (export 2026-12-07), own code. Changed: description and tools; removed the commit-skill reference; added "Two jobs" and the section "Rules from the user's frustration" (decision D25: strength-based fixes, add or make stricter only, handled.jsonl); the knowledge part no longer claims that the skill never writes ~/.claude/CLAUDE.md; v0.3 (2026-12-08): project lessons and knowledge go to <store>/rules.md, project deny rules to .claude/settings.local.json, nothing into the repository. -->
 
 # Learn
 
@@ -18,9 +18,29 @@ When the user says "what did I complain about" or "improve your rules", do job 1
 session-start reminder triggers the skill, do job 1, then continue with the user's request.
 Otherwise do job 1, then job 2.
 
+## The devkit store
+
+devkit puts nothing into a project repository. Project lessons and project knowledge go to
+`<store>/rules.md`, where `<store>` is the project's devkit store folder. Get it with:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
+```
+
+Run it in the project folder (for a record from another project: `cd "<cwd>" && python3 ...`).
+Exit 0: the output is the store folder. Exit 3: devkit is not set up for that project; it has
+no `rules.md`. Then write no project rule: report the lesson and offer `/devkit:setup`.
+
+`rules.md` format: a `# Project rules` heading, then one dated line per lesson, newest last:
+`- <what to do>. (YYYY-MM-DD: <cause>.)`
+
+Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/*` in a project. In a
+work project or a project of another person, the project's own rules come first: if a lesson
+conflicts with a project rule, do not write it; report the conflict.
+
 ## Project knowledge
 
-Review the current conversation history and identify strategic, reusable project knowledge that should be captured in the project CLAUDE.md file. When the project has opted into Claude Code's three-tier memory convention by creating `CLAUDE.local.md`, route genuinely personal or environment-specific discoveries there instead.
+Review the current conversation history and identify strategic, reusable project knowledge that should be captured in the project's `<store>/rules.md`.
 
 ## Analysis Process
 
@@ -47,18 +67,11 @@ Review the current conversation history and identify strategic, reusable project
 
 ## Destinations
 
-This skill writes to one of two files in the project root:
-
-- **`CLAUDE.md`** (project memory, committed, team-shared) — the default destination. Use for architecture, conventions, integration patterns, and any other knowledge useful to the whole team.
-- **`CLAUDE.local.md`** (local memory, gitignored personal overrides) — used only when **both** conditions hold:
-  1. `CLAUDE.local.md` already exists in the project (the project has opted into the three-tier memory convention).
-  2. The discovery describes per-developer / per-checkout state — not just *mentions* something personal, but the knowledge itself is meaningful only to the current developer on this machine. Examples: a tool-loading workaround that depends on this developer's interpreter / runtime setup, a personal alias, a per-checkout env override.
-
-  **Counter-example:** *"We keep credentials in `~/.aws/credentials`"* mentions a user-home path but describes a team-wide convention — the path is illustrative, not per-developer state. Such notes belong in project CLAUDE.md. When in doubt about whether a discovery is genuinely personal, default to project CLAUDE.md.
+The project-knowledge job writes to one file: **`<store>/rules.md`** (see [The devkit store](#the-devkit-store)). It is outside the repository, so it is never committed and it does not reach the team. Use it for architecture, conventions, integration patterns, operational knowledge and per-checkout facts of this project.
 
 The project-knowledge job never writes to the user's global `~/.claude/CLAUDE.md` (user memory) — only reads it to avoid duplicating cross-project knowledge. Only the frustration job writes there.
 
-**Default for ambiguous cases: project CLAUDE.md.** Leaking personal config into a committed file is a loud error that reviewers catch quickly; hiding project-wide knowledge in a gitignored personal file is a silent error that rots over time.
+If the project has no store folder (exit 3), write nothing: show the discoveries and offer `/devkit:setup`.
 
 ## What Qualifies
 
@@ -100,10 +113,10 @@ Ask yourself for each discovery:
 ## Workflow
 
 ### 1. Check for Existing Memory-Placement Guidance
-Before applying the routing rules below, scan the project's root `CLAUDE.md`, any `.claude/rules/*.md` files, the user's global `~/.claude/CLAUDE.md`, and any `~/.claude/rules/*.md` files for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations beyond `CLAUDE.md` / `CLAUDE.local.md`. If such guidance exists, defer to it: follow the documented workflow or place each discovery according to its rules instead of using this skill's defaults. The remaining steps apply only when no such guidance is found.
+Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, any `.claude/rules/*.md` files, the user's global `~/.claude/CLAUDE.md`, and any `~/.claude/rules/*.md` files for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
 
 ### 2. Check Existing Memory Content
-Read the current content of project `CLAUDE.md`, `CLAUDE.local.md` (if present), and the user's global `~/.claude/CLAUDE.md` to avoid duplication — including cross-project entries already captured in user memory.
+Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global `~/.claude/CLAUDE.md` to avoid duplication — including cross-project entries already captured in user memory.
 
 ### 3. Early Exit if Nothing Found
 If no new strategic knowledge was discovered during this session:
@@ -112,12 +125,12 @@ If no new strategic knowledge was discovered during this session:
 - End the skill execution
 
 ### 4. Classify Each Discovery
-For each discovery, determine its destination per the [Destinations](#destinations) rules: default to project CLAUDE.md, and route to `CLAUDE.local.md` only when both file-exists and personal-content criteria are met (and the counter-example caveat doesn't apply).
+For each discovery, determine its destination per the [Destinations](#destinations) rules: `<store>/rules.md`, or the place that the guidance from step 1 names.
 
 ### 5. New Knowledge to Add
 Present discovered knowledge formatted for the chosen destination, tagging each block with its inferred file:
 ```markdown
-## [Section Name] → project CLAUDE.md
+## [Section Name] → rules.md
 - Discovery 1
 - Discovery 2
 ```
@@ -132,15 +145,15 @@ Build options dynamically based on discoveries:
 - Middle options: Individual knowledge items (up to 2-3 most significant), each labelled with its inferred destination
 - User can always type custom selection via "Other"
 
-Example with 3 discoveries (2 project, 1 personal):
+Example with 3 discoveries:
 ```yaml
 question: "Which knowledge should I save?"
 options:
   - label: "All (3 items)"
     description: "Save all discovered patterns to their inferred destinations"
-  - label: "Service discovery pattern → project CLAUDE.md"
+  - label: "Service discovery pattern → rules.md"
     description: "Project-wide convention for how modules find each other"
-  - label: "Local toolchain variant → CLAUDE.local.md"
+  - label: "Local toolchain variant → rules.md"
     description: "Per-checkout build runner override (only relevant on this machine)"
   - label: "None"
     description: "Skip saving, nothing worth keeping"
@@ -150,7 +163,7 @@ Example with 1 discovery:
 ```yaml
 question: "Save this knowledge?"
 options:
-  - label: "Yes → project CLAUDE.md"
+  - label: "Yes → rules.md"
     description: "Save: [brief description of the discovery]"
   - label: "No"
     description: "Skip saving"
@@ -164,7 +177,8 @@ After user selection:
 
 ## Important Guidelines
 - Only capture genuinely new discoveries from this session
-- Don't duplicate existing project CLAUDE.md, `CLAUDE.local.md`, or user CLAUDE.md content
+- Don't duplicate existing `rules.md`, project AGENTS.md / CLAUDE.md / `CLAUDE.local.md`, or user CLAUDE.md content
+- Never write a file in the project repository
 - Focus on patterns observed, not specific code written
 - Keep descriptions concise and actionable
 - MUST use AskUserQuestion tool for confirmation (not plain text questions)
@@ -229,13 +243,17 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
    | Strength | Fix | Where |
    |---|---|---|
-   | `strong` | A hard guard. A `permissions.deny` pattern, for example `Bash(git push --force *)`. If the action is a shell command, also a Codex rule. If no permission pattern can express it, a PreToolUse hook command. Also add the medium rule line that names the guard, so the date and cause are recorded. | `~/.claude/settings.json`; `~/.codex/rules/devkit.rules`; hook script in `~/.claude/hooks/` |
-   | `medium` | One dated rule line. | `~/.claude/CLAUDE.md` if the behaviour is wrong in all projects; the project `AGENTS.md` (else `CLAUDE.md`) if it is specific to the project in `cwd` |
+   | `strong` | A hard guard. A `permissions.deny` pattern, for example `Bash(git push --force *)`. If the action is a shell command, also a Codex rule. If no permission pattern can express it, a PreToolUse hook command. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: `~/.claude/settings.json` if the behaviour is wrong in all projects; `<cwd>/.claude/settings.local.json` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; hook script in `~/.claude/hooks/` |
+   | `medium` | One dated rule line. | `~/.claude/CLAUDE.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A memory note (`type: feedback`) and one index line in `MEMORY.md`. | `~/.claude/projects/<project>/memory/` |
 
-   - **Deny rule.** Copy `~/.claude/settings.json` to `settings.json.bak-<YYYYMMDD>` first. Edit the
+   - **Deny rule.** Global: copy `~/.claude/settings.json` to `settings.json.bak-<YYYYMMDD>` first. Edit the
      JSON with a script (load, append to `permissions.deny`, dump), never by hand. Load it again to
      prove that it is valid JSON. Syntax: https://code.claude.com/docs/en/permissions
+     Project: write the rule to `<cwd>/.claude/settings.local.json` (Claude Code reads it; the global
+     gitignore ignores it), never to `.claude/settings.json`. Setup protects this file with deny rules
+     on `Edit(/.claude/settings.local.json)` and `Write(/.claude/settings.local.json)`. Do not go around
+     them with another write path: if the write is blocked, use the last item of **Limits**.
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
      ```starlark
@@ -259,8 +277,8 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    - **Rule line.** Use the style of the target file. Keep it to one line where possible: what to do,
      then the incident date and the cause in brackets. Example for `~/.claude/CLAUDE.md`:
      `23. **Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
-     For a project file, follow the project rules for changes (worktree, branch); do not edit a main
-     checkout that you did not create.
+     For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
+     worktree, branch or commit is necessary.
    - **Memory note.** Use the format of the notes that are in the folder: front matter `name`,
      `description`, `metadata.type: feedback`; body with the date, **Why:** and **How to apply:**.
 5. **Mark as handled.** For each record, append to `~/.claude/feedback/handled.jsonl`:
