@@ -1,5 +1,5 @@
 #!/bin/bash
-# Source: umputun/cc-thingz plugins/planning/skills/exec/scripts/detect-branch.sh @ 4dda38e, MIT. Changed: hg removed.
+# Source: umputun/cc-thingz plugins/planning/skills/exec/scripts/detect-branch.sh @ 4dda38e, MIT. Changed: hg removed; prefers origin/develop.
 # detect the default branch name of the current repository
 # outputs the branch name to stdout
 # avoids network calls when possible
@@ -8,6 +8,11 @@ set -e
 
 do_git() {
     local branch
+    # 0. devkit: a project with a develop branch works from develop (user rule 11)
+    if git show-ref --verify --quiet refs/remotes/origin/develop 2>/dev/null; then
+        echo "develop"
+        return
+    fi
     # 1. check cached remote HEAD (local, fast)
     branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
 

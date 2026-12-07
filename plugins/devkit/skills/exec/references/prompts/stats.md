@@ -42,8 +42,8 @@ Read `PROGRESS_FILE_PATH` for:
 ## Git stats
 
 Run from cwd:
-- `git diff --shortstat DEFAULT_BRANCH...HEAD` for total +/- and files-changed count
-- `git diff --stat DEFAULT_BRANCH...HEAD | head -10` and pick top 5 files by churn
+- `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for total +/- and files-changed count
+- `git diff --stat origin/DEFAULT_BRANCH...HEAD | head -10` and pick top 5 files by churn
 - `git log --oneline DEFAULT_BRANCH..HEAD | wc -l` for commit count on branch
 
 ## Output format
