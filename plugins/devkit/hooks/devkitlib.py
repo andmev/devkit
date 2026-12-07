@@ -133,8 +133,13 @@ def devkit_active(cwd: str) -> bool:
     for path in permission_files(cwd):
         try:
             with open(path, encoding="utf-8") as f:
+                fence = False
                 for line in f:
-                    if re.match(r"^##\s+devkit\s*$", line.strip(), re.IGNORECASE):
+                    if re.match(r"^\s*(```|~~~)", line):
+                        fence = not fence          # skip fenced code blocks
+                        continue
+                    # a real heading starts at column 0; indented lines are code or quotes
+                    if not fence and re.match(r"^##[ \t]+devkit[ \t]*$", line.rstrip("\r\n"), re.IGNORECASE):
                         return True
         except Exception:
             pass

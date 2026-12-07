@@ -368,21 +368,7 @@ validation commands). Then use AskUserQuestion:
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with AskUserQuestion, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
-- **Implement**: do not commit the plan (see "Plan commit rule" below), then ask implementation mode:
-  ```json
-  {
-    "questions": [{
-      "question": "Implementation mode?",
-      "header": "Mode",
-      "options": [
-        {"label": "Run exec", "description": "Run /devkit:exec: task subagents, review, Codex loop, PR"}
-      ],
-      "multiSelect": false
-    }]
-  }
-  ```
-  - Code changes always go through `/devkit:exec`; there is no in-session implementation path.
-  - **Autonomous**: invoke `/devkit:exec <plan-file-path>` for autonomous execution with multi-phase review
+- **Implement**: do not commit the plan (see "Plan commit rule" below). Invoke `/devkit:exec <plan-file-path>` at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
 - **Done**: do not commit the plan, stop.
 
 **Plan commit rule.** This skill never commits the plan. The plan file stays uncommitted where it was written. Reason: `/devkit:exec` makes its worktree from `origin/<base>`, which never has a local commit of the base branch. exec copies the plan into its worktree and commits it there as the first commit of the feature branch.

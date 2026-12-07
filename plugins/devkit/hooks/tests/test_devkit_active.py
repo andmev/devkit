@@ -9,6 +9,12 @@ import devkitlib
 
 
 class DevkitActiveTest(unittest.TestCase):
+    def test_fenced_or_indented_example_is_not_active(self):
+        for text in ("# p\n\n```md\n## devkit\n```\n", "# p\n\n    ## devkit\n", "# p\n\n~~~\n## devkit\n~~~\n"):
+            with self.subTest(text=text):
+                write(os.path.join(self.repo, "AGENTS.md"), text)
+                self.assertFalse(devkitlib.devkit_active(self.repo))
+
     def test_level1_title_is_not_active(self):
         import tempfile, shutil
         import devkitlib
