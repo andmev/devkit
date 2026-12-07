@@ -1,9 +1,8 @@
 #!/bin/bash
-# Source: umputun/cc-thingz plugins/planning/skills/exec/scripts/move-plan.sh @ 4dda38e, MIT. Changed: hg removed.
-# move a completed plan file into its sibling completed/ directory and commit it
+# Source: umputun/cc-thingz plugins/planning/skills/exec/scripts/move-plan.sh @ 4dda38e, MIT. Changed: hg removed; no git (the plan lives in the devkit store, outside the repository).
+# move a completed plan file into its sibling completed/ directory (plain mv, no git)
 # usage: move-plan.sh <plan-file-path>
 # no-op if the plan is already under completed/ or the file is missing
-# commits via stage-and-commit.sh; does NOT push
 
 set -e
 
@@ -13,7 +12,6 @@ if [ $# -lt 1 ]; then
 fi
 
 plan="$1"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # already under completed/ — nothing to do
 case "$plan" in
@@ -41,9 +39,5 @@ fi
 
 mkdir -p "$dest_dir"
 mv "$plan" "$dest"
-
-# stage-and-commit.sh stages both the (now-removed) old path and the new path;
-# git records this as the rename plus commit
-bash "$SCRIPT_DIR/stage-and-commit.sh" "docs: move completed plan $base to completed/" "$plan" "$dest"
 
 echo "moved plan to $dest"

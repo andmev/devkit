@@ -10,7 +10,7 @@
 set -e
 
 # derive branch name from plan file path
-# e.g., docs/plans/20260329-feature-name.md -> feature-name
+# e.g., ~/.devkit/projects/<key>/plans/20260329-feature-name.md -> feature-name
 derive_branch_name() {
     local name
     name=$(basename "$1" .md)

@@ -3,7 +3,7 @@ name: brainstorm
 description: Use before any creative work or significant changes. Activates on "brainstorm", "let's brainstorm", "deep analysis", "analyze this feature", "think through", "help me design", "explore options for", or when user asks for thorough analysis of changes, features, or architectural decisions. Guides collaborative dialogue to turn ideas into designs through one-at-a-time questions, approach exploration, and incremental validation.
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, Skill, AskUserQuestion, EnterPlanMode
 ---
-<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading. -->
+<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading; design notes go to the devkit store, never to the repository. -->
 
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
@@ -59,6 +59,15 @@ After approach is selected:
 
 Do not present entire design at once. Incremental validation catches misunderstandings early.
 
+**Design notes.** Usually the design goes to the plan skill as arguments, and no file is necessary.
+If you must write design notes to a file, write them to the devkit store, never to the repository
+or a worktree, and never commit them:
+1. Get the store: `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir`. Exit 0: stdout
+   is the absolute store path (`<store>`). Other exit: devkit is not active; keep the notes in the
+   conversation and write no file.
+2. Run `mkdir -p <store>/notes` and write `<store>/notes/yyyymmdd-<topic>.md` (absolute path).
+3. Give the absolute path to the user and to the plan skill.
+
 ### Phase 4: Next Steps
 
 After design is validated, select the plan mode:
@@ -73,7 +82,7 @@ Then use AskUserQuestion tool:
     "question": "Design looks complete. What's next?",
     "header": "Next step",
     "options": [
-      {"label": "Write plan", "description": "Create docs/plans/yyyymmdd-<task-name>.md with implementation steps via /devkit:plan (full or short mode)"},
+      {"label": "Write plan", "description": "Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via /devkit:plan (full or short mode)"},
       {"label": "Quick plan", "description": "The design is small: write a one-task plan via /devkit:plan quick and run /devkit:exec"}
     ],
     "multiSelect": false
