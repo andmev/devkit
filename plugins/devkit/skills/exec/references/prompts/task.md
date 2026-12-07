@@ -31,6 +31,15 @@ Record every non-obvious decision you made this way, and every deviation from th
 STEP 1 - IMPLEMENT:
 - Read the plan's Overview and Context sections to understand the work
 - Reference rules (not loaded by default): when the task needs them, read the matching file in ${CLAUDE_PLUGIN_ROOT}/references/ — planning.md, development.md, quality.md, security.md, performance.md, idempotency.md (for example performance testing -> performance.md; auth or secrets -> security.md; retries or webhooks -> idempotency.md)
+- Research: use Context7 and Exa actively. Do not answer or write code from memory when a source
+  can check it.
+  - Context7 (`resolve-library-id`, then `query-docs`): before you write, review or explain code
+    that uses a library, framework, SDK, API, CLI or cloud service. Use it for API references,
+    options, defaults, versions, limits, migrations and error messages of these tools.
+  - Exa (`web_search_exa`, `web_fetch_exa`): to check any fact that can change (prices, limits,
+    dates, releases, products), for new or fresh information, and for anything else on the web
+    (docs that Context7 does not have, issues, blog posts, comparisons).
+  - Give the source URL. If a tool fails or finds nothing, say so; do not guess.
 - Implement ALL items in the current Task section (all [ ] checkboxes under it)
 - Write tests for the implementation
 

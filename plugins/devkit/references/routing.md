@@ -7,6 +7,16 @@ Each user prompt has a line `devkit route: <class> (p=<probability>)` from the d
 Jev hook. Read it before you start the work. If it says `unknown`, or if the class seems
 wrong, decide the class yourself. If you are not sure, ask the user one time.
 
+Research: use Context7 and Exa actively. Do not answer or write code from memory when a source
+can check it.
+- Context7 (`resolve-library-id`, then `query-docs`): before you write, review or explain code
+  that uses a library, framework, SDK, API, CLI or cloud service. Use it for API references,
+  options, defaults, versions, limits, migrations and error messages of these tools.
+- Exa (`web_search_exa`, `web_fetch_exa`): to check any fact that can change (prices, limits,
+  dates, releases, products), for new or fresh information, and for anything else on the web
+  (docs that Context7 does not have, issues, blog posts, comparisons).
+- Give the source URL. If a tool fails or finds nothing, say so; do not guess.
+
 Classes and what to do:
 
 - `question`: answer. Do not change code. Do not start `exec`.

@@ -5,6 +5,8 @@ allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, Skill, AskUserQuestio
 ---
 <!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading. -->
 
+Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
+
 # Brainstorm
 
 Turn ideas into designs through collaborative dialogue before implementation.
