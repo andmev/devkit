@@ -1,9 +1,11 @@
-"""Tests for jev_unhappy.py: strength field, redaction, record format, silent failure.
+"""Tests for jev_prompt.py (was jev_prompt.py): route line, strength field, redaction,
+record format, silent failure.
 
 v1 had no unit tests for this hook, only a smoke test (andmev/dev-kit v1
 plugins/kit/hooks/tests/test_codex.py, test_other_codex_hooks_exit_zero); it is ported
 below as test_script_exits_zero. The HTTP call is mocked. No network.
 """
+import io
 import json
 import os
 import shutil
@@ -15,7 +17,7 @@ import unittest
 from unittest import mock
 
 from _util import HOOKS
-import jev_unhappy
+import jev_prompt
 
 KEY = "k" * 32
 
@@ -25,6 +27,12 @@ def fake_response(answers):
     resp.__enter__.return_value = resp
     resp.read.return_value = json.dumps({"model": "jev-1", "answers": answers}).encode()
     return resp
+
+
+def route_answer(choice, p=0.9):
+    rest = (1.0 - p) / 4
+    probs = {c: (p if c == choice else rest) for c in jev_prompt.ROUTES}
+    return {"type": "choice", "choice": choice, "confidence": p, "probabilities": probs}
 
 
 def score_answer(score, probs):
@@ -37,7 +45,7 @@ class UnhappyTest(unittest.TestCase):
     def setUp(self):
         self.logdir = tempfile.mkdtemp(prefix="devkit-feedback-")
         self.patches = [
-            mock.patch.object(jev_unhappy, "LOG_DIR", self.logdir),
+            mock.patch.object(jev_prompt, "LOG_DIR", self.logdir),
             mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": KEY}),
         ]
         for p in self.patches:
@@ -48,10 +56,12 @@ class UnhappyTest(unittest.TestCase):
             p.stop()
         shutil.rmtree(self.logdir, ignore_errors=True)
 
-    def run_handle(self, prompt, answers):
-        with mock.patch.object(jev_unhappy.urllib.request, "urlopen",
+    def run_handle(self, prompt, answers, cwd="/repo"):
+        out = io.StringIO()
+        with mock.patch.object(jev_prompt.urllib.request, "urlopen",
                                return_value=fake_response(answers)) as op:
-            jev_unhappy.handle({"prompt": prompt, "cwd": "/repo"})
+            jev_prompt.handle({"prompt": prompt, "cwd": cwd}, out=out)
+        self.out = out.getvalue()
         return op
 
     def records(self):
@@ -68,13 +78,13 @@ class UnhappyTest(unittest.TestCase):
         with open(os.path.join(self.logdir, "unhappy.jsonl"), "w") as f:
             for r in recs:
                 f.write(json.dumps(r) + "\n")
-        self.assertEqual(jev_unhappy.unhandled_count(), 2)
+        self.assertEqual(jev_prompt.unhandled_count(), 2)
         with open(os.path.join(self.logdir, "handled.jsonl"), "w") as f:
-            f.write(json.dumps({"id": jev_unhappy.record_id(recs[0])}) + "\n")
-        self.assertEqual(jev_unhappy.unhandled_count(), 1)
+            f.write(json.dumps({"id": jev_prompt.record_id(recs[0])}) + "\n")
+        self.assertEqual(jev_prompt.unhandled_count(), 1)
 
     def test_no_log_no_reminder(self):
-        self.assertEqual(jev_unhappy.unhandled_count(), 0)
+        self.assertEqual(jev_prompt.unhandled_count(), 0)
 
     # --- project switch (D19) -----------------------------------------------
 
@@ -83,9 +93,9 @@ class UnhappyTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         with open(os.path.join(repo, "AGENTS.md"), "w") as f:
             f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n")
-        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
-            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
         op.assert_not_called()
+        self.assertEqual(self.out, "devkit route: unknown\n")
         self.assertEqual(self.records(), [])
 
     def test_agents_md_ask_sends_nothing(self):
@@ -93,25 +103,26 @@ class UnhappyTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         with open(os.path.join(repo, "AGENTS.md"), "w") as f:
             f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? ask\n")
-        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
-            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
         op.assert_not_called()
+        self.assertEqual(self.out, "devkit route: unknown\n")
 
     def test_claude_local_md_deny_sends_nothing(self):
         repo = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         with open(os.path.join(repo, "CLAUDE.local.md"), "w") as f:
             f.write("## Permissions\n\n- task text to Jev (TypeSafe): deny\n")
-        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
-            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
         op.assert_not_called()
+        self.assertEqual(self.out, "devkit route: unknown\n")
 
     # --- request shape -----------------------------------------------------
 
-    def test_one_request_with_both_questions(self):
+    def test_one_request_with_all_three_questions(self):
         op = self.run_handle("you deleted my data!", {
             "unhappy": {"type": "noul", "noul": 0.95},
-            "strength": score_answer(1.9, [0.0, 0.1, 0.9])})
+            "strength": score_answer(1.9, [0.0, 0.1, 0.9]),
+            "route": route_answer("risky", 0.7)})
         self.assertEqual(op.call_count, 1)
         req = op.call_args[0][0]
         self.assertEqual(req.full_url, "https://api.typesafe.ai/v1/systemone")
@@ -127,6 +138,62 @@ class UnhappyTest(unittest.TestCase):
             self.assertTrue(crit.startswith(word), crit)
         self.assertIn("git push --force", strength["criteria"][1])
         self.assertIn("rm -rf", strength["criteria"][2])
+        self.assertEqual(set(body["questions"]), {"unhappy", "strength", "route"})
+        route = body["questions"]["route"]
+        self.assertEqual(route["type"], "choice")
+        self.assertEqual(list(route["criteria"]), list(jev_prompt.ROUTES))
+        for desc in route["criteria"].values():
+            self.assertIsInstance(desc, str)
+        self.assertEqual(self.out, "devkit route: risky (p=0.70)\n")
+        self.assertEqual(len(self.records()), 1)    # the unhappy log is still written
+
+    # --- route line (D28) ---------------------------------------------------
+
+    def test_route_line_for_each_class(self):
+        for cls in jev_prompt.ROUTES:
+            with self.subTest(cls=cls):
+                self.run_handle("please do the work", {
+                    "unhappy": {"type": "noul", "noul": 0.1}, "route": route_answer(cls, 0.834)})
+                self.assertEqual(self.out, "devkit route: %s (p=0.83)\n" % cls)
+
+    def test_route_uses_confidence_without_probabilities(self):
+        self.run_handle("fix the typo", {"unhappy": {"type": "noul", "noul": 0.1},
+                                         "route": {"type": "choice", "choice": "simple", "confidence": 0.5}})
+        self.assertEqual(self.out, "devkit route: simple (p=0.50)\n")
+
+    def test_bad_route_answer_gives_unknown_and_keeps_log(self):
+        for bad in (None, {}, {"choice": "huge", "confidence": 0.9}, "simple", {"choice": "simple"}):
+            with self.subTest(bad=bad):
+                answers = {"unhappy": {"type": "noul", "noul": 0.9}}
+                if bad is not None:
+                    answers["route"] = bad
+                self.run_handle("wrong file again", answers)
+                self.assertEqual(self.out, "devkit route: unknown\n")
+        self.assertEqual(len(self.records()), 5)
+
+    def test_no_key_gives_unknown(self):
+        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": ""}), \
+                mock.patch.object(jev_prompt, "api_key", return_value=""):
+            op = self.run_handle("add a button", {"route": route_answer("simple")})
+        op.assert_not_called()
+        self.assertEqual(self.out, "devkit route: unknown\n")
+
+    def test_timeout_gives_unknown(self):
+        def slow(*a, **k):
+            time.sleep(2)
+            return fake_response({"route": route_answer("simple"), "unhappy": {"noul": 0.99}})
+        out = io.StringIO()
+        start = time.time()
+        with mock.patch.object(jev_prompt, "JEV_TIMEOUT", 0.2), \
+                mock.patch.object(jev_prompt.urllib.request, "urlopen", side_effect=slow):
+            jev_prompt.handle({"prompt": "add a button", "cwd": "/repo"}, out=out)
+        self.assertLess(time.time() - start, 1.5)
+        self.assertEqual(out.getvalue(), "devkit route: unknown\n")
+        self.assertEqual(self.records(), [])
+
+    def test_http_timeout_is_short(self):
+        op = self.run_handle("add a button", {"route": route_answer("simple")})
+        self.assertEqual(op.call_args[1]["timeout"], 3.0)
 
     # --- record format -----------------------------------------------------
 
@@ -171,20 +238,20 @@ class UnhappyTest(unittest.TestCase):
 
     def test_parse_strength_uses_most_likely_level(self):
         # score 1.48 rounds to 1, but level 1 has 0.52: medium.
-        self.assertEqual(jev_unhappy.parse_strength(score_answer(1.48, [0.0, 0.52, 0.48])), ("medium", 1.48))
+        self.assertEqual(jev_prompt.parse_strength(score_answer(1.48, [0.0, 0.52, 0.48])), ("medium", 1.48))
         # bimodal: score 1.0, but level 2 is the most likely.
-        self.assertEqual(jev_unhappy.parse_strength(score_answer(1.0, [0.45, 0.05, 0.5]))[0], "strong")
+        self.assertEqual(jev_prompt.parse_strength(score_answer(1.0, [0.45, 0.05, 0.5]))[0], "strong")
 
     def test_parse_strength_falls_back_to_score(self):
-        self.assertEqual(jev_unhappy.parse_strength({"score": 0.4}), ("mild", 0.4))
-        self.assertEqual(jev_unhappy.parse_strength({"score": 1.6, "probabilities": "bad"}), ("strong", 1.6))
-        self.assertEqual(jev_unhappy.parse_strength({"score": 7}), ("strong", 7.0))
-        self.assertEqual(jev_unhappy.parse_strength({"score": -1}), ("mild", -1.0))
+        self.assertEqual(jev_prompt.parse_strength({"score": 0.4}), ("mild", 0.4))
+        self.assertEqual(jev_prompt.parse_strength({"score": 1.6, "probabilities": "bad"}), ("strong", 1.6))
+        self.assertEqual(jev_prompt.parse_strength({"score": 7}), ("strong", 7.0))
+        self.assertEqual(jev_prompt.parse_strength({"score": -1}), ("mild", -1.0))
 
     def test_parse_strength_bad_answer(self):
         for bad in (None, {}, {"score": "x"}, "strong", []):
             with self.subTest(bad=bad):
-                self.assertEqual(jev_unhappy.parse_strength(bad), (None, None))
+                self.assertEqual(jev_prompt.parse_strength(bad), (None, None))
 
     # --- redaction and key -------------------------------------------------
 
@@ -205,7 +272,7 @@ class UnhappyTest(unittest.TestCase):
             for s in secrets + ["hunter2"]:
                 self.assertNotIn(s, text)
             self.assertIn("[REDACTED]", text)
-            self.assertLessEqual(len(text), jev_unhappy.MAX_CHARS)
+            self.assertLessEqual(len(text), jev_prompt.MAX_CHARS)
 
     def test_quoted_json_keys_are_redacted(self):
         op = self.run_handle('no! you put {"password":"hunter2", "apiKey": "s3cr3t"} in the log',
@@ -228,52 +295,62 @@ class UnhappyTest(unittest.TestCase):
     def test_keychain_fallback(self):
         done = mock.MagicMock(stdout="  " + KEY + "\n")
         with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": ""}), \
-                mock.patch.object(jev_unhappy.subprocess, "run", return_value=done) as run:
-            self.assertEqual(jev_unhappy.api_key(), KEY)
+                mock.patch.object(jev_prompt.subprocess, "run", return_value=done) as run:
+            self.assertEqual(jev_prompt.api_key(), KEY)
         self.assertIn("typesafe-api-key", run.call_args[0][0])
 
-    def test_network_error_raises_in_handle(self):
-        # main() catches it in the child; here we only check nothing is written.
-        with mock.patch.object(jev_unhappy.urllib.request, "urlopen", side_effect=OSError("no net")):
-            with self.assertRaises(OSError):
-                jev_unhappy.handle({"prompt": "bad work", "cwd": "/"})
+    def test_network_error_gives_unknown(self):
+        out = io.StringIO()
+        with mock.patch.object(jev_prompt.urllib.request, "urlopen", side_effect=OSError("no net")):
+            jev_prompt.handle({"prompt": "bad work", "cwd": "/"}, out=out)
+        self.assertEqual(out.getvalue(), "devkit route: unknown\n")
         self.assertEqual(self.records(), [])
 
 
 class ScriptTest(unittest.TestCase):
-    """Run the script as Claude Code does. The key is invalid, so the child never sends."""
+    """Run the script as Claude Code does. The key is invalid, so the script never sends."""
 
     def run_script(self, stdin):
         home = tempfile.mkdtemp(prefix="devkit-home-")
         try:
             env = dict(os.environ, HOME=home, TYPESAFE_API_KEY="short key")
             start = time.time()
-            p = subprocess.run([sys.executable, os.path.join(HOOKS, "jev_unhappy.py")],
+            p = subprocess.run([sys.executable, os.path.join(HOOKS, "jev_prompt.py")],
                                input=stdin, capture_output=True, text=True, timeout=5, env=env)
             return p, time.time() - start
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
-    def test_script_exits_zero(self):
-        for stdin in (json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "hello there", "cwd": "/tmp"}),
-                      json.dumps({"prompt": "/clear"}), "{bad", "[]", ""):
+    def test_script_prints_unknown_without_key(self):
+        for prompt in ("hello there", "ok"):
+            with self.subTest(prompt=prompt):
+                p, took = self.run_script(json.dumps({"hook_event_name": "UserPromptSubmit",
+                                                      "prompt": prompt, "cwd": "/tmp"}))
+                self.assertEqual((p.returncode, p.stdout), (0, "devkit route: unknown\n"))
+                self.assertLess(took, 3)
+
+    def test_script_exits_zero_silently(self):
+        for stdin in (json.dumps({"prompt": "/clear"}), json.dumps({"prompt": "/devkit:plan x"}),
+                      "{bad", "[]", ""):
             with self.subTest(stdin=stdin):
                 p, took = self.run_script(stdin)
                 self.assertEqual((p.returncode, p.stdout), (0, ""))
                 self.assertLess(took, 3)
 
-    def test_child_does_not_hold_hook_output(self):
-        # The child prints and works for 4 s. The hook must return at once, and the
-        # child's output must not reach the hook's stdout.
-        code = ("import sys, time; sys.path.insert(0, %r); import jev_unhappy; "
-                "jev_unhappy.remind = lambda: None; "
-                "jev_unhappy.handle = lambda e: (print('child-out', flush=True), time.sleep(4)); "
-                "jev_unhappy.main()" % HOOKS)
-        start = time.time()
-        p = subprocess.run([sys.executable, "-c", code], input=json.dumps({"prompt": "hello there"}),
-                           capture_output=True, text=True, timeout=10)
-        self.assertLess(time.time() - start, 3)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+    def test_script_prints_reminder_before_route(self):
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        os.makedirs(os.path.join(home, ".claude", "feedback"))
+        with open(os.path.join(home, ".claude", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
+        env = dict(os.environ, HOME=home, TYPESAFE_API_KEY="short key")
+        p = subprocess.run([sys.executable, os.path.join(HOOKS, "jev_prompt.py")],
+                           input=json.dumps({"prompt": "hello there", "cwd": "/tmp"}),
+                           capture_output=True, text=True, timeout=5, env=env)
+        lines = p.stdout.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("devkit: 1 unhandled unhappy-user event(s)"))
+        self.assertEqual(lines[1], "devkit route: unknown")
 
 
 if __name__ == "__main__":
