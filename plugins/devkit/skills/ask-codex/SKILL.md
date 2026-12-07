@@ -31,7 +31,9 @@ Consult OpenAI Codex as a second opinion for investigation, debugging, or review
 Run `which codex` to verify the CLI is installed. If not found, inform the user and stop.
 
 Then read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository
-root (the devkit setup skill writes it). Find the line about diffs to Codex (OpenAI):
+root AND at the main worktree root (the parent folder of
+`git rev-parse --path-format=absolute --git-common-dir`); in a linked worktree the ignored
+`CLAUDE.local.md` is only in the main one. The strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
 - `deny`: do not call Codex. Tell the user and stop.
 - `ask`: ask the user before the call, unless the user asked for this Codex call in the
   current message.
@@ -173,14 +175,16 @@ Use "approve" only if you cannot support any substantive finding.
 
 ### Step 4: Execute Codex
 
-Run codex in background (it takes 2-5 minutes for complex analysis):
+Write the prompt to a file with the Write tool (for example `/tmp/ask-codex-<slug>.txt`). Never put
+the prompt text in the shell command: backticks or `$(...)` in it would run in the host shell,
+outside the Codex sandbox. Then run codex in background (it takes 2-5 minutes for complex analysis):
 
 ```bash
 codex exec ${CODEX_MODEL:+--model=$CODEX_MODEL} \
   --sandbox read-only \
   -c model_reasoning_effort="high" \
   -c stream_idle_timeout_ms=600000 \
-  "prompt here" < /dev/null
+  "$(cat /tmp/ask-codex-<slug>.txt)" < /dev/null
 ```
 
 **Execution rules:**

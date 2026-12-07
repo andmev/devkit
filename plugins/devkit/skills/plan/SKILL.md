@@ -241,9 +241,8 @@ Example (NOTICE: Files block + tests as separate checklist items):
 ### Task N-1: Verify acceptance criteria
 - [ ] verify all requirements from Overview are implemented
 - [ ] verify edge cases are handled
-- [ ] run full test suite: `<project test command>`
-- [ ] run e2e tests if project has them: `<project e2e test command>`
-- [ ] verify test coverage meets project standard
+- [ ] run the targeted tests of the changed files: `<project targeted test command>`
+- [ ] full suites, E2E and coverage run in CI after the push (not locally)
 
 ### Task N: [Final] Update documentation
 - [ ] update README.md if needed

@@ -43,7 +43,7 @@ If `$ARGUMENTS` contains a file path, use it. Otherwise, list `.md` files in `do
 
 Read the plan file. Count total Task sections (`### Task N:` or `### Iteration N:`) to know the scope.
 
-Check the Codex permission now, while the user is present. Read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository root (the devkit setup skill writes it). Find the line about diffs to Codex (OpenAI):
+Check the Codex permission now, while the user is present. Read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository root AND at the main worktree root (the parent folder of `git rev-parse --path-format=absolute --git-common-dir`); in a linked worktree the ignored `CLAUDE.local.md` is only in the main one. The strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
 - `deny`: Step 7 does not run. Report "External review: skipped — project permissions deny Codex".
 - `ask`: ask the user once now with AskUserQuestion: "May this run send its diffs to Codex (OpenAI) for review?". A "no" works like `deny`.
 - `allow`, no line or no section: Step 7 runs.
