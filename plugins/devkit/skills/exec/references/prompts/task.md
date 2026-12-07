@@ -1,12 +1,14 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules. -->
 # Task prompt for subagent
 
-Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
+Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `DEV_SITE`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
 
 ```
 Read the plan file at PLAN_FILE_PATH. Find the FIRST Task section (### Task N: or ### Iteration N:) that has uncompleted checkboxes ([ ]).
 
 If a Task section has [ ] checkboxes you cannot complete (manual testing, deployment verification, external checks): mark them [x] with a note like "[x] manual test (skipped - not automatable)" and proceed.
+
+Dev site for live checks: DEV_SITE. If a checkbox needs a live check, use this URL. If it is "none" or "none known", mark the live check [x] with the note "(skipped - no dev site)" and log a [deviation] line (STEP 5).
 
 NEVER move, rename, or delete the plan file (PLAN_FILE_PATH) itself, even when a checkbox says to move it to a "completed/" directory. The harness moves the plan after all phases finish. If you encounter such a checkbox, mark it [x] and proceed without moving anything — moving it mid-run breaks every later review, stats, and PR phase that reads PLAN_FILE_PATH.
 
