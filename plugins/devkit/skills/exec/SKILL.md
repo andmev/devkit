@@ -64,9 +64,11 @@ Rules:
 **`dev site:`** (a URL). Get it before the first task whose checkboxes need a live check (a check
 on a running or deployed site, for example "check the page on the dev site"):
 1. Use the `dev site:` line, if the section has it.
-2. Else use a dev URL that the conversation or the repository shows: a preview URL deployed in
-   this session, `routes` or a custom domain in `wrangler.toml` / `wrangler.jsonc`, a dev URL in
-   the README or in the deploy config. Write it as `dev site: <url>`.
+2. Else use a URL that is clearly NOT production: a preview URL deployed in this session, or a
+   route or domain of a named dev/staging/preview environment (for example `[env.dev]` in
+   `wrangler.toml`, a host that starts with `dev.`, `staging.` or `preview.`). Never use a route of
+   the default (production) environment. Show the URL to the user in one line, then write it as
+   `dev site: <url>`. If you are not sure that it is not production, go to item 3.
 3. Else ask the user once with AskUserQuestion: "Which URL is the dev site for live checks?" Write
    the answer as `dev site: <url>`. If the user has no dev site, write `dev site: none`.
 

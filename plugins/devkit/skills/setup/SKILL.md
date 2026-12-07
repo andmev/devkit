@@ -31,10 +31,10 @@ Do not ask about CI or a dev site: exec asks when it first needs them.
 ## 2. Ask one question
 
 Use AskUserQuestion: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
-Work project only: also ask "Where do the files go?" (`in the repository` (Recommended),
-`local only` for a repository that must not get these files). Personal projects use
-`in the repository`. In that mode, also ask "May I commit the changes in this worktree?"
-(`yes`, `no` (Recommended)). Apply the preset; use the base branch name in item 1.
+A personal project gets no other question: the files go into the repository, in a worktree on a
+`claude/devkit-setup` branch, with a PR (the personal preset allows push and merge). A work
+project gets one more question, "Where do the files go?" (`in the repository` (Recommended), with
+a PR that the user merges; or `local only` for a repository that must not get these files). Apply the preset; use the base branch name in item 1.
 
 | # | Item (the AGENTS.md key) | Personal | Work |
 |---|---|---|---|
@@ -142,6 +142,7 @@ changes the global setup.
 1. Show: each item, value, rules written (or "AGENTS.md line only"); base branch; test commands.
 2. Work project: tell the user to turn on branch protection for <base> (and `main`) in the
    repository settings (another command form can bypass a Bash deny rule). Do not change them.
-3. Commit AGENTS.md, CLAUDE.md, `.claude/rules/testing.md` and `.claude/settings.json` only if
-   the user said `yes`. Never commit local-only files.
+3. In-repository mode: commit AGENTS.md, CLAUDE.md, `.claude/rules/testing.md` and
+   `.claude/settings.json` on the `claude/devkit-setup` branch in its worktree, push, open a PR.
+   Personal: merge it when CI is green. Work: the user merges. Never commit local-only files.
 4. Tell the user to run `/permissions` to see the active rules.

@@ -134,7 +134,7 @@ def devkit_active(cwd: str) -> bool:
         try:
             with open(path, encoding="utf-8") as f:
                 for line in f:
-                    if re.match(r"^#{1,6}\s+devkit\s*$", line.strip(), re.IGNORECASE):
+                    if re.match(r"^##\s+devkit\s*$", line.strip(), re.IGNORECASE):
                         return True
         except Exception:
             pass

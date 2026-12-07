@@ -375,14 +375,13 @@ validation commands). Then use AskUserQuestion:
       "question": "Implementation mode?",
       "header": "Mode",
       "options": [
-        {"label": "Interactive", "description": "Implement task by task in this session"},
-        {"label": "Autonomous", "description": "Run /devkit:exec for autonomous execution with reviews"}
+        {"label": "Run exec", "description": "Run /devkit:exec: task subagents, review, Codex loop, PR"}
       ],
       "multiSelect": false
     }]
   }
   ```
-  - **Interactive**: begin implementing task 1 interactively in this session. Commit the plan file together with the first task commit on the feature branch. Use TodoWrite tool to track progress and mark todos completed immediately (do not batch)
+  - Code changes always go through `/devkit:exec`; there is no in-session implementation path.
   - **Autonomous**: invoke `/devkit:exec <plan-file-path>` for autonomous execution with multi-phase review
 - **Done**: do not commit the plan, stop.
 

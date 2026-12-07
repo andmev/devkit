@@ -44,9 +44,15 @@ class SessionGuideTest(unittest.TestCase):
     def test_prints_routing_guide(self):
         with open(os.path.join(os.path.dirname(HOOKS), "references", "routing.md")) as f:
             guide = f.read().strip()
+        import tempfile, shutil
+        proj = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, proj, ignore_errors=True)
+        with open(os.path.join(proj, "AGENTS.md"), "w") as f:
+            f.write("# project\n\n## devkit\n\n- profile: personal\n")
         p = subprocess.run([sys.executable, os.path.join(HOOKS, "session_guide.py")],
-                           input=json.dumps({"hook_event_name": "SessionStart", "source": "startup"}),
-                           capture_output=True, text=True, timeout=5)
+                           input=json.dumps({"hook_event_name": "SessionStart", "source": "startup",
+                                             "cwd": proj}),
+                           capture_output=True, text=True, timeout=5, cwd=proj)
         self.assertEqual((p.returncode, p.stdout), (0, guide + "\n"))
         for word in ("devkit route:", "question", "simple", "medium", "complex", "risky",
                      "`quick`", "`short`", "`full`", "ask-codex", "exec", "ASD-STE100", "Stage 2/4"):

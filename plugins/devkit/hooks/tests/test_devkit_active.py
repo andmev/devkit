@@ -9,6 +9,15 @@ import devkitlib
 
 
 class DevkitActiveTest(unittest.TestCase):
+    def test_level1_title_is_not_active(self):
+        import tempfile, shutil
+        import devkitlib
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        with open(os.path.join(d, "AGENTS.md"), "w") as f:
+            f.write("# devkit\n\nThe repo title is not the setup section.\n")
+        self.assertFalse(devkitlib.devkit_active(d))
+
     def setUp(self):
         self.repo = make_repo()
         self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
@@ -25,7 +34,7 @@ class DevkitActiveTest(unittest.TestCase):
         self.assertFalse(devkitlib.devkit_active(self.repo))
 
     def test_case_insensitive(self):
-        for h in ("## DEVKIT", "## DevKit", "# devkit", "### Devkit  "):
+        for h in ("## DEVKIT", "## DevKit", "## Devkit  "):
             with self.subTest(h=h):
                 write(os.path.join(self.repo, "AGENTS.md"), "# p\n\n%s\n" % h)
                 self.assertTrue(devkitlib.devkit_active(self.repo))
