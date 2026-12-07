@@ -1,0 +1,20 @@
+{
+  "description": "devkit Jev hooks: subagent model router and unhappy-user feedback.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/jev_router.py\"", "timeout": 5 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/jev_unhappy.py\"", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
