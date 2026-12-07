@@ -48,10 +48,11 @@ claude plugin install devkit@devkit
 
 | Hook | Event | What it does |
 |---|---|---|
-| `jev_unhappy.py` | UserPromptSubmit | asks Jev (TypeSafe) if you are unhappy and how strongly; logs to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
+| `session_guide.py` | SessionStart | gives Claude the routing guide (`references/routing.md`): what to do for each prompt class |
+| `jev_prompt.py` | UserPromptSubmit | one Jev (TypeSafe) request per prompt: prints `devkit route: <class> (p=0.00)` (question, simple, medium, complex, risky; `unknown` on error, timeout of 3 s, no key or Jev denied); logs unhappy prompts and their strength to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
 | `jev_router.py` | PreToolUse (Agent) | Jev picks the subagent model per step |
 
-Both send nothing when the "Permissions" section of the project's `AGENTS.md` or
+The two Jev hooks send nothing when the "Permissions" section of the project's `AGENTS.md` or
 `CLAUDE.local.md` answers `deny` or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.

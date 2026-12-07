@@ -1,6 +1,13 @@
 {
-  "description": "devkit Jev hooks: subagent model router and unhappy-user feedback.",
+  "description": "devkit hooks: routing guide at session start, Jev prompt route and unhappy-user feedback, Jev subagent model router.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session_guide.py\"", "timeout": 5 }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Agent|Task",
@@ -12,7 +19,7 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/jev_unhappy.py\"", "timeout": 5 }
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/jev_prompt.py\"", "timeout": 5 }
         ]
       }
     ]
