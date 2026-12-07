@@ -383,7 +383,7 @@ validation commands). Then use AskUserQuestion:
   }
   ```
   - **Plan-review agent**: launch plan-review agent (Task tool with subagent_type=plan-review), passing the absolute plan file path.
-  - **External reviewer**: launch the external-plan-review agent (Task tool with subagent_type=external-plan-review), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
+  - **External reviewer**: first run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). On `deny`, do not send the plan: tell the user and offer the plan-review agent instead. On `ask`, ask the user once. Then launch the external-plan-review agent (Task tool with subagent_type=external-plan-review), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
     - skipped or failed: show the status line to the user.
     - no issues found: tell the user.
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with AskUserQuestion, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.

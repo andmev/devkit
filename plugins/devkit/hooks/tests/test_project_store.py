@@ -333,3 +333,22 @@ class CliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PermissionFormatsTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = make_repo()
+        self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+
+    def test_old_question_format_and_indented_heading(self):
+        for text in ("# p\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n",
+                     "# p\n\n   ## Permissions\n- Jev: ask\n"):
+            with self.subTest(text=text):
+                write(os.path.join(self.repo, "AGENTS.md"), text)
+                self.assertTrue(devkitlib.jev_denied(self.repo))
+
+    def test_codex_permission_cli(self):
+        write(os.path.join(self.repo, "CLAUDE.local.md"), "## Permissions\n- diffs to Codex (OpenAI) for review: deny\n")
+        p = subprocess.run([sys.executable, os.path.join(HOOKS, "devkitlib.py"), "codex-permission"],
+                           cwd=self.repo, capture_output=True, text=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "deny"))

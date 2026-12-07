@@ -143,7 +143,7 @@ Read `<store>/project.md` and find the profile (see "Project profile").
 
 Read the plan file. Count total Task sections (`### Task N:` or `### Iteration N:`) to know the scope.
 
-Check the Codex permission now, while the user is present. Read `<store>/permissions.md`. If the repository's own `AGENTS.md` or `CLAUDE.md` has a "Permissions" section, read it too (read only). The strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
+Check the Codex permission now, while the user is present. Run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only).
 - `deny`: Step 7 does not run. Report "External review: skipped — project permissions deny Codex".
 - `ask`: ask the user once now with AskUserQuestion: "May this run send its diffs to Codex (OpenAI) for review?". A "no" works like `deny`.
 - `allow`, no line or no section: Step 7 runs.

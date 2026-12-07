@@ -108,12 +108,13 @@ class UnhappyTest(unittest.TestCase):
         op.assert_not_called()
         self.assertEqual(self.out, "devkit route: unknown\n")
 
-    def test_repository_agents_md_deny_is_ignored(self):
+    def test_repository_agents_md_deny_wins(self):
+        # The repository's own rules come first: its deny beats an allowing store.
         repo = self.store_project("- task text to Jev (TypeSafe): allow\n")
         with open(os.path.join(repo, "AGENTS.md"), "w") as f:
             f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n")
         op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
-        self.assertEqual(op.call_count, 1)
+        self.assertEqual(op.call_count, 0)
 
     # --- request shape -----------------------------------------------------
 

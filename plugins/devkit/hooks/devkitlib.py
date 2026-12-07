@@ -341,7 +341,7 @@ BLOCK_RE = re.compile(r"\b(deny|ask)\b", re.IGNORECASE)
 
 
 REPO_RULE_FILES = ("AGENTS.md", "CLAUDE.md", "CLAUDE.local.md")
-HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")   # CommonMark: up to 3 spaces
 
 
 def _read_lines(path: str) -> list:
@@ -370,27 +370,47 @@ def permissions_section(lines: list) -> list:
     return out
 
 
-def _jev_blocked(lines: list) -> bool:
+CODEX_RE = re.compile(r"\bcodex\b", re.IGNORECASE)
+LEVEL = {"allow": 0, "ask": 1, "deny": 2}
+
+
+def _answer(lines: list, item_re) -> int:
+    """Strictest answer (0 allow, 1 ask, 2 deny, -1 no line) of the lines that name the item.
+    Any line format counts: "- item: deny", "- May ... Jev? deny", "Jev - ask"."""
+    best = -1
     for line in lines:
-        item, sep, answer = line.rpartition(":")
-        if sep and JEV_RE.search(item) and BLOCK_RE.search(answer):
-            return True
-    return False
+        if not item_re.search(line):
+            continue
+        words = re.findall(r"\b(allow|ask|deny)\b", line, re.IGNORECASE)
+        if words:
+            best = max(best, LEVEL[words[-1].lower()])
+    return best
+
+
+def _jev_blocked(lines: list) -> bool:
+    return _answer(lines, JEV_RE) >= 1
+
+
+def permission(cwd: str, item_re) -> str:
+    """Strictest answer for an item over the store permissions.md and the "Permissions"
+    sections of the repository files (checkout root and main worktree root). Returns
+    "allow", "ask" or "deny"; no line anywhere = "allow"."""
+    best = -1
+    folder = project_dir(cwd)
+    if folder:
+        best = max(best, _answer(_read_lines(os.path.join(folder, "permissions.md")), item_re))
+    roots = {r for r in (git_toplevel(cwd), main_worktree_root(cwd)) if r}
+    for root in sorted(roots):
+        for name in REPO_RULE_FILES:
+            best = max(best, _answer(permissions_section(_read_lines(os.path.join(root, name))), item_re))
+    return {2: "deny", 1: "ask"}.get(best, "allow")
 
 
 def jev_denied(cwd: str) -> bool:
     """True if the hooks must not send text to Jev: a Jev line has the answer "deny" or
     "ask" in the store permissions.md or in a "Permissions" section of the repository's
     AGENTS.md, CLAUDE.md or CLAUDE.local.md (checkout root and main worktree root)."""
-    folder = project_dir(cwd)
-    if folder and _jev_blocked(_read_lines(os.path.join(folder, "permissions.md"))):
-        return True
-    roots = {r for r in (git_toplevel(cwd), main_worktree_root(cwd)) if r}
-    for root in sorted(roots):
-        for name in REPO_RULE_FILES:
-            if _jev_blocked(permissions_section(_read_lines(os.path.join(root, name)))):
-                return True
-    return False
+    return permission(cwd, JEV_RE) != "allow"
 
 
 # ---- CLI -------------------------------------------------------------------
@@ -398,10 +418,13 @@ def jev_denied(cwd: str) -> bool:
 def cli(argv: list, cwd: str = "") -> int:
     cwd = cwd or os.getcwd()
     cmd = argv[0] if argv else ""
+    if cmd in ("codex-permission", "jev-permission") and not argv[1:]:
+        print(permission(cwd, CODEX_RE if cmd == "codex-permission" else JEV_RE))
+        return 0
     if cmd not in ("project-dir", "project-key", "root-commit") \
             or any(a != "--create" for a in argv[1:]) or (cmd != "project-dir" and argv[1:]):
         sys.stderr.write("usage: devkitlib.py project-dir [--create] | project-key | "
-                         "root-commit\n")
+                         "root-commit | codex-permission | jev-permission\n")
         return 2
     if cmd == "root-commit":
         root = root_commit(cwd) if git_toplevel(cwd) else ""

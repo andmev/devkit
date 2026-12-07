@@ -30,7 +30,7 @@ Consult OpenAI Codex as a second opinion for investigation, debugging, or review
 
 Run `which codex` to verify the CLI is installed. If not found, inform the user and stop.
 
-Then read `<store>/permissions.md` (the folder that `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir` prints). If the repository has its own rules about AI tools or external services, they come first; the strictest answer wins (deny > ask > allow). Find the line about diffs to Codex (OpenAI):
+Then run `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). Use its answer:
 - `deny`: do not call Codex. Tell the user and stop.
 - `ask`: ask the user before the call, unless the user asked for this Codex call in the
   current message.
