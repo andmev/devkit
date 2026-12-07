@@ -8,8 +8,13 @@ Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_unhappy.py; changes:
   answer) and "strength_score" (the expected level, 0.0 to 2.0). Score type docs:
   https://docs.typesafe.ai/primitives/score
 - removed the KIT_CODEX_REVIEW guard (v1 kit-codex only).
-- sends nothing when the project's AGENTS.md "Permissions" section denies Jev (devkit D19),
-  the same switch as jev_router.py (devkitlib.jev_denied).
+- sends nothing when the "Permissions" section of the project's AGENTS.md or CLAUDE.local.md
+  answers "deny" or "ask" for Jev (devkit D19), the same switch as jev_router.py
+  (devkitlib.jev_denied). A hook cannot ask, so "ask" sends nothing.
+- the secret patterns are in devkitlib.SECRET_PATTERNS (shared with jev_router.py).
+- the child sets its stdin, stdout and stderr to /dev/null right after the fork, so that
+  Claude Code does not wait for the network call
+  (https://code.claude.com/docs/en/hooks#hooks-that-start-a-background-process).
 - before the fork, prints a reminder when unhandled records exist, so that Claude runs the
   devkit learn skill (D25). Plain stdout of this hook is added as context.
 - the work after the fork is in handle(), so that tests can call it without a fork.
@@ -19,7 +24,7 @@ the fields ts, cwd, p, prompt are the same as in v1, so old records stay readabl
 The hook never blocks the prompt: it forks, the parent exits 0 at once, and all errors are silent.
 The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
 """
-import hashlib, json, os, re, subprocess, sys, time, urllib.request
+import hashlib, json, os, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
@@ -28,18 +33,6 @@ THRESHOLD = 0.8
 LOG_DIR = os.path.expanduser("~/.claude/feedback")
 MAX_CHARS = 4000
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
-
-SECRET_PATTERNS = [
-    r"sk-[A-Za-z0-9_\-]{16,}",                      # OpenAI / Anthropic style keys
-    r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}",
-    r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
-    r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
-    r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
-    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-    r"[A-Za-z0-9+/_\-]{40,}",                         # long opaque strings
-    r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
-]
 
 STRENGTH_LEVELS = ("mild", "medium", "strong")   # index = score level
 
@@ -71,9 +64,7 @@ QUESTIONS = {
 
 
 def redact(text: str) -> str:
-    for pat in SECRET_PATTERNS:
-        text = re.sub(pat, "[REDACTED]", text)
-    return text[:MAX_CHARS]
+    return devkitlib.redact_secrets(text)[:MAX_CHARS]
 
 
 def api_key() -> str:
@@ -192,6 +183,16 @@ def remind() -> None:
               "the rule by strength (strong = deny/hook, medium = dated rule, mild = memory).")
 
 
+def detach_stdio() -> None:
+    """Point fds 0, 1 and 2 to /dev/null. Else the child keeps the hook's pipes open
+    and Claude Code waits for it (docs: hooks#hooks-that-start-a-background-process)."""
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    if null > 2:
+        os.close(null)
+
+
 def main() -> None:
     try:
         event = json.load(sys.stdin)
@@ -207,6 +208,7 @@ def main() -> None:
     if os.fork() != 0:          # parent returns at once; the child does the work
         return
     try:
+        detach_stdio()
         os.setsid()
         handle(event)
     except Exception:

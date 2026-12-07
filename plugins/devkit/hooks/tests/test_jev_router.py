@@ -133,6 +133,21 @@ class RouterTest(unittest.TestCase):
         self.assertNotIn("a@b.com", sent)
         self.assertLessEqual(len(sent), 3000)
 
+    def test_ask_gives_no_output(self):
+        write(os.path.join(self.on, "AGENTS.md"), ALLOW.replace("allow", "ask"))
+        self.assertEqual(jev_router.decide(self.event(self.on), self.ask()), {})
+        self.assertEqual(self.calls, [])
+
+    def test_quoted_json_keys_are_redacted(self):
+        prompts = ['{"password":"hunter2"}', "{'api_key': 'hunter2'}", '{"token" : "hunter 2"}',
+                   'DB_PASSWORD="hunter2"', "client_secret=hunter2"]
+        for p in prompts:
+            with self.subTest(p=p):
+                self.calls.clear()
+                jev_router.decide(self.event(self.on, prompt="use " + p), self.ask())
+                self.assertNotIn("hunter", self.calls[0])
+                self.assertIn("[REDACTED]", self.calls[0])
+
     def test_real_call_without_network_fails_silently(self):
         self.assertEqual(jev_router.decide(self.event(self.on)), {})
 
@@ -165,9 +180,28 @@ class JevSwitchTest(unittest.TestCase):
     def test_deny(self):
         self.assertTrue(self.denied(DENY))
 
-    def test_allow_and_ask_are_on(self):
+    def test_allow_is_on(self):
         self.assertFalse(self.denied(ALLOW))
-        self.assertFalse(self.denied(ALLOW.replace("allow", "ask")))
+
+    def test_ask_is_off(self):
+        # A hook cannot ask the user, so "ask" sends nothing.
+        self.assertTrue(self.denied(ALLOW.replace("allow", "ask")))
+        self.assertTrue(self.denied("## Permissions\n- task text to Jev (TypeSafe) for model routing: ask\n"))
+
+    def test_task_word_is_not_ask(self):
+        self.assertFalse(self.denied("## Permissions\n- task text to Jev (TypeSafe): allow\n"))
+
+    def test_claude_local_md_is_read(self):
+        # Mode "local only" of setup writes the section to CLAUDE.local.md.
+        write(os.path.join(self.repo, "CLAUDE.local.md"), DENY)
+        self.assertTrue(devkitlib.jev_denied(self.repo))
+        write(os.path.join(self.repo, "CLAUDE.local.md"), ALLOW.replace("allow", "ask"))
+        self.assertTrue(devkitlib.jev_denied(os.path.join(self.repo)))
+
+    def test_either_file_blocks(self):
+        write(os.path.join(self.repo, "CLAUDE.local.md"), ALLOW)
+        self.assertTrue(self.denied(DENY))
+        self.assertFalse(self.denied(ALLOW))
 
     def test_no_file_is_on(self):
         self.assertFalse(devkitlib.jev_denied(self.repo))

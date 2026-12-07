@@ -3,8 +3,9 @@
 Ported from andmev/dev-kit v1 plugins/kit/hooks/kitlib.py; changes: kept only what
 jev_router.py uses (state_dir, read_event, emit, git_toplevel, repo_root). Removed the
 .claude/conveyor.md config and the conveyor run state. Added jev_denied(), which reads
-the project's AGENTS.md "Permissions" section. State folder: ~/.claude/devkit
-(tests set DEVKIT_STATE_DIR).
+the "Permissions" section of the project's AGENTS.md and CLAUDE.local.md, and
+SECRET_PATTERNS / redact_secrets(), which both Jev hooks use. State folder:
+~/.claude/devkit (tests set DEVKIT_STATE_DIR).
 
 The functions here never raise for bad input: they return safe defaults.
 """
@@ -52,27 +53,57 @@ def repo_root(cwd: str) -> str:
     return git_toplevel(cwd) or os.path.realpath(cwd or os.getcwd())
 
 
+# ---- Secret redaction ----------------------------------------------------
+#
+# Both Jev hooks remove these patterns before they send text to TypeSafe.
+# The key=value pattern also finds quoted JSON keys, for example {"password":"hunter2"}.
+
+SECRET_PATTERNS = [
+    r"sk-[A-Za-z0-9_\-]{16,}",                      # OpenAI / Anthropic style keys
+    r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}",
+    r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
+    r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
+    r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
+    r"""(?i)(password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*("[^"]*"|'[^']*'|\S+)""",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
+    r"[A-Za-z0-9+/_\-]{40,}",                         # long opaque strings
+    r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
+]
+
+
+def redact_secrets(text: str) -> str:
+    """Replace each match of SECRET_PATTERNS with [REDACTED]."""
+    for pat in SECRET_PATTERNS:
+        text = re.sub(pat, "[REDACTED]", text)
+    return text
+
+
 # ---- Jev permission ------------------------------------------------------
 #
 # The devkit `setup` questionnaire writes a "Permissions" section into the project's
-# AGENTS.md. One of its questions is "May task text go to Jev (TypeSafe)?" with the
-# answer allow, ask or deny. The router is ON by default. It is OFF only when a line
-# in that section names Jev and has the word "deny", for example:
+# AGENTS.md (mode "in the repository") or CLAUDE.local.md (mode "local only"), both at
+# the repository root. One of its questions is "May task text go to Jev (TypeSafe)?"
+# with the answer allow, ask or deny. The hooks send text only when no line in the
+# section of either file names Jev and has the word "deny" or "ask", for example:
 #
 #     ## Permissions
-#     - May task text go to Jev (TypeSafe)? deny
+#     - task text to Jev (TypeSafe) for model routing and unhappy detection: ask
 #
-# This is a plain text check, not a parser. "ask" counts as allowed: a hook cannot ask.
+# A hook cannot ask the user, so "ask" sends nothing, the same as "deny".
+# No file or no Permissions section: the hooks send (default on).
+# This is a plain text check, not a parser.
 
 HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 JEV_RE = re.compile(r"\bjev\b", re.IGNORECASE)
-DENY_RE = re.compile(r"\bdeny\b", re.IGNORECASE)
+BLOCK_RE = re.compile(r"\b(deny|ask)\b", re.IGNORECASE)
+PERMISSION_FILES = ("AGENTS.md", "CLAUDE.local.md")
 
 
-def find_agents_md(cwd: str) -> str:
-    """Return AGENTS.md at the repository root of cwd, or "" if there is none."""
-    path = os.path.join(repo_root(cwd), "AGENTS.md")
-    return path if os.path.isfile(path) else ""
+def permission_files(cwd: str) -> list:
+    """Return the files at the repository root of cwd that can hold the Permissions section."""
+    root = repo_root(cwd)
+    paths = [os.path.join(root, name) for name in PERMISSION_FILES]
+    return [p for p in paths if os.path.isfile(p)]
 
 
 def permissions_section(text: str) -> str:
@@ -95,13 +126,14 @@ def permissions_section(text: str) -> str:
 
 
 def jev_denied(cwd: str) -> bool:
-    """True if the AGENTS.md "Permissions" section denies sending text to Jev."""
-    path = find_agents_md(cwd)
-    if not path:
-        return False
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            section = permissions_section(f.read())
-    except Exception:
-        return False
-    return any(JEV_RE.search(line) and DENY_RE.search(line) for line in section.splitlines())
+    """True if the hooks must not send text to Jev: the "Permissions" section of
+    AGENTS.md or CLAUDE.local.md answers "deny" or "ask" for Jev."""
+    for path in permission_files(cwd):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                section = permissions_section(f.read())
+        except Exception:
+            continue
+        if any(JEV_RE.search(line) and BLOCK_RE.search(line) for line in section.splitlines()):
+            return True
+    return False

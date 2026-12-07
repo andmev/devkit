@@ -3,8 +3,10 @@
 
 Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_router.py; changes:
 - the switch is no longer "router: on" in .claude/conveyor.md (that file is gone). The
-  router is ON unless the project's AGENTS.md "Permissions" section denies Jev
-  ("May task text go to Jev (TypeSafe)? deny"). See devkitlib.jev_denied().
+  router is ON unless the "Permissions" section of the project's AGENTS.md or
+  CLAUDE.local.md answers "deny" or "ask" for Jev. A hook cannot ask, so "ask" sends
+  nothing. See devkitlib.jev_denied().
+- the secret patterns are in devkitlib.SECRET_PATTERNS (shared with jev_unhappy.py).
 - removed the Codex spawn_agent path: it needed the v1 kit Codex role files
   (plugins/kit/codex/agents, install-agents), which devkit does not have.
 - ALLOWLIST: removed "kit:implementer" (no such agent in devkit).
@@ -14,7 +16,7 @@ The hook runs only when all of these are true:
 - tool Agent (alias Task);
 - subagent_type is in ALLOWLIST (no subagent_type means general-purpose);
 - the call does not set "model";
-- AGENTS.md does not deny Jev.
+- the project Permissions do not answer "deny" or "ask" for Jev.
 
 The hook sends a redacted excerpt of description + prompt to Jev. If the
 confidence is 0.6 or more, it returns "allow" with updatedInput, which is the
@@ -25,7 +27,6 @@ Each decision goes to ~/.claude/devkit/router.log, without prompt text.
 """
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -41,19 +42,6 @@ MAX_CHARS = 3000
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0
 
-# Same patterns as jev_unhappy.py.
-SECRET_PATTERNS = [
-    r"sk-[A-Za-z0-9_\-]{16,}",
-    r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}",
-    r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
-    r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
-    r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
-    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-    r"[A-Za-z0-9+/_\-]{40,}",
-    r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",
-]
-
 QUESTION = {
     "type": "choice",
     "instructions": (
@@ -68,10 +56,7 @@ QUESTION = {
 
 
 def redact(text: str) -> str:
-    text = text[: MAX_CHARS * 2]
-    for pat in SECRET_PATTERNS:
-        text = re.sub(pat, "[REDACTED]", text)
-    return text[:MAX_CHARS]
+    return devkitlib.redact_secrets(text[: MAX_CHARS * 2])[:MAX_CHARS]
 
 
 def api_key() -> str:

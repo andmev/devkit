@@ -21,7 +21,7 @@ claude plugin install devkit@devkit
 
 1. `/devkit:setup` once per project: permissions questionnaire (personal or work, then allow /
    ask / deny per item). Writes the `AGENTS.md` "Permissions" section and `.claude/settings.json`
-   rules.
+   rules (local-only mode: `CLAUDE.local.md` and `.claude/settings.local.json`).
 2. `/devkit:brainstorm`: questions one at a time, options with pros and cons.
 3. `/devkit:plan`: a plan in `docs/plans/` with `### Task N` and `- [ ]` boxes, validation commands
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
@@ -49,7 +49,8 @@ claude plugin install devkit@devkit
 | `jev_unhappy.py` | UserPromptSubmit | asks Jev (TypeSafe) if you are unhappy and how strongly; logs to `~/.claude/feedback/unhappy.jsonl`; reminds Claude to run `learn` for unhandled events |
 | `jev_router.py` | PreToolUse (Agent) | Jev picks the subagent model per step |
 
-Both send nothing when the project's `AGENTS.md` "Permissions" section denies Jev. Secrets are
+Both send nothing when the "Permissions" section of the project's `AGENTS.md` or
+`CLAUDE.local.md` answers `deny` or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
 

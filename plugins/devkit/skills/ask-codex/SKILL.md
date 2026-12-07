@@ -30,6 +30,13 @@ Consult OpenAI Codex as a second opinion for investigation, debugging, or review
 
 Run `which codex` to verify the CLI is installed. If not found, inform the user and stop.
 
+Then read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository
+root (the devkit setup skill writes it). Find the line about diffs to Codex (OpenAI):
+- `deny`: do not call Codex. Tell the user and stop.
+- `ask`: ask the user before the call, unless the user asked for this Codex call in the
+  current message.
+- `allow`, no line or no section: continue.
+
 ### Step 2: Build Context
 
 Gather context from the current conversation:

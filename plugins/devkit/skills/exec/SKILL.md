@@ -43,6 +43,11 @@ If `$ARGUMENTS` contains a file path, use it. Otherwise, list `.md` files in `do
 
 Read the plan file. Count total Task sections (`### Task N:` or `### Iteration N:`) to know the scope.
 
+Check the Codex permission now, while the user is present. Read the "Permissions" section of `AGENTS.md` and `CLAUDE.local.md` at the repository root (the devkit setup skill writes it). Find the line about diffs to Codex (OpenAI):
+- `deny`: Step 7 does not run. Report "External review: skipped — project permissions deny Codex".
+- `ask`: ask the user once now with AskUserQuestion: "May this run send its diffs to Codex (OpenAI) for review?". A "no" works like `deny`.
+- `allow`, no line or no section: Step 7 runs.
+
 Determine the default branch: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/detect-branch.sh` (it prints `develop` when `origin/develop` exists, else the remote default). All diffs use `origin/DEFAULT_BRANCH`, so run `git fetch origin DEFAULT_BRANCH` first.
 
 ### Step 2. Worktree
@@ -53,7 +58,7 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. If the plan file is not inside this worktree, or `git status --porcelain -- <plan-file>` shows it, do item 7 below with this worktree as `worktree_path`. Go to Step 3.
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
@@ -66,6 +71,10 @@ First check where the session is:
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard**: verify the main tree is untouched — `git -C "$main_tree" branch --show-current` MUST still equal `main_branch`. If it changed, STOP and report the isolation breach instead of continuing.
 6. Every later step (task execution, reviews, stats, the plan move, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. At completion, report `worktree_path` and `<name>`.
+7. **Plan into the worktree.** The plan skill does not commit the plan (its "Plan commit rule"), and `origin/DEFAULT_BRANCH` does not have it. Let `rel` be the plan path relative to the main tree root (for example `docs/plans/20261207-feature.md`). Copy it, then commit it as the first commit of the branch, inside the worktree:
+   `mkdir -p "$worktree_path/$(dirname "$rel")" && cp "$main_tree/$rel" "$worktree_path/$rel"`, then in the worktree
+   `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "docs: add plan $(basename "$rel")" "$rel"`.
+   Skip the copy when the file is already there, and skip the commit when `git status --porcelain -- "$rel"` prints nothing. From now on, `PLAN_FILE_PATH` is the absolute path `$worktree_path/$rel`. Use it in every later step and every subagent prompt. Do not change or delete the original file in the main tree; report at completion that it is still there.
 
 ### Step 3. Create task list
 
@@ -85,7 +94,7 @@ Update tasks as you go: `TaskUpdate(taskId, status="in_progress")` when starting
 
 ### Step 4. Initialize progress file
 
-Initialize the progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/init-progress.sh /tmp/progress-<plan-name>.txt <plan-file-path> <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `fix-issues.md` → `progress-fix-issues`). The script creates the file with a header. Report the full progress file path to the user.
+Initialize the progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/init-progress.sh /tmp/progress-<plan-name>.txt PLAN_FILE_PATH <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `fix-issues.md` → `progress-fix-issues`). The script creates the file with a header. Report the full progress file path to the user.
 
 IMPORTANT: Always use `${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh` to write to the progress file after initialization. Never write directly.
 
@@ -137,7 +146,7 @@ Run once (no loop):
 
 2. **Collect findings** — report to user with a compact list of findings (one line per finding). Log findings to progress file:
    `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> "review: findings"`
-   Then pipe the findings: `echo "<findings>" | bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file>`
+   Then write the findings with the Write tool to `/tmp/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> < /tmp/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
 
 3. **If the output has `NO ISSUES FOUND` and no `CRITICAL`, `MAJOR` or `MINOR` tag** → report "Review: clean" and proceed to step 7.
 
@@ -148,6 +157,8 @@ Run once (no loop):
 ### Step 7. External review
 
 Report to user: "--- External review ---"
+
+If Step 1 found `deny` for Codex, or the user said no to the Codex question there, skip this step: report "External review: skipped — no permission for Codex" and proceed to step 8.
 
 Adversarial loop: the external reviewer reviews the code, fixer evaluates and fixes, the reviewer re-reviews. The loop exits early once an iteration produces no `CRITICAL` or `MAJOR` findings — minor-only iterations still get fixed by the fixer, but no further round-trip happens.
 
@@ -171,7 +182,7 @@ Loop up to 10 times:
 
 6. **Spawn a fixer agent** — with `subagent_type: "general-purpose"` and `description: "Fixer - external review"` so the stats phase can group this run. Read `prompts/fixer.md`, pass the reviewer's stdout as FINDINGS_LIST. Fixer verifies, fixes, commits, reports FIXES.
 
-7. **Report fixer results to user** - show FIXES section. Log to progress file. Check for uncommitted changes with `git status --porcelain`. If output is non-empty, show every reported path and warn that these uncommitted changes are absent from the committed branch diff used by the next review. This is report-only: do not retry, abort, or commit leftovers because of this check.
+7. **Report fixer results to user** - show FIXES section. Log to progress file the same way as in Step 6 item 2 (Write tool to a temp file, then `append-progress.sh <progress-file> < <temp file>`). Check for uncommitted changes with `git status --porcelain`. If output is non-empty, show every reported path and warn that these uncommitted changes are absent from the committed branch diff used by the next review. This is report-only: do not retry, abort, or commit leftovers because of this check.
 
 8. **Decide whether to loop**:
    - If `has_blocking` is false → report "External review: only minor findings — fixes applied, stopping loop" and proceed to step 8.
@@ -183,9 +194,11 @@ If 10 iterations are reached with critical/major issues still found, report "Ext
 
 Log completion to progress file: `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh <progress-file> "completed"`
 
-Move the finished plan into its `completed/` subdirectory and commit it (best-effort): `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/move-plan.sh <plan-file-path>`. The script is a no-op when the plan is already under `completed/` or missing, derives the target as a `completed/` sibling of the plan's directory (so it respects worktrees), and commits the move. If the script exits non-zero, report the failure but do not block completion.
+Move the finished plan into its `completed/` subdirectory and commit it (best-effort): `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/move-plan.sh PLAN_FILE_PATH`. The script is a no-op when the plan is already under `completed/` or missing, derives the target as a `completed/` sibling of the plan's directory (so it respects worktrees), and commits the move. If the script exits non-zero, report the failure but do not block completion.
 
 This step comes before the push, so the move is part of the PR.
+
+When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` (the file under `completed/`). Use this new value in every later step, also in the CI fix prompt of Step 10.
 
 ### Step 9. Stats summary
 
@@ -201,7 +214,7 @@ The stats are a report, never a gate. This step is best-effort — if the stats 
 
 Report to user: "--- Push, PR and CI ---"
 
-The project permissions (the "Permissions" section of the project's `AGENTS.md`) can allow more than this step does. Follow them. Without them, use these rules:
+The project permissions (the "Permissions" section of the project's `AGENTS.md` or `CLAUDE.local.md`) can allow more than this step does. Follow them. Without them, use these rules:
 - Never merge the PR.
 - Never push to the default branch. Push only `<name>`.
 
@@ -224,13 +237,13 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md`)
 
 4. **Watch CI**: run `gh pr checks <pr> --watch --fail-fast` with `run_in_background: true`. You will be notified when done — do NOT poll. Then read the result:
    - **All checks pass** → CI is green.
-   - **No checks reported** → look for workflows: `ls .github/workflows/` and `gh workflow list`. No checks and no workflows = no CI. This is not a failure. Report "CI: none in this repository".
+   - **No checks reported** → look for workflows: `ls .github/workflows/` and `gh workflow list`. No checks and no workflows = no CI. This is not a failure. Report "CI: none in this repository". No checks but `.github/workflows/` exists → the workflows have not started yet. Wait 30 s (a background `sleep 30`, then its notice) and watch again. Do this up to 5 times. Then report "CI: did not start".
    - **An auth or lookup error** (gh is not logged in, the PR or repository is not found) is not "no CI". Report the error as "CI: unknown — <error line>".
    - **Only a review-bot row shows** (`gh pr checks <pr> --json name,workflow,bucket` gives one row from a code-review app, with no `workflow`) and the repository has workflows → a review bot is not CI; the workflows have not started yet. Wait 30 s (a background `sleep 30`, then its notice) and watch again. Do this up to 5 times. Then report "CI: did not start".
    - **A check fails** → go to item 5.
 
 5. **Fix CI** (max 3 rounds):
-   - Spawn a fresh Agent with `subagent_type: "general-purpose"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH and the progress file PROGRESS_FILE_PATH. Tell it: no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "fix: CI failure" <files>`, and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
+   - Spawn a fresh Agent with `subagent_type: "general-purpose"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "fix: CI failure" <files>`, and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
    - If the agent replies `NOT CAUSED BY THIS CHANGE`, stop the CI loop and report its reason.
    - Else run `git push` and go back to item 4.
    - After 3 rounds with CI still red, stop and report "CI: still failing after 3 fix rounds" with the failing check names.

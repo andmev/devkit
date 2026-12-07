@@ -88,6 +88,24 @@ class UnhappyTest(unittest.TestCase):
         op.assert_not_called()
         self.assertEqual(self.records(), [])
 
+    def test_agents_md_ask_sends_nothing(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+            f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? ask\n")
+        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
+            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op.assert_not_called()
+
+    def test_claude_local_md_deny_sends_nothing(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        with open(os.path.join(repo, "CLAUDE.local.md"), "w") as f:
+            f.write("## Permissions\n\n- task text to Jev (TypeSafe): deny\n")
+        with mock.patch.object(jev_unhappy.urllib.request, "urlopen") as op:
+            jev_unhappy.handle({"prompt": "you broke it again!", "cwd": repo})
+        op.assert_not_called()
+
     # --- request shape -----------------------------------------------------
 
     def test_one_request_with_both_questions(self):
@@ -189,6 +207,13 @@ class UnhappyTest(unittest.TestCase):
             self.assertIn("[REDACTED]", text)
             self.assertLessEqual(len(text), jev_unhappy.MAX_CHARS)
 
+    def test_quoted_json_keys_are_redacted(self):
+        op = self.run_handle('no! you put {"password":"hunter2", "apiKey": "s3cr3t"} in the log',
+                             {"unhappy": {"type": "noul", "noul": 0.1}})
+        state = json.loads(op.call_args[0][0].data)["state"]
+        self.assertNotIn("hunter2", state)
+        self.assertNotIn("s3cr3t", state)
+
     def test_sent_state_is_redacted(self):
         secret = "sk-" + "Z" * 30
         op = self.run_handle("stop, key %s" % secret, {"unhappy": {"type": "noul", "noul": 0.1}})
@@ -236,6 +261,19 @@ class ScriptTest(unittest.TestCase):
                 p, took = self.run_script(stdin)
                 self.assertEqual((p.returncode, p.stdout), (0, ""))
                 self.assertLess(took, 3)
+
+    def test_child_does_not_hold_hook_output(self):
+        # The child prints and works for 4 s. The hook must return at once, and the
+        # child's output must not reach the hook's stdout.
+        code = ("import sys, time; sys.path.insert(0, %r); import jev_unhappy; "
+                "jev_unhappy.remind = lambda: None; "
+                "jev_unhappy.handle = lambda e: (print('child-out', flush=True), time.sleep(4)); "
+                "jev_unhappy.main()" % HOOKS)
+        start = time.time()
+        p = subprocess.run([sys.executable, "-c", code], input=json.dumps({"prompt": "hello there"}),
+                           capture_output=True, text=True, timeout=10)
+        self.assertLess(time.time() - start, 3)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Per-project permissions questionnaire. Asks allow / ask / deny for each risky action, one question at a time, and writes the answers to the AGENTS.md "Permissions" section and to .claude/settings.json deny/ask rules. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project whose AGENTS.md has no "## Permissions" section.
+description: Per-project permissions questionnaire. Asks allow / ask / deny for each risky action, one question at a time, and writes the answers to the "Permissions" section of AGENTS.md (or CLAUDE.local.md in local-only mode) and to .claude/settings.json (or settings.local.json) deny/ask rules. Use when the user says "setup" or "/devkit:setup", or on the first devkit run in a project where neither AGENTS.md nor CLAUDE.local.md has a "## Permissions" section.
 ---
 
 # Setup: permissions questionnaire
@@ -23,8 +23,9 @@ https://code.claude.com/docs/en/permissions#bash-rule-limits).
    `package.json` "scripts", `Makefile` targets, `wrangler.toml` / `wrangler.json` /
    `wrangler.jsonc`. Record each command and what it does.
 5. Read `AGENTS.md`, `CLAUDE.md` (and whether it is a symlink: `test -L CLAUDE.md`),
-   `.claude/settings.json`, `.claude/settings.local.json` and `.gitignore`, if they exist.
-   If AGENTS.md has a "## Permissions" section, show it and ask if the user wants to change it.
+   `CLAUDE.local.md`, `.claude/settings.json`, `.claude/settings.local.json` and
+   `.gitignore`, if they exist. If AGENTS.md or CLAUDE.local.md has a "## Permissions"
+   section, show it and ask if the user wants to change it.
 
 ## 2. Ask the questions
 
@@ -55,6 +56,13 @@ push to main and work with the prod database when needed. The user changes any d
 Write question 12 as "May diffs go to Codex (OpenAI) for review?". Write question 13 as
 "May task text go to Jev (TypeSafe) for model routing and unhappy detection?".
 
+Tell the user what `ask` means for these two items before they answer:
+
+- Item 12, `ask`: the ask-codex and exec skills ask the user before each Codex call (exec asks
+  once, at the start of the run).
+- Item 13, `ask`: the devkit hooks cannot ask the user. So `ask` works like `deny`: the hooks
+  send nothing to Jev.
+
 Then ask two more questions, one at a time:
 
 - "Where do the files go?" Options: `in the repository` (Recommended), `local only`.
@@ -71,9 +79,10 @@ gives no rule. Use Claude Code permission rule syntax.
 | push to <base> | `Bash(git push * <base>*)`, `Bash(git push * HEAD:<base>*)` |
 | merge a PR | `Bash(gh pr merge*)` (GitHub only; for GitLab `Bash(glab mr merge*)`) |
 | force push and reset | `Bash(git push --force*)`, `Bash(git push -f*)`, `Bash(git push * --force*)`, `Bash(git push * -f*)`, `Bash(git reset --hard*)` |
-| secrets read (.env files) | `Read(./.env*)`, `Read(./**/.env*)` |
+| secrets read (.env files) | `Read(/.env*)`, `Read(/**/.env*)` |
 | prod deploy | Project commands only, for example `Bash(npm run deploy*)`, `Bash(wrangler deploy*)`, `Bash(npx wrangler deploy*)`, `Bash(make deploy*)` |
-| prod DB read, prod DB write and migrations | Project commands only, for example `Bash(wrangler d1 execute * --remote*)`, `Bash(wrangler d1 migrations apply * --remote*)` |
+| prod DB read | Project commands only that only read, for example a `db:prod:read` script |
+| prod DB write and migrations | Project commands only, for example `Bash(wrangler d1 migrations apply * --remote*)` |
 | dev secrets and variables | Project commands only, for example `Bash(wrangler secret *)` |
 | paid services, messages | Project commands only |
 
@@ -82,8 +91,21 @@ step 1.4. Do not guess commands. If you found no command, keep only the AGENTS.m
 name the item in the final report. Items 6, 12 and 13 never give settings rules; the
 AGENTS.md line is the record.
 
-Always add these `deny` rules: `Edit(./.claude/settings.json)`,
-`Write(./.claude/settings.json)`. You cannot deny edits to AGENTS.md, because the agent must
+Prod DB read and prod DB write: one command can do both, for example
+`Bash(wrangler d1 execute * --remote*)` runs any SQL. A Bash rule cannot see if the SQL reads
+or writes. For such a shared command, write a rule only when items 4 and 5 have the same
+answer (both `deny` or both `ask`). When the answers are different, write no rule for that
+command. Keep both AGENTS.md lines, and say in the report that a read-only database token or
+role must enforce the difference.
+
+Path anchors: a rule path that starts with one `/` is relative to the project root (the
+primary working directory) for `.claude/settings.json` and `.claude/settings.local.json`. A
+path that starts with `./` or with no slash is relative to the current directory and moves
+when the session changes directory. Source:
+https://code.claude.com/docs/en/permissions#how-path-patterns-match. Use the `/` form.
+
+Always add these `deny` rules: `Edit(/.claude/settings.json)`,
+`Write(/.claude/settings.json)`. You cannot deny edits to AGENTS.md, because the agent must
 edit it for other work. The Permissions section therefore carries the line "Only the user
 changes this section."
 
@@ -105,8 +127,10 @@ Mode `in the repository`:
    - project type: work
    ```
 
-2. CLAUDE.md. If it exists and is not a symlink to AGENTS.md, and it has no reference to
-   AGENTS.md, add one line: `See AGENTS.md`.
+2. CLAUDE.md. If it exists and is not a symlink to AGENTS.md, and it has no `@AGENTS.md`
+   import line, add the line `@AGENTS.md` at the top. Claude Code reads AGENTS.md through this
+   import. Plain text such as "See AGENTS.md" imports nothing
+   (https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
 3. `.claude/settings.json`. Read the current JSON. Add the new rules to `permissions.deny`
    and `permissions.ask`. Keep every existing key and rule. Do not add duplicates. Write the
    whole file in ONE Write call. After this write the deny rule on settings.json is active,
@@ -116,9 +140,16 @@ Mode `in the repository`:
 Mode `local only`:
 
 1. Write the rules to `.claude/settings.local.json` with the same merge rules, in one write.
-   Use `Edit(./.claude/settings.local.json)` and `Write(./.claude/settings.local.json)` as the
+   Use `Edit(/.claude/settings.local.json)` and `Write(/.claude/settings.local.json)` as the
    self-protect deny rules.
-2. Write the Permissions section to `.claude/PERMISSIONS.local.md`, not to AGENTS.md.
+2. Write the Permissions section to `CLAUDE.local.md` at the repository root, not to
+   AGENTS.md. Add or replace only the "## Permissions" section. Claude Code loads this file
+   with CLAUDE.md (https://code.claude.com/docs/en/memory). The devkit hooks read the
+   Permissions section in AGENTS.md and in CLAUDE.local.md.
+   If the repository has AGENTS.md and no CLAUDE.md, also put the line `@AGENTS.md` at the
+   top of CLAUDE.local.md. Reason: when a CLAUDE.local.md exists, Claude Code stops reading
+   AGENTS.md by itself (https://code.claude.com/docs/en/memory#agents-md).
+   Note: Codex reads only AGENTS.md, so it does not see a local-only Permissions section.
 3. Run `git check-ignore -q <file>` for both files. If a file is not ignored, propose the
    `.gitignore` line. Do not add or commit it without the user's yes.
 

@@ -278,15 +278,15 @@ then use AskUserQuestion:
     "options": [
       {"label": "Interactive review", "description": "Edit the plan file in your editor, then say 'done'"},
       {"label": "Auto review", "description": "Automated analysis by the plan-review agent or the codex CLI"},
-      {"label": "Implement", "description": "Commit plan and start implementing"},
-      {"label": "Done", "description": "Commit plan, no further action"}
+      {"label": "Implement", "description": "Start implementing"},
+      {"label": "Done", "description": "Keep the plan file, no further action"}
     ],
     "multiSelect": false
   }]
 }
 ```
 
-- **Interactive review**: tell the user to edit the plan file in any editor and to say 'done'. Then run `git diff -- <plan-file>` (commit the plan first so the diff shows only the user's edits), apply each change or question in the diff to the plan, and ask again with the remaining options.
+- **Interactive review**: tell the user to edit the plan file in any editor and to say 'done'. Before the user edits, copy the plan to `/tmp/plan-before-<plan-name>.md`. Then run `git diff --no-index /tmp/plan-before-<plan-name>.md <plan-file>` (the diff shows only the user's edits), apply each change or question in the diff to the plan, and ask again with the remaining options.
 - **Auto review**: ask which reviewer to use:
   ```json
   {
@@ -308,7 +308,7 @@ then use AskUserQuestion:
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with AskUserQuestion, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
-- **Implement**: commit plan with message like "docs: add <topic> implementation plan", then ask implementation mode:
+- **Implement**: do not commit the plan (see "Plan commit rule" below), then ask implementation mode:
   ```json
   {
     "questions": [{
@@ -322,9 +322,11 @@ then use AskUserQuestion:
     }]
   }
   ```
-  - **Interactive**: begin implementing task 1 interactively in this session. Use TodoWrite tool to track progress and mark todos completed immediately (do not batch)
+  - **Interactive**: begin implementing task 1 interactively in this session. Commit the plan file together with the first task commit on the feature branch. Use TodoWrite tool to track progress and mark todos completed immediately (do not batch)
   - **Autonomous**: invoke `/devkit:exec <plan-file-path>` for autonomous execution with multi-phase review
-- **Done**: commit plan with message like "docs: add <topic> implementation plan", stop
+- **Done**: do not commit the plan, stop.
+
+**Plan commit rule.** This skill never commits the plan. The plan file stays uncommitted where it was written. Reason: `/devkit:exec` makes its worktree from `origin/<base>`, which never has a local commit of the base branch. exec copies the plan into its worktree and commits it there as the first commit of the feature branch.
 
 ## execution enforcement
 

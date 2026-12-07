@@ -203,7 +203,8 @@ if os.path.exists(os.path.join(d, "unhappy.jsonl")):
         try: r = json.loads(line)
         except Exception: continue
         if rid(r) not in done:
-            r["id"] = rid(r); r.setdefault("strength", "medium")
+            r["id"] = rid(r)
+            if not r.get("strength"): r["strength"] = "medium"
             print(json.dumps(r, ensure_ascii=False))
 EOF
 ```
