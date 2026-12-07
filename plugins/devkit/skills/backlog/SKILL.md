@@ -9,9 +9,10 @@ allowed-tools: Read, Edit, Write, Bash, Grep, Glob, AskUserQuestion
 
 **Use this skill by yourself** when, during a task, you find a problem that is unrelated to the task
 (not blocking it). A problem that blocks the task is fixed in the task, not recorded.
-In this case, do not offer and do not stop the task. Do the dedupe and the branch check from
-**Appending**. On the default branch, write the item. On another branch, do not write yet: keep the
-item text and ask once, at the end of the task, with the other questions, where to write it. Report
+In this case, do not offer and do not stop the task. Do the dedupe from **Appending**. Inside a devkit
+task (a worktree on the task branch), write the item into the task branch and commit it with the
+task: it goes into the PR, and the exec skill lists it in the PR body. Outside a task, use the branch
+check from **Appending**. Report
 each item in one line (path or slug, and title).
 
 `docs/backlog/` at a repo root holds work that is real but not being done now: a defect a change did not

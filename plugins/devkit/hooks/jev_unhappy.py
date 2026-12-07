@@ -10,6 +10,8 @@ Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_unhappy.py; changes:
 - removed the KIT_CODEX_REVIEW guard (v1 kit-codex only).
 - sends nothing when the project's AGENTS.md "Permissions" section denies Jev (devkit D19),
   the same switch as jev_router.py (devkitlib.jev_denied).
+- before the fork, prints a reminder when unhandled records exist, so that Claude runs the
+  devkit learn skill (D25). Plain stdout of this hook is added as context.
 - the work after the fork is in handle(), so that tests can call it without a fork.
 
 Positive results go to ~/.claude/feedback/unhappy.jsonl for the `learn` skill. The file and
@@ -17,7 +19,7 @@ the fields ts, cwd, p, prompt are the same as in v1, so old records stay readabl
 The hook never blocks the prompt: it forks, the parent exits 0 at once, and all errors are silent.
 The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
 """
-import json, os, re, subprocess, sys, time, urllib.request
+import hashlib, json, os, re, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
@@ -148,6 +150,48 @@ def handle(event: dict) -> None:
             }, ensure_ascii=False) + "\n")
 
 
+def record_id(r: dict) -> str:
+    """Same id as the learn skill: <ts>-<first 12 hex chars of sha256(prompt)>."""
+    return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
+
+
+def unhandled_count() -> int:
+    """Count logged unhappy records that the learn skill has not handled yet. Local files only."""
+    done = set()
+    hp = os.path.join(LOG_DIR, "handled.jsonl")
+    if os.path.exists(hp):
+        with open(hp) as f:
+            for line in f:
+                try:
+                    done.add(json.loads(line)["id"])
+                except Exception:
+                    pass
+    n = 0
+    up = os.path.join(LOG_DIR, "unhappy.jsonl")
+    if os.path.exists(up):
+        with open(up) as f:
+            for line in f:
+                try:
+                    if record_id(json.loads(line)) not in done:
+                        n += 1
+                except Exception:
+                    pass
+    return n
+
+
+def remind() -> None:
+    """Plain stdout of a UserPromptSubmit hook becomes context for Claude
+    (https://code.claude.com/docs/en/hooks). Tell Claude to run the learn skill (D25)."""
+    try:
+        n = unhandled_count()
+    except Exception:
+        return
+    if n:
+        print(f"devkit: {n} unhandled unhappy-user event(s) in ~/.claude/feedback/unhappy.jsonl. "
+              "Before other work, run the devkit learn skill on them: find what went wrong and add "
+              "the rule by strength (strong = deny/hook, medium = dated rule, mild = memory).")
+
+
 def main() -> None:
     try:
         event = json.load(sys.stdin)
@@ -158,6 +202,8 @@ def main() -> None:
     prompt = (event.get("prompt") or "").strip()
     if len(prompt) < 4 or prompt.startswith("/"):
         return
+    remind()                    # events logged by earlier prompts (one prompt later than the event)
+    sys.stdout.flush()
     if os.fork() != 0:          # parent returns at once; the child does the work
         return
     try:

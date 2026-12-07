@@ -61,6 +61,21 @@ class UnhappyTest(unittest.TestCase):
         with open(path) as f:
             return [json.loads(line) for line in f]
 
+    # --- reminder for the learn skill (D25) ---------------------------------
+
+    def test_unhandled_count_uses_learn_ids(self):
+        recs = [{"ts": "2026-12-01T10:00:00", "prompt": "a"}, {"ts": "2026-12-02T10:00:00", "prompt": "b"}]
+        with open(os.path.join(self.logdir, "unhappy.jsonl"), "w") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+        self.assertEqual(jev_unhappy.unhandled_count(), 2)
+        with open(os.path.join(self.logdir, "handled.jsonl"), "w") as f:
+            f.write(json.dumps({"id": jev_unhappy.record_id(recs[0])}) + "\n")
+        self.assertEqual(jev_unhappy.unhandled_count(), 1)
+
+    def test_no_log_no_reminder(self):
+        self.assertEqual(jev_unhappy.unhandled_count(), 0)
+
     # --- project switch (D19) -----------------------------------------------
 
     def test_agents_md_deny_sends_nothing(self):
