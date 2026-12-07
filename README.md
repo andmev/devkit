@@ -57,6 +57,18 @@ The two Jev hooks send nothing when the "Permissions" section of the project's `
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
 
+## Context7 and Exa
+
+Both MCP servers are on in Claude Code and Codex (user scope). Their API keys stay in Keychain;
+`scripts/mcp-headers/{context7,exa}` print the header. Install the helpers to the stable path
+`~/.config/devkit/bin/` (both configs point there):
+
+```bash
+sh scripts/install-mcp-headers.sh
+```
+
+Store a key with `scripts/keychain-set <service>` (services: `dev-kit-context7`, `exa-api-key`).
+
 ## Reference rules
 
 `plugins/devkit/references/` holds planning, development, quality, security and performance rules. They are
