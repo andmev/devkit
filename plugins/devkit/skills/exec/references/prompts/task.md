@@ -1,4 +1,4 @@
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules. -->
 # Task prompt for subagent
 
 Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, and `${CLAUDE_PLUGIN_ROOT}` with actual values):
@@ -28,6 +28,7 @@ Record every non-obvious decision you made this way, and every deviation from th
 
 STEP 1 - IMPLEMENT:
 - Read the plan's Overview and Context sections to understand the work
+- Reference rules (not loaded by default): when the task needs them, read the matching file in ${CLAUDE_PLUGIN_ROOT}/references/ — planning.md, development.md, quality.md, security.md, performance.md, idempotency.md (for example performance testing -> performance.md; auth or secrets -> security.md; retries or webhooks -> idempotency.md)
 - Implement ALL items in the current Task section (all [ ] checkboxes under it)
 - Write tests for the implementation
 

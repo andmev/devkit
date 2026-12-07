@@ -5,6 +5,10 @@ argument-hint: describe the feature or task to plan
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion, Task, EnterPlanMode, TaskCreate, TaskUpdate, TaskList
 ---
 <!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a git diff loop; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
+
+Reference rules: when the plan needs them, read the matching file in
+`${CLAUDE_PLUGIN_ROOT}/references/` (planning.md for criteria, slices and rollback; security.md,
+performance.md and others when the task touches that area). They are not loaded by default.
 # Implementation Plan Creation
 
 create an implementation plan in `docs/plans/yyyymmdd-<task-name>.md` with interactive context gathering.
