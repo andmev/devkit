@@ -7,6 +7,11 @@ Each user prompt has a line `devkit route: <class> (p=<probability>)` from the d
 Jev hook. Read it before you start the work. If it says `unknown`, or if the class seems
 wrong, decide the class yourself. If you are not sure, ask the user one time.
 
+devkit data: devkit puts nothing into the repository. All devkit files of this project (plans,
+backlog, runs, notes, rules) are in the project folder that this command prints:
+`python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir`. Never write them into the
+repository. Read and edit them by absolute path; this also works from an isolated worktree.
+
 Research: use Context7 and Exa actively. Do not answer or write code from memory when a source
 can check it.
 - Context7 (`resolve-library-id`, then `query-docs`): before you write, review or explain code

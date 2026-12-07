@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from _util import HOOKS
+from _util import HOOKS, activate, make_repo, use_store
 import jev_prompt
 
 KEY = "k" * 32
@@ -88,33 +88,32 @@ class UnhappyTest(unittest.TestCase):
 
     # --- project switch (D19) -----------------------------------------------
 
-    def test_agents_md_deny_sends_nothing(self):
-        repo = tempfile.mkdtemp()
+    def store_project(self, permissions):
+        use_store(self)
+        repo = make_repo()
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
-        with open(os.path.join(repo, "AGENTS.md"), "w") as f:
-            f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n")
+        activate(repo, permissions=permissions)
+        return repo
+
+    def test_permissions_deny_sends_nothing(self):
+        repo = self.store_project("- task text to Jev (TypeSafe) for model routing and unhappy detection: deny\n")
         op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
         op.assert_not_called()
         self.assertEqual(self.out, "devkit route: unknown\n")
         self.assertEqual(self.records(), [])
 
-    def test_agents_md_ask_sends_nothing(self):
-        repo = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
-        with open(os.path.join(repo, "AGENTS.md"), "w") as f:
-            f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? ask\n")
+    def test_permissions_ask_sends_nothing(self):
+        repo = self.store_project("- task text to Jev (TypeSafe) for model routing and unhappy detection: ask\n")
         op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
         op.assert_not_called()
         self.assertEqual(self.out, "devkit route: unknown\n")
 
-    def test_claude_local_md_deny_sends_nothing(self):
-        repo = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
-        with open(os.path.join(repo, "CLAUDE.local.md"), "w") as f:
-            f.write("## Permissions\n\n- task text to Jev (TypeSafe): deny\n")
+    def test_repository_agents_md_deny_is_ignored(self):
+        repo = self.store_project("- task text to Jev (TypeSafe): allow\n")
+        with open(os.path.join(repo, "AGENTS.md"), "w") as f:
+            f.write("# X\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? deny\n")
         op = self.run_handle("you broke it again!", {"unhappy": {"type": "noul", "noul": 0.99}}, cwd=repo)
-        op.assert_not_called()
-        self.assertEqual(self.out, "devkit route: unknown\n")
+        self.assertEqual(op.call_count, 1)
 
     # --- request shape -----------------------------------------------------
 
@@ -311,10 +310,10 @@ class ScriptTest(unittest.TestCase):
     """Run the script as Claude Code does. The key is invalid, so the script never sends."""
 
     def setUp(self):
-        self.proj = tempfile.mkdtemp(prefix="devkit-proj-")
+        use_store(self)
+        self.proj = make_repo()
         self.addCleanup(shutil.rmtree, self.proj, ignore_errors=True)
-        with open(os.path.join(self.proj, "AGENTS.md"), "w") as f:
-            f.write("# p\n\n## devkit\n")
+        activate(self.proj)
 
     def run_script(self, stdin):
         home = tempfile.mkdtemp(prefix="devkit-home-")
@@ -336,7 +335,7 @@ class ScriptTest(unittest.TestCase):
                 self.assertLess(took, 3)
 
     def test_script_does_nothing_without_devkit_section(self):
-        bare = tempfile.mkdtemp(prefix="devkit-bare-")
+        bare = make_repo()          # a git repository without a store project.md
         self.addCleanup(shutil.rmtree, bare, ignore_errors=True)
         with open(os.path.join(bare, "AGENTS.md"), "w") as f:
             f.write("# p\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n")
@@ -356,7 +355,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(home, ".claude", "feedback"))), before)
 
     def test_main_makes_no_http_call_and_no_log_without_devkit_section(self):
-        bare = tempfile.mkdtemp(prefix="devkit-bare-")
+        bare = make_repo()          # a git repository without a store project.md
         self.addCleanup(shutil.rmtree, bare, ignore_errors=True)
         logdir = tempfile.mkdtemp(prefix="devkit-feedback-")
         self.addCleanup(shutil.rmtree, logdir, ignore_errors=True)

@@ -1,33 +1,35 @@
-"""Tests for jev_router.py and the AGENTS.md Jev switch in devkitlib.py.
+"""Tests for jev_router.py with the Jev switch in the devkit store (permissions.md).
 
 Ported from andmev/dev-kit v1 plugins/kit/hooks/tests/test_jev_router.py; changes: the
-switch is AGENTS.md "Permissions" (deny = off, default on) instead of .claude/conveyor.md;
+switch is <project_dir>/permissions.md (deny or ask = off, default on) instead of
+.claude/conveyor.md; the jev_denied() unit tests are in test_project_store.py;
 "kit:implementer" is no longer in the allowlist; added switch tests. No network.
 """
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from _util import make_repo, write
+from _util import activate, make_repo, use_store, write
 import devkitlib
 import jev_router
 
 KEY = "k" * 32
-DENY = "# proj\n\n## devkit\n\n## Permissions\n\n- Push to main? ask\n- May task text go to Jev (TypeSafe)? deny\n\n## Other\n"
-ALLOW = "# proj\n\n## devkit\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n"
+DENY = ("- push to main: ask\n"
+        "- task text to Jev (TypeSafe) for model routing and unhappy detection: deny\n")
+ALLOW = "- task text to Jev (TypeSafe) for model routing and unhappy detection: allow\n"
 
 
 class RouterTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix="devkit-state-")
+        use_store(self)
         self.on = make_repo()
-        write(os.path.join(self.on, "AGENTS.md"), ALLOW)
+        self.on_dir = activate(self.on, permissions=ALLOW)
         self.off = make_repo()
-        write(os.path.join(self.off, "AGENTS.md"), DENY)
+        activate(self.off, permissions=DENY)
         self.env = mock.patch.dict(os.environ, {"DEVKIT_STATE_DIR": self.state, "TYPESAFE_API_KEY": KEY})
         self.env.start()
         # No test may reach the network.
@@ -52,18 +54,18 @@ class RouterTest(unittest.TestCase):
         base.update(tool_input)
         return {"tool_name": "Agent", "cwd": cwd, "tool_input": base}
 
-    def test_no_devkit_section_gives_no_output(self):
-        for text in (None, "# proj\n\n## Permissions\n\n- May task text go to Jev (TypeSafe)? allow\n"):
+    def test_no_project_md_gives_no_output(self):
+        for text in (None, "# proj\n\n## devkit\n\n## Permissions\n\n- Jev (TypeSafe)? allow\n"):
             d = make_repo()
             self.addCleanup(shutil.rmtree, d, ignore_errors=True)
             if text:
-                write(os.path.join(d, "AGENTS.md"), text)
+                write(os.path.join(d, "AGENTS.md"), text)   # repository files do not count
             with self.subTest(text=text):
                 self.assertEqual(jev_router.decide(self.event(d), self.ask()), {})
         self.assertEqual(self.calls, [])
         self.assertFalse(os.path.exists(os.path.join(self.state, "router.log")))
 
-    def test_agents_md_deny_gives_no_output(self):
+    def test_permissions_deny_gives_no_output(self):
         self.assertEqual(jev_router.decide(self.event(self.off), self.ask()), {})
         self.assertEqual(self.calls, [])
 
@@ -73,13 +75,11 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(jev_router.decide(self.event(sub), self.ask()), {})
         self.assertEqual(self.calls, [])
 
-    def test_no_permissions_section_is_on(self):
+    def test_no_permissions_file_is_on(self):
         d = make_repo()
-        write(os.path.join(d, "AGENTS.md"), "# proj\n\n## devkit\n")
-        try:
-            self.assertTrue(jev_router.decide(self.event(d), self.ask()))
-        finally:
-            shutil.rmtree(d)
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        activate(d)
+        self.assertTrue(jev_router.decide(self.event(d), self.ask()))
 
     def test_routes_allowlisted_type(self):
         ev = self.event(self.on, subagent_type="Explore", extra="kept")
@@ -147,7 +147,7 @@ class RouterTest(unittest.TestCase):
         self.assertLessEqual(len(sent), 3000)
 
     def test_ask_gives_no_output(self):
-        write(os.path.join(self.on, "AGENTS.md"), ALLOW.replace("allow", "ask"))
+        write(os.path.join(self.on_dir, "permissions.md"), ALLOW.replace("allow", "ask"))
         self.assertEqual(jev_router.decide(self.event(self.on), self.ask()), {})
         self.assertEqual(self.calls, [])
 
@@ -183,80 +183,6 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(req.full_url, jev_router.JEV_URL)
         body = json.loads(req.data)
         self.assertEqual(body["questions"]["model"]["type"], "choice")
-
-
-class JevSwitchTest(unittest.TestCase):
-    """devkitlib.jev_denied: a plain text check of the AGENTS.md Permissions section."""
-
-    def setUp(self):
-        self.repo = make_repo()
-
-    def tearDown(self):
-        shutil.rmtree(self.repo, ignore_errors=True)
-
-    def denied(self, text):
-        write(os.path.join(self.repo, "AGENTS.md"), text)
-        return devkitlib.jev_denied(self.repo)
-
-    def test_deny(self):
-        self.assertTrue(self.denied(DENY))
-
-    def test_allow_is_on(self):
-        self.assertFalse(self.denied(ALLOW))
-
-    def test_ask_is_off(self):
-        # A hook cannot ask the user, so "ask" sends nothing.
-        self.assertTrue(self.denied(ALLOW.replace("allow", "ask")))
-        self.assertTrue(self.denied("## Permissions\n- task text to Jev (TypeSafe) for model routing: ask\n"))
-
-    def test_task_word_is_not_ask(self):
-        self.assertFalse(self.denied("## Permissions\n- task text to Jev (TypeSafe): allow\n"))
-
-    def test_claude_local_md_is_read(self):
-        # Mode "local only" of setup writes the section to CLAUDE.local.md.
-        write(os.path.join(self.repo, "CLAUDE.local.md"), DENY)
-        self.assertTrue(devkitlib.jev_denied(self.repo))
-        write(os.path.join(self.repo, "CLAUDE.local.md"), ALLOW.replace("allow", "ask"))
-        self.assertTrue(devkitlib.jev_denied(os.path.join(self.repo)))
-
-    def test_either_file_blocks(self):
-        write(os.path.join(self.repo, "CLAUDE.local.md"), ALLOW)
-        self.assertTrue(self.denied(DENY))
-        self.assertFalse(self.denied(ALLOW))
-
-    def test_no_file_is_on(self):
-        self.assertFalse(devkitlib.jev_denied(self.repo))
-
-    def test_deny_outside_permissions_is_ignored(self):
-        self.assertFalse(self.denied("# p\n\n## Notes\n- Jev: deny\n\n## Permissions\n- Jev? allow\n"))
-
-    def test_no_permissions_section_is_on(self):
-        self.assertFalse(self.denied("# p\n\nJev deny\n"))
-
-    def test_subsection_counts_and_next_section_ends_it(self):
-        self.assertTrue(self.denied("## Permissions\n### Data\n- Jev (TypeSafe): deny\n"))
-        self.assertFalse(self.denied("## Permissions\n- push: deny\n## Tools\n- Jev: deny\n"))
-
-    def test_other_deny_line_does_not_turn_off(self):
-        self.assertFalse(self.denied("## Permissions\n- Force push? deny\n- Jev? allow\n"))
-
-    def test_main_worktree_file_is_read_in_linked_worktree(self):
-        # Exec copies only the plan into a new worktree. An ignored CLAUDE.local.md with
-        # "deny" stays in the main worktree, and the hooks must still see it.
-        run = lambda *a: subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True)
-        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
-        wt = os.path.join(self.repo, ".claude", "worktrees", "x")
-        run("worktree", "add", "-q", wt, "-b", "x")
-        self.assertFalse(devkitlib.jev_denied(wt))
-        write(os.path.join(self.repo, "CLAUDE.local.md"), DENY)
-        self.assertTrue(devkitlib.jev_denied(wt))
-        os.remove(os.path.join(self.repo, "CLAUDE.local.md"))
-        write(os.path.join(self.repo, "AGENTS.md"), ALLOW)
-        write(os.path.join(wt, "AGENTS.md"), ALLOW)
-        self.assertFalse(devkitlib.jev_denied(wt))
-
-    def test_case_insensitive(self):
-        self.assertTrue(self.denied("## PERMISSIONS\n- send to JEV: DENY\n"))
 
 
 if __name__ == "__main__":
