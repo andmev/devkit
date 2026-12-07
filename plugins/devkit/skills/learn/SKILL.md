@@ -251,8 +251,9 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      JSON with a script (load, append to `permissions.deny`, dump), never by hand. Load it again to
      prove that it is valid JSON. Syntax: https://code.claude.com/docs/en/permissions
      Project: write the rule to `<cwd>/.claude/settings.local.json` (Claude Code reads it; the global
-     gitignore ignores it), never to `.claude/settings.json`. Setup protects this file with deny rules
-     on `Edit(/.claude/settings.local.json)` and `Write(/.claude/settings.local.json)`. Do not go around
+     gitignore ignores it), never to `.claude/settings.json`. Setup protects this file with the deny
+     rule `Edit(/.claude/settings.local.json)` (an `Edit` rule covers Write too). Never write a
+     `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. Do not go around
      them with another write path: if the write is blocked, use the last item of **Limits**.
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
