@@ -64,17 +64,16 @@ First check where the session is:
 
 1. Record the main tree's path and current branch so you can verify it stayed untouched: `main_tree=$(git rev-parse --show-toplevel)` and `main_branch=$(git branch --show-current)`.
 2. Derive the feature branch name with NO git side effects: `name=$(bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/create-branch.sh --print-name <plan-file-path>)`.
-3. Create the worktree from the fresh remote base, then enter it:
+3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
-   `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`,
-   then call the `EnterWorktree` tool with `path` set to that worktree. Capture its absolute path as `worktree_path`.
+   `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
-5. **Isolation guard**: verify the main tree is untouched — `git -C "$main_tree" branch --show-current` MUST still equal `main_branch`. If it changed, STOP and report the isolation breach instead of continuing.
+5. **Isolation guard** — run it BEFORE `EnterWorktree`. After `EnterWorktree`, Claude Code blocks every command that sends git into the main checkout (`git -C`, `GIT_DIR`, `cd` then git; see https://code.claude.com/docs/en/worktrees#how-claude-code-enforces-isolation), so the guard cannot run later. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then call the `EnterWorktree` tool with `path` set to the new worktree, and capture its absolute path as `worktree_path`. From now on, Claude Code itself blocks edits and git commands in the main checkout.
 6. Every later step (task execution, reviews, stats, the plan move, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. At completion, report `worktree_path` and `<name>`.
-7. **Plan into the worktree.** The plan skill does not commit the plan (its "Plan commit rule"), and `origin/DEFAULT_BRANCH` does not have it. Let `rel` be the plan path relative to the main tree root (for example `docs/plans/20261207-feature.md`). Copy it, then commit it as the first commit of the branch, inside the worktree:
+7. **Plan into the worktree.** The plan skill does not commit the plan (its "Plan commit rule"), and `origin/DEFAULT_BRANCH` does not have it. Let `rel` be the plan path relative to the main tree root (for example `docs/plans/20261207-feature.md`). Always copy it from the main tree (overwrite the worktree copy, so the newest plan edits arrive), then commit it inside the worktree:
    `mkdir -p "$worktree_path/$(dirname "$rel")" && cp "$main_tree/$rel" "$worktree_path/$rel"`, then in the worktree
    `bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "docs: add plan $(basename "$rel")" "$rel"`.
-   Skip the copy when the file is already there, and skip the commit when `git status --porcelain -- "$rel"` prints nothing. From now on, `PLAN_FILE_PATH` is the absolute path `$worktree_path/$rel`. Use it in every later step and every subagent prompt. Do not change or delete the original file in the main tree; report at completion that it is still there.
+   Skip the commit only when `git status --porcelain -- "$rel"` prints nothing (the copy is the same as the committed file). The `cp` reads the main tree but does not run git there, so the isolation checks allow it. In Case A, the copy source is the plan path the user gave; when that path is already `$worktree_path/$rel`, do not copy. From now on, `PLAN_FILE_PATH` is the absolute path `$worktree_path/$rel`. Use it in every later step and every subagent prompt. Do not change or delete the original file in the main tree; report at completion that it is still there.
 
 ### Step 3. Create task list
 
@@ -227,7 +226,7 @@ The project permissions (the "Permissions" section of the project's `AGENTS.md` 
 
 3. **Open the PR**:
    - If a PR for `<name>` exists (`gh pr view <name> --json number,url`), use it. Do not open a second one.
-   - Else write the PR body to `/tmp/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<plan title>" --body-file /tmp/pr-body-<plan-name>.md`.
+   - Else write the PR body to `/tmp/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<plan title>" --body-file /tmp/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
    - The body has these sections:
      - **Summary** — the plan's goal in 2-5 lines (from its Overview).
      - **Decisions made autonomously / Deviations from the plan** — one bullet per grep line, with its reason. If there are none, write "None logged."

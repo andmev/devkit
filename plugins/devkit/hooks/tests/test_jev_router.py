@@ -7,6 +7,7 @@ switch is AGENTS.md "Permissions" (deny = off, default on) instead of .claude/co
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -148,6 +149,14 @@ class RouterTest(unittest.TestCase):
                 self.assertNotIn("hunter", self.calls[0])
                 self.assertIn("[REDACTED]", self.calls[0])
 
+    def test_escaped_quotes_are_redacted(self):
+        # A backslash-escaped quote must not end the value early.
+        for p in [r'{"password":"prefix\"secret-suffix"}', r"{'token': 'a\'secret-suffix'}"]:
+            with self.subTest(p=p):
+                out = devkitlib.redact_secrets("use " + p)
+                self.assertNotIn("secret-suffix", out)
+                self.assertIn("[REDACTED]", out)
+
     def test_real_call_without_network_fails_silently(self):
         self.assertEqual(jev_router.decide(self.event(self.on)), {})
 
@@ -218,6 +227,21 @@ class JevSwitchTest(unittest.TestCase):
 
     def test_other_deny_line_does_not_turn_off(self):
         self.assertFalse(self.denied("## Permissions\n- Force push? deny\n- Jev? allow\n"))
+
+    def test_main_worktree_file_is_read_in_linked_worktree(self):
+        # Exec copies only the plan into a new worktree. An ignored CLAUDE.local.md with
+        # "deny" stays in the main worktree, and the hooks must still see it.
+        run = lambda *a: subprocess.run(["git", "-C", self.repo, *a], check=True, capture_output=True)
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+        wt = os.path.join(self.repo, ".claude", "worktrees", "x")
+        run("worktree", "add", "-q", wt, "-b", "x")
+        self.assertFalse(devkitlib.jev_denied(wt))
+        write(os.path.join(self.repo, "CLAUDE.local.md"), DENY)
+        self.assertTrue(devkitlib.jev_denied(wt))
+        os.remove(os.path.join(self.repo, "CLAUDE.local.md"))
+        write(os.path.join(self.repo, "AGENTS.md"), ALLOW)
+        write(os.path.join(wt, "AGENTS.md"), ALLOW)
+        self.assertFalse(devkitlib.jev_denied(wt))
 
     def test_case_insensitive(self):
         self.assertTrue(self.denied("## PERMISSIONS\n- send to JEV: DENY\n"))

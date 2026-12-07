@@ -36,15 +36,19 @@ STEP 4 - COMMIT (only after STEP 3 passes with zero errors):
 - Commit fixes: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "fix: address code review findings" <changed-files and new docs/backlog/ files>
 
 STEP 5 - LOG PROGRESS (after commit):
-Log details: echo "- confirmed: <list>
+Write the log text with the Write tool to the file PROGRESS_FILE_PATH.fixer.txt (overwrite it), then append that file:
+bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.fixer.txt
+The file holds these lines:
+- confirmed: <list>
 - false positives: <list>
 - backlog: <list of docs/backlog/ files>
 - fixes: <what changed>
-- validation: <what passed>" | bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH
+- validation: <what passed>
+Never put this text in `echo` or in another shell string: the shell runs backticks and `$(...)` in it. With no message argument, append-progress.sh copies its stdin to the progress file.
 IMPORTANT: Use ONLY the append-progress.sh script. Do NOT use cat >>, echo >>, or heredocs directly.
-If you made any judgment call the finding did not settle, or deviated from the plan, log each as its own line so the orchestrator can report it to the user (one append per entry):
-bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH "[decision] fixer: <what you decided> — <why>"
-bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH "[deviation] fixer: <how it differs from the plan> — <why>"
+If you made any judgment call the finding did not settle, or deviated from the plan, add each as its own line to the same file so the orchestrator can report it to the user. Start each line with one of these exact markers:
+[decision] fixer: <what you decided> — <why>
+[deviation] fixer: <how it differs from the plan> — <why>
 
 STEP 6 - REPORT (MANDATORY — this is your return value to the parent):
 Your final response MUST include a structured summary starting with "FIXES:" on its own line, followed by one line per fix:

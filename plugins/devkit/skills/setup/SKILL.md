@@ -125,16 +125,21 @@ Mode `in the repository`:
    - merge a PR: deny
    ...
    - project type: work
+   - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
    ```
+
+   The "setup rules" line lists every deny and ask rule that this setup run writes to the
+   settings file, with its list. A later setup run reads this line to find its own old rules.
 
 2. CLAUDE.md. If it exists and is not a symlink to AGENTS.md, and it has no `@AGENTS.md`
    import line, add the line `@AGENTS.md` at the top. Claude Code reads AGENTS.md through this
    import. Plain text such as "See AGENTS.md" imports nothing
    (https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
-3. `.claude/settings.json`. Read the current JSON. Add the new rules to `permissions.deny`
-   and `permissions.ask`. Keep every existing key and rule. Do not add duplicates. Write the
-   whole file in ONE Write call. After this write the deny rule on settings.json is active,
-   so you cannot make a second edit.
+3. `.claude/settings.json`. Read the current JSON. First remove the old setup rules (see
+   "Rerun" below) from `permissions.deny` and `permissions.ask`. Then add the new rules. Keep
+   every other key and rule. Do not add duplicates. Write the whole file in ONE Write call.
+   After this write the deny rule on settings.json is active, so you cannot make a second
+   edit.
 4. Validate the JSON: `python3 -m json.tool .claude/settings.json > /dev/null`.
 
 Mode `local only`:
@@ -153,8 +158,16 @@ Mode `local only`:
 3. Run `git check-ignore -q <file>` for both files. If a file is not ignored, propose the
    `.gitignore` line. Do not add or commit it without the user's yes.
 
+Rerun. When the old Permissions section exists, find the old setup rules: the rules on its
+"setup rules" line. If it has no such line, make them from the old answers with the table in
+step 3. Remove only these rules from the settings file. Keep all other rules: the user or
+another tool added them. Then add the new rules. Example: item 9 changes from `deny` to
+`allow`, so `Bash(git reset --hard*)` leaves `permissions.deny`. Keep the two self-protect
+deny rules.
+
 If a deny rule already blocks the write (a second setup run), do not try other write paths.
-Show the full new JSON and tell the user to paste it.
+Show the full new JSON, with the old setup rules already removed and the new rules added, and
+tell the user to paste it.
 
 ## 5. Report
 

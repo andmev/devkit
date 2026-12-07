@@ -64,7 +64,7 @@ SECRET_PATTERNS = [
     r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
     r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
     r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
-    r"""(?i)(password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*("[^"]*"|'[^']*'|\S+)""",
+    r"""(?i)(password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)""",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
     r"[A-Za-z0-9+/_\-]{40,}",                         # long opaque strings
     r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
@@ -99,10 +99,31 @@ BLOCK_RE = re.compile(r"\b(deny|ask)\b", re.IGNORECASE)
 PERMISSION_FILES = ("AGENTS.md", "CLAUDE.local.md")
 
 
+def main_worktree_root(cwd: str) -> str:
+    """Return the root of the main worktree when cwd is in a linked worktree, else "".
+    The parent of `git rev-parse --git-common-dir` is the main worktree root."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=1.5,
+        )
+        if out.returncode != 0:
+            return ""
+        main = os.path.realpath(os.path.dirname(out.stdout.strip()))
+    except Exception:
+        return ""
+    return main if main != git_toplevel(cwd) else ""
+
+
 def permission_files(cwd: str) -> list:
-    """Return the files at the repository root of cwd that can hold the Permissions section."""
-    root = repo_root(cwd)
-    paths = [os.path.join(root, name) for name in PERMISSION_FILES]
+    """Return the files that can hold the Permissions section: those at the repository
+    root of cwd and, in a linked worktree, also those at the main worktree root. An ignored
+    CLAUDE.local.md stays in the main worktree when a new worktree is made."""
+    roots = [repo_root(cwd)]
+    main = main_worktree_root(cwd)
+    if main:
+        roots.append(main)
+    paths = [os.path.join(root, name) for root in roots for name in PERMISSION_FILES]
     return [p for p in paths if os.path.isfile(p)]
 
 
@@ -127,7 +148,8 @@ def permissions_section(text: str) -> str:
 
 def jev_denied(cwd: str) -> bool:
     """True if the hooks must not send text to Jev: the "Permissions" section of
-    AGENTS.md or CLAUDE.local.md answers "deny" or "ask" for Jev."""
+    AGENTS.md or CLAUDE.local.md (in this worktree or in the main worktree) answers
+    "deny" or "ask" for Jev."""
     for path in permission_files(cwd):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:

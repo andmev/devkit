@@ -41,20 +41,24 @@ STEP 3 - COMPLETE (after validation passes):
 - If Task sections are complete but Success criteria, Overview, or Context has [ ] items that the implementation satisfies, mark them [x] too
 - Commit all changes using the script: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "feat: <brief task description>" file1 file2 ...
   List all changed files explicitly (source files, test files, plan file)
+  Do not put backticks, `$` or double quotes in the message: the shell runs or breaks them.
 
 STEP 4 - LOG PROGRESS (after commit):
-Log a header line: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH "task N: <title>"
-Then log the details using echo piped to the script:
-echo "- modified: <files>
+Write the log text with the Write tool to the file PROGRESS_FILE_PATH.task-N.txt (overwrite it), then append that file:
+bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
+The file holds these lines:
+task N: <title>
+- modified: <files>
 - implemented: <what was done>
 - tests: <what tests added, or why skipped>
-- validation: <what commands passed>" | bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH
+- validation: <what commands passed>
+Never put this text in `echo` or in another shell string: the shell runs backticks and `$(...)` in it. With no message argument, append-progress.sh copies its stdin to the progress file.
 IMPORTANT: Use ONLY the append-progress.sh script for writing to the progress file. Do NOT use cat >>, echo >>, or heredocs directly.
 
 STEP 5 - LOG DECISIONS AND DEVIATIONS (only if any):
-If you made a judgment call the plan did not spell out, or your result deviates from the plan in any way, log EACH one as its own line so the orchestrator can report it to the user. One append per entry, using these exact markers:
-bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH "[decision] task N: <what you decided> — <why: which lint rule / plan intent / convention drove it>"
-bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH "[deviation] task N: <how the result differs from the plan> — <why>"
+If you made a judgment call the plan did not spell out, or your result deviates from the plan in any way, log EACH one as its own line so the orchestrator can report it to the user. Use the same method as in STEP 4 (Write tool to PROGRESS_FILE_PATH.task-N.txt, then append-progress.sh with that file as stdin). Start each line with one of these exact markers:
+[decision] task N: <what you decided> — <why: which lint rule / plan intent / convention drove it>
+[deviation] task N: <how the result differs from the plan> — <why>
 If there were none, skip this step. Do NOT invent entries — log only real judgment calls and real deviations.
 
 STOP after logging progress.
