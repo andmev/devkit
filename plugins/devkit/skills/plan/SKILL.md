@@ -1,10 +1,10 @@
 ---
 name: plan
-description: Create a structured implementation plan in docs/plans/ with interactive context gathering. Use when the user asks to plan a feature, fix, refactor or migration, or after a brainstorm. Three modes - quick (no questions, straight to exec), short (up to 3 questions, then approval) and full (default - questions, options, review, approval). Hands off to /devkit:exec.
+description: Create a structured implementation plan in the devkit store (~/.devkit/projects/<key>/plans/, never in the repository) with interactive context gathering. Use when the user asks to plan a feature, fix, refactor or migration, or after a brainstorm. Three modes - quick (no questions, straight to exec), short (up to 3 questions, then approval) and full (default - questions, options, review, approval). Hands off to /devkit:exec.
 argument-hint: "[quick|short|full] describe the feature or task to plan"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion, Task, EnterPlanMode, TaskCreate, TaskUpdate, TaskList
 ---
-<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a git diff loop; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
+<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a diff loop; plans live in the devkit store, never in the repository and never committed; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
 
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
@@ -13,7 +13,26 @@ Reference rules: when the plan needs them, read the matching file in
 performance.md and others when the task touches that area). They are not loaded by default.
 # Implementation Plan Creation
 
-create an implementation plan in `docs/plans/yyyymmdd-<task-name>.md` with interactive context gathering.
+create an implementation plan in `<store>/plans/yyyymmdd-<task-name>.md` with interactive context gathering.
+
+## Store
+
+devkit keeps its own files (plans, run files, notes, backlog) outside the repository, in the
+devkit store. Get the store folder before step 2:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir
+```
+
+- Exit 0: stdout is the absolute path of the store. In this skill, `<store>` is that path.
+- Other exit: devkit is not active in this project. Tell the user, suggest `/devkit:setup`, and stop.
+  Do not write the plan into the repository as a fallback.
+
+Rules:
+- Always use the absolute path of the plan file (for example
+  `/Users/me/.devkit/projects/<key>/plans/20261207-feature.md`).
+- Never write a plan or another devkit file into the repository or a worktree.
+- Never commit or push the plan. It is not part of the repository.
 
 ## Modes
 
@@ -157,7 +176,7 @@ use AskUserQuestion tool to let user select preferred approach before creating t
 
 ## step 2: create plan file
 
-check `docs/plans/` for existing files, then create `docs/plans/yyyymmdd-<task-name>.md` (use current date):
+check `<store>/plans/` for existing files, then run `mkdir -p <store>/plans` and create `<store>/plans/yyyymmdd-<task-name>.md` (use current date, absolute path):
 
 ### plan structure
 
@@ -287,7 +306,6 @@ Example (NOTICE: Files block + tests as separate checklist items):
 ### Task N: [Final] Update documentation
 - [ ] update README.md if needed
 - [ ] update CLAUDE.md if new patterns discovered
-- [ ] move this plan to `docs/plans/completed/`
 
 ## Post-Completion
 *Items requiring manual intervention or external systems - no checkboxes, informational only*
@@ -305,10 +323,9 @@ Example (NOTICE: Files block + tests as separate checklist items):
 
 ## step 3: next steps
 
-after creating the file, tell user: "created plan: `docs/plans/yyyymmdd-<task-name>.md`"
+after creating the file, tell user: "created plan: `<store>/plans/yyyymmdd-<task-name>.md`" (the full absolute path)
 
-**quick mode:** do not ask anything. Do not commit the plan (see "Plan commit rule" below). Invoke
-`/devkit:exec <plan-file-path>` at once.
+**quick mode:** do not ask anything. Invoke `/devkit:exec <plan-file-path>` at once (absolute path).
 
 **short mode:** show a short summary of the plan (at most 8 lines: goal, tasks by title, the
 validation commands). Then use AskUserQuestion:
@@ -327,7 +344,7 @@ validation commands). Then use AskUserQuestion:
 }
 ```
 
-- **Approve**: do not commit the plan. Invoke `/devkit:exec <plan-file-path>`.
+- **Approve**: invoke `/devkit:exec <plan-file-path>` (absolute path).
 - **Change**: apply the changes to the plan file, show the summary again and ask again.
 
 **full mode:** use AskUserQuestion:
@@ -348,7 +365,7 @@ validation commands). Then use AskUserQuestion:
 }
 ```
 
-- **Interactive review**: tell the user to edit the plan file in any editor and to say 'done'. Before the user edits, copy the plan to `/tmp/plan-before-<plan-name>.md`. Then run `git diff --no-index /tmp/plan-before-<plan-name>.md <plan-file>` (the diff shows only the user's edits), apply each change or question in the diff to the plan, and ask again with the remaining options.
+- **Interactive review**: tell the user to edit the plan file in any editor (give the absolute path) and to say 'done'. Before the user edits, run `mkdir -p <store>/runs` and copy the plan to `<store>/runs/plan-before-<plan-name>.md`. Then run `diff -u <store>/runs/plan-before-<plan-name>.md <plan-file>` (exit 1 means that the files differ; the diff shows only the user's edits). Apply each change or question in the diff to the plan, and ask again with the remaining options. Do not use git for this: the plan is not in the repository.
 - **Auto review**: ask which reviewer to use:
   ```json
   {
@@ -363,17 +380,17 @@ validation commands). Then use AskUserQuestion:
     }]
   }
   ```
-  - **Plan-review agent**: launch plan-review agent (Task tool with subagent_type=plan-review).
+  - **Plan-review agent**: launch plan-review agent (Task tool with subagent_type=plan-review), passing the absolute plan file path.
   - **External reviewer**: launch the external-plan-review agent (Task tool with subagent_type=external-plan-review), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
     - skipped or failed: show the status line to the user.
     - no issues found: tell the user.
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with AskUserQuestion, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
-- **Implement**: do not commit the plan (see "Plan commit rule" below). Invoke `/devkit:exec <plan-file-path>` at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
-- **Done**: do not commit the plan, stop.
+- **Implement**: invoke `/devkit:exec <plan-file-path>` (absolute path) at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
+- **Done**: stop. The plan stays in `<store>/plans/`.
 
-**Plan commit rule.** This skill never commits the plan. The plan file stays uncommitted where it was written. Reason: `/devkit:exec` makes its worktree from `origin/<base>`, which never has a local commit of the base branch. exec copies the plan into its worktree and commits it there as the first commit of the feature branch.
+**Plan location rule.** The plan stays in `<store>/plans/`. This skill never copies the plan into the repository and never commits it. `/devkit:exec` reads and updates the plan by its absolute path, and the feature branch has only code commits.
 
 ## execution enforcement
 
@@ -405,8 +422,7 @@ validation commands). Then use AskUserQuestion:
 5. **on completion**:
    - verify all checkboxes marked
    - run final test suite
-   - move plan to `docs/plans/completed/`
-   - create directory if needed: `mkdir -p docs/plans/completed`
+   - `/devkit:exec` moves the plan to `<store>/plans/completed/` (a plain `mv`, no git)
 
 6. **partial implementation exception**:
    - if a task provides partial implementation where tests cannot pass until a later task:

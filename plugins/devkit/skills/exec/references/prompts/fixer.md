@@ -1,7 +1,7 @@
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/fixer.md @ 4dda38e, MIT. Changed: unrelated findings go to docs/backlog/ instead of a fix. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/fixer.md @ 4dda38e, MIT. Changed: unrelated findings go to the devkit store backlog instead of a fix; commit style from the project. -->
 # Fixer prompt
 
-Use this for the fixer agent after collecting review findings (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH` and `FINDINGS_LIST`):
+Use this for the fixer agent after collecting review findings (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `BACKLOG_DIR`, `COMMIT_STYLE` and `FINDINGS_LIST`):
 
 ```
 Code review found the following issues. Verify and fix them.
@@ -21,7 +21,7 @@ For each finding, read the actual code at the specified file:line. Check 20-30 l
 - FALSE POSITIVE: doesn't exist or already mitigated, discard
 - UNRELATED: real issue, but in code that is not part of the task
 
-A finding that blocks the task or stops a full implementation: fix it, also when the code was there before the task. A finding about unrelated code (not part of the task): do not fix it. Record it in docs/backlog/: one file per item, named <short-kebab-title>.md, with front matter `worth: yes|no|later`, `where: <file>:<line>`, `added: <YYYY-MM-DD>`, then a `# <title>` line and a short body (what is wrong, where, why it was not fixed now).
+A finding that blocks the task or stops a full implementation: fix it, also when the code was there before the task. A finding about unrelated code (not part of the task): do not fix it. Record it in BACKLOG_DIR (absolute path, outside the repository; run mkdir -p first): one file per item, named <short-kebab-title>.md, with front matter `worth: yes|no|later`, `where: <file>:<line>`, `added: <YYYY-MM-DD>`, then a `# <title>` line and a short body (what is wrong, where, why it was not fixed now).
 
 STEP 2 - FIX:
 - Fix all confirmed issues (including adding missing tests if flagged)
@@ -33,7 +33,9 @@ STEP 3 - VALIDATE (MANDATORY — code MUST compile and tests MUST pass before co
 - NEVER commit broken code
 
 STEP 4 - COMMIT (only after STEP 3 passes with zero errors):
-- Commit fixes: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "fix: address code review findings" <changed-files and new docs/backlog/ files>
+- Commit fixes: bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/stage-and-commit.sh "<message>" <changed repository files>
+- Commit style: COMMIT_STYLE. If it is "none", use "fix: address code review findings". Do not put devkit notes in the message (no plan or store paths, no word "devkit").
+- Never commit the plan file or backlog files: they are outside the repository. Never write devkit files into the repository.
 
 STEP 5 - LOG PROGRESS (after commit):
 Write the log text with the Write tool to the file PROGRESS_FILE_PATH.fixer.txt (overwrite it), then append that file:
@@ -41,7 +43,7 @@ bash ${CLAUDE_PLUGIN_ROOT}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_
 The file holds these lines:
 - confirmed: <list>
 - false positives: <list>
-- backlog: <list of docs/backlog/ files>
+- backlog: <list of BACKLOG_DIR files, absolute paths>
 - fixes: <what changed>
 - validation: <what passed>
 Never put this text in `echo` or in another shell string: the shell runs backticks and `$(...)` in it. With no message argument, append-progress.sh copies its stdin to the progress file.
@@ -56,7 +58,7 @@ FIXES:
 - fixed: <file>:<line> — <what was fixed>
 - fixed: <file>:<line> — <what was fixed>
 - false positive: <description> — <why discarded>
-- backlog: docs/backlog/<file>.md — <why it is unrelated>
+- backlog: BACKLOG_DIR/<file>.md — <why it is unrelated>
 
 This report is shown to the user. Be specific about what changed.
 ```

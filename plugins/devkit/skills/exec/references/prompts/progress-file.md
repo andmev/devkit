@@ -1,7 +1,7 @@
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/progress-file.md @ 4dda38e, MIT. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/progress-file.md @ 4dda38e, MIT. Changed: the progress file lives in the devkit store. -->
 # Progress file
 
-The parent maintains a progress file at `/tmp/progress-<plan-name>.txt` (derived from plan file stem, e.g., `fix-issues.md` → `/tmp/progress-fix-issues.txt`). This file accumulates context across all phases so review agents and the fixer can see what happened before them.
+The parent maintains a progress file at `<store>/runs/progress-<plan-name>.txt` (derived from plan file stem, e.g., `20261207-fix-issues.md` → `<store>/runs/progress-20261207-fix-issues.txt`; `<store>` is the absolute devkit store path from `devkitlib.py project-dir`). It is outside the repository and is never committed. This file accumulates context across all phases so review agents and the fixer can see what happened before them.
 
 ## When to write
 
