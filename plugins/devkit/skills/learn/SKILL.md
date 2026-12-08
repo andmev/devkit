@@ -228,7 +228,9 @@ if os.path.exists(os.path.join(d, "unhappy.jsonl")):
 EOF
 ```
 
-If it prints nothing, report "no new unhappy records" and stop this job.
+If it prints nothing, report "no new unhappy records" and skip the **Steps**, but still do the
+catch-up apply: the last paragraph of **Canonical rules first** (step 4). Rules that a Kiro CLI
+run added reach Claude Code only through it. Then stop this job.
 
 ### Steps
 

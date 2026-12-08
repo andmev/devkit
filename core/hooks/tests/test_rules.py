@@ -689,6 +689,13 @@ class KiroTranslateTest(unittest.TestCase):
         self.assertEqual(m("Bash|Write|Edit"), "execute_bash|fs_write|str_replace")
         self.assertEqual(m("Read"), "read_file")
         self.assertEqual(m("Agent|Task"), "invoke_sub_agent")
+        self.assertEqual(m("Edit, Write"), "str_replace|fs_write")     # Claude list form
+        # regex, "*" and "": no Kiro matcher; the runner applies the Claude matcher
+        for regex in ("(Bash|Write)", "Bash.*", ".*", "*", "", "^Edit$"):
+            self.assertEqual(m(regex), "", regex)
+        self.assertIsNone(m("WebFetch"))           # no Kiro tool: reported
+        self.assertIsNone(m("Bash|NotebookEdit"))
+        self.assertIsNone(m("(Bash"))              # not a valid regex
         # MCP: Kiro selectors (hook events name the tool mcp_<server>_<tool>)
         self.assertEqual(m("mcp__x__y"), "@x/y")
         self.assertEqual(m("mcp__postgres__query"), "@postgres/query")
@@ -1153,7 +1160,8 @@ class KiroGuardReviewTest(KiroBase):
         rules.add_global({"kind": "guard", "match": match, "script": name})
 
     def run_hook(self, matcher, event):
-        [hook] = [h for h in read_json(self.hooks_file)["hooks"] if h["matcher"] == matcher]
+        [hook] = [h for h in read_json(self.hooks_file)["hooks"]
+                  if h.get("matcher", "") == matcher]
         r = subprocess.run(hook["action"]["command"], shell=True, input=json.dumps(event),
                            universal_newlines=True, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE)
@@ -1177,14 +1185,51 @@ class KiroGuardReviewTest(KiroBase):
     def test_broad_matcher_still_gives_devkit_names(self):
         self.add_guard(".*")
         rules.apply("kiro", "global")
-        code, err = self.run_hook(".*", {"tool_name": "execute_bash",
-                                         "tool_input": {"command": "echo BLOCKME"}})
+        [hook] = read_json(self.hooks_file)["hooks"]
+        self.assertNotIn("matcher", hook)                 # Kiro: every tool
+        code, err = self.run_hook("", {"tool_name": "execute_bash",
+                                       "tool_input": {"command": "echo BLOCKME"}})
         self.assertEqual(code, 2)
         self.assertIn("BLOCKME is denied", err)
-        self.assertEqual(self.run_hook(".*", {"tool_name": "str_replace",
-                                              "tool_input": {"path": "/x/a.lock"}})[0], 2)
-        self.assertEqual(self.run_hook(".*", {"tool_name": "execute_bash",
-                                              "tool_input": {"command": "echo ok"}})[0], 0)
+        self.assertEqual(self.run_hook("", {"tool_name": "str_replace",
+                                            "tool_input": {"path": "/x/a.lock"}})[0], 2)
+        self.assertEqual(self.run_hook("", {"tool_name": "execute_bash",
+                                            "tool_input": {"command": "echo ok"}})[0], 0)
+
+    def test_regex_matchers_reach_kiro_tools(self):
+        """A regex guard matcher gets a Kiro hook with no matcher; the runner tests the
+        Claude matcher (unanchored, as RegExp.test) against the devkit name."""
+        block_all = "#!/bin/sh\nexit 2\n"
+        want = {"(Bash|Write)": {"execute_bash": 2, "fs_write": 2, "str_replace": 0,
+                                 "read_file": 0},
+                "Bash.*": {"execute_bash": 2, "fs_write": 0, "read_file": 0},
+                ".*": {"execute_bash": 2, "fs_write": 2, "read_file": 2},
+                "*": {"execute_bash": 2, "fs_write": 2}}
+        for i, (matcher, codes) in enumerate(sorted(want.items())):
+            with self.subTest(matcher=matcher):
+                if os.path.exists(self.hooks_file):
+                    os.unlink(self.hooks_file)
+                self.add_guard(matcher, name="devkit-guard-r%d.sh" % i, body=block_all)
+                rules.apply("kiro", "global")
+                hooks = [h for h in read_json(self.hooks_file)["hooks"]
+                         if "devkit-guard-r%d.sh" % i in h["name"]]
+                self.assertEqual(len(hooks), 1)
+                self.assertNotIn("matcher", hooks[0])
+                for tool, code in codes.items():
+                    r = subprocess.run(hooks[0]["action"]["command"], shell=True,
+                                       input=json.dumps({"tool_name": tool, "tool_input": {}}),
+                                       universal_newlines=True, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE)
+                    self.assertEqual(r.returncode, code, (tool, r.stderr))
+
+    def test_old_regex_hook_gets_the_new_matcher(self):
+        self.add_guard("(Bash|Write)", name="devkit-guard-o.sh", body="#!/bin/sh\nexit 2\n")
+        rules.apply("kiro", "global")
+        [hook] = read_json(self.hooks_file)["hooks"]
+        old = dict(hook, matcher="(Bash|Write)")          # what the older devkit wrote
+        write(self.hooks_file, dump({"version": "v1", "hooks": [old]}))
+        rules.apply("kiro", "global")
+        self.assertEqual(read_json(self.hooks_file)["hooks"], [hook])
 
     def test_mcp_guard_uses_kiro_selector_and_name(self):
         self.add_guard("mcp__postgres__query")
@@ -1242,7 +1287,9 @@ class KiroYamlFormTest(KiroBase):
                      "rules: []\n---\nrules: []\n", "x: &a 1\nrules: []\n", "<<: *base\n",
                      "? rules\n: []\n", "rules: !!seq []\n",
                      "rules:\n  - capability: *cap\n    effect: deny\n",
-                     "rules:\n  - capability: shell\n    match: [*x]\n    effect: deny\n"):
+                     "rules:\n  - capability: shell\n    match: [*x]\n    effect: deny\n",
+                     '"r\\u0075les": []\n', "'ru''les': []\n",
+                     '"r\\u0075les":\n  - capability: shell\n    effect: deny\n'):
             with self.subTest(text=text):
                 with self.assertRaises(rules.RulesError):
                     rules._yaml_with(text, [("shell", ["rm *"], "deny")], "p.yaml")
@@ -1254,6 +1301,15 @@ class KiroYamlFormTest(KiroBase):
         code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global")
         self.assertEqual(code, 1)
         self.assertIn("indented", err)
+        self.assertEqual(read(self.user_file()), text)
+
+    def test_escaped_rules_key_changes_nothing(self):
+        text = '"r\\u0075les":\n  - capability: shell\n    match: ["git *"]\n    effect: deny\n'
+        write(self.user_file(), text)
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global")
+        self.assertEqual(code, 1)
+        self.assertIn("escape", err)
         self.assertEqual(read(self.user_file()), text)
 
     def test_document_start_is_fine(self):

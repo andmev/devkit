@@ -203,6 +203,23 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertNotIn("EnterWorktree", exec_text)
         self.assertNotIn("TaskCreate", exec_text)
 
+    def test_exec_worker_briefs_name_the_worktree(self):
+        """Kiro subagents start in the session workspace, not the worktree: every code
+        subagent brief names the worktree path and the cd rule."""
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn('Work only in the git worktree WORKTREE_PATH. Your shell starts in another '
+                      'folder: start every shell command with cd "WORKTREE_PATH" &&', text)
+        self.assertIn("absolute paths under WORKTREE_PATH", text)
+        self.assertIn("(task, review,\nfixer, CI fix)", text)
+        self.assertIn("At its start, the worktree text", text)
+
+    def test_learn_catch_up_runs_without_unhappy_records(self):
+        claude = (Path(__file__).resolve().parents[2] / "plugins" / "devkit" / "skills" / "learn"
+                  / "SKILL.md").read_text()
+        self.assertIn('report "no new unhappy records" and skip the **Steps**, but still do the\n'
+                      "catch-up apply", claude)
+        self.assertNotIn('"no new unhappy records" and stop this job', claude)
+
     def test_agents_are_valid_json_with_static_model_and_skills(self):
         agents = sorted((self.out / "agents").glob("*.json"))
         self.assertEqual([a.name for a in agents],

@@ -414,6 +414,98 @@ class InstallTest(unittest.TestCase):
                 for rel in paths:                      # each recorded path was created
                     self.assertTrue(os.path.lexists(self.k(rel)), rel)
 
+    def _module(self):
+        sys.path.insert(0, os.path.join(REPO, "tools"))
+        self.addCleanup(sys.path.remove, os.path.join(REPO, "tools"))
+        import install
+        return install
+
+    def test_file_content_never_goes_through_a_link_at_the_target(self):
+        """A file target is made in one exclusive step (temp file + os.link): a symlink at
+        the target makes it fail, and the link's target keeps its data."""
+        install = self._module()
+        os.makedirs(self.kiro)
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("foreign data")
+        dst = self.k("agent.json")
+        os.symlink(victim, dst)
+        src = os.path.join(KIRO_SRC, "agents", AGENTS[0])
+        for text in (None, "new text"):
+            with self.subTest(text=text):
+                with self.assertRaises(FileExistsError):
+                    install.create(src, dst, False, text)
+                with open(victim) as f:
+                    self.assertEqual(f.read(), "foreign data")
+        self.assertEqual([n for n in os.listdir(self.kiro) if n.endswith(".tmp")], [])
+
+    def test_second_run_waits_for_the_lock(self):
+        """Two runs never use the manifest at the same time: a run waits for the lock."""
+        install = self._module()
+        from unittest import mock
+        import time
+        with mock.patch.dict(os.environ, self.env):
+            with install.locked(self.kiro):
+                p = subprocess.Popen([sys.executable, INSTALL, "--harness", "kiro"],
+                                     env=self.env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                time.sleep(1.0)
+                self.assertIsNone(p.poll())            # blocked on the lock
+                self.assertFalse(os.path.exists(self.k("devkit", "install-manifest.json")))
+            out, err = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0, out + err)
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            self.assertIn("hooks/devkit.json", json.load(f)["paths"])
+
+    def test_interrupted_dev_switch_keeps_old_links_owned(self):
+        """--dev from checkout A to B, interrupted: A's links stay owned (manifest keeps A
+        as previous), so a rerun and an uninstall both work."""
+        install = self._module()
+        from unittest import mock
+        other = os.path.join(self.tmp, "checkout-b", "kiro")
+        shutil.copytree(KIRO_SRC, other, symlinks=True)
+        self.ok("--dev")
+        real, count = install.create, []
+
+        def failing(*args):
+            if len(count) == 2:
+                raise KeyboardInterrupt
+            count.append(args)
+            real(*args)
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(install, "create", failing):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(True, other)
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            m = json.load(f)
+        self.assertEqual(m["source"], other)
+        self.assertEqual(m["previous"], [KIRO_SRC])
+        self.assertTrue(os.readlink(self.k("skills", SKILLS[-1])).startswith(KIRO_SRC))
+        with mock.patch.dict(os.environ, self.env):
+            install.install(True, other)                  # rerun finishes the switch
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            self.assertNotIn("previous", json.load(f))
+        self.assertTrue(os.readlink(self.k("skills", SKILLS[-1])).startswith(other))
+        self.ok("--uninstall")
+        self.assertFalse(os.path.lexists(self.k("skills", SKILLS[-1])))
+
+    def test_interrupted_dev_switch_can_be_uninstalled(self):
+        install = self._module()
+        from unittest import mock
+        other = os.path.join(self.tmp, "checkout-b", "kiro")
+        shutil.copytree(KIRO_SRC, other, symlinks=True)
+        self.ok("--dev")
+
+        def failing(*args):
+            raise KeyboardInterrupt
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(install, "create", failing):
+            with self.assertRaises(KeyboardInterrupt):
+                install.install(True, other)
+        self.ok("--uninstall")
+        self.assertFalse(os.path.exists(self.k("devkit")))
+        self.assertTrue(os.path.isfile(os.path.join(KIRO_SRC, "hooks", "devkit.json")))
+
     # ---- arguments ---------------------------------------------------------------
 
     def test_unknown_harness_fails(self):

@@ -46,6 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the hook behaviour tests read an old commit (c985257)
 
       - uses: actions/setup-python@v5
         with:

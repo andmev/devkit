@@ -15,9 +15,13 @@ rebuild takes effect at once. The agents name their skills as skill://~/.kiro/sk
 KIRO_HOME that is not ~/.kiro, the installer writes each agent file (also with --dev) with that
 path changed to KIRO_HOME, so the agents see the installed skills. The owned paths are listed in KIRO/devkit/install-manifest.json.
 A path that exists and is not in the manifest is foreign: the install stops before any write.
-Every target is created exclusively (a new folder, file or symlink fails if the path exists),
-and the manifest records a path only after this run created it, so a foreign path that appears
-during the run is never removed: the run stops and leaves it as it is.
+Every target is created exclusively (a new folder, file or symlink fails if the path exists;
+a file gets its content in a temporary file first and is then hard-linked into place), and the
+manifest records a path only after this run created it, so a foreign path that appears during
+the run is never removed or written: the run stops and leaves it as it is. One advisory lock
+(KIRO/devkit/.install.lock) serializes install and uninstall runs. While a run moves from one
+source folder to another (--dev from checkout A to B), the manifest keeps the old source in
+"previous" until the run is done.
 Every owned path must resolve inside KIRO_HOME with no symlink in its parent folders; an owned
 path that is a symlink must point into the recorded source kiro/ folder (the --dev links).
 Else the run stops before any change.
@@ -27,6 +31,8 @@ rules.py wrote stay). After an install, when ~/.devkit/rules/global.md exists
 Python 3.9+, standard library only.
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -38,6 +44,7 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESSES = ("kiro",)
 MANIFEST = "devkit/install-manifest.json"
+LOCK = ".install.lock"
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
 # The only path shapes that devkit owns below KIRO_HOME (a manifest entry must match one).
 OWNED = re.compile(r"^(devkit/hooks|devkit/references|hooks/devkit\.json"
@@ -138,9 +145,19 @@ def read_manifest(root: str):
     return data
 
 
-def write_manifest(root: str, mode: str, source: str, paths: list) -> None:
+def manifest_sources(data) -> list:
+    """The source folders of a manifest: source, and the previous sources of a run that did
+    not finish (their --dev links can still be in place)."""
+    if not data:
+        return []
+    out = [data.get("source")] + list(data.get("previous") or [])
+    return [s for s in out if isinstance(s, str)]
+
+
+def write_manifest(root: str, mode: str, source: str, paths: list, previous=None) -> None:
     """Write the manifest through a new temporary file (mkstemp: unique name, exclusive
-    create, never follows a link) in the same folder, then rename it over the manifest."""
+    create, never follows a link) in the same folder, then rename it over the manifest.
+    previous: other source folders whose links can still exist (kept until the run ends)."""
     path = os.path.join(root, MANIFEST)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _check_devkit_folder(root)
@@ -148,8 +165,10 @@ def write_manifest(root: str, mode: str, source: str, paths: list) -> None:
                                dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump({"harness": "kiro", "mode": mode, "source": source, "paths": paths}, f,
-                      indent=2)
+            data = {"harness": "kiro", "mode": mode, "source": source, "paths": paths}
+            if previous:
+                data["previous"] = list(previous)
+            json.dump(data, f, indent=2)
             f.write("\n")
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
@@ -168,31 +187,76 @@ def remove(path: str) -> None:
         shutil.rmtree(path)
 
 
+def _link_file(src, dst: str, text=None) -> None:
+    """Make dst a new file with the content of src (or text), in one exclusive step: write a
+    temporary file in the same folder, then os.link it to dst (fails with FileExistsError when
+    dst exists; never follows a link at dst). dst is never opened for writing."""
+    fd, tmp = tempfile.mkstemp(prefix=".devkit-install.", suffix=".tmp",
+                               dir=os.path.dirname(dst))
+    try:
+        if text is not None:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(tmp, 0o644)
+        else:
+            with os.fdopen(fd, "wb") as f, open(src, "rb") as g:
+                shutil.copyfileobj(g, f)
+            shutil.copystat(src, tmp)
+        os.link(tmp, dst)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def create(src: str, dst: str, dev: bool, text=None) -> None:
-    """Create dst exclusively: os.symlink, os.mkdir and open(..., "x") fail with
-    FileExistsError when the path exists, so a path that another process made is never
-    replaced. Only the top path is exclusive; the folder contents are ours (new folder)."""
+    """Create dst exclusively: os.symlink, os.mkdir and os.link fail with FileExistsError
+    when the path exists, so a path that another process made is never replaced or written.
+    Only the top path is exclusive; the folder contents are ours (new folder)."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if dev and text is None:
         os.symlink(src, dst)
     elif text is None and os.path.isdir(src):
         os.mkdir(dst)
     else:
-        with open(dst, "x"):
-            pass
+        _link_file(src, dst, text)
 
 
 def fill(src: str, dst: str, dev: bool, text=None) -> None:
-    """Put the content into the path that create() made."""
-    if dev and text is None:
-        return
-    if text is not None:
-        with open(dst, "w", encoding="utf-8") as f:
-            f.write(text)
-    elif os.path.isdir(src):
+    """Put the content into a folder that create() made (files and links are complete)."""
+    if text is None and not dev and os.path.isdir(src):
         shutil.copytree(src, dst, ignore=IGNORE, dirs_exist_ok=True)
-    else:
-        shutil.copy2(src, dst)
+
+
+@contextlib.contextmanager
+def locked(root: str):
+    """Hold the advisory lock KIRO/devkit/.install.lock for one install or uninstall run, so
+    two runs never read and write the manifest at the same time. If an uninstall removed the
+    lock file while this run waited, lock the new file."""
+    _check_devkit_folder(root)
+    folder = os.path.join(root, "devkit")
+    path = os.path.join(folder, LOCK)
+    while True:
+        os.makedirs(folder, exist_ok=True)
+        _check_devkit_folder(root)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                same = os.path.samestat(os.fstat(fd), os.lstat(path))
+            except OSError:
+                same = False
+        except BaseException:
+            os.close(fd)
+            raise
+        if same:
+            break
+        os.close(fd)
+    try:
+        yield
+    finally:
+        os.close(fd)
 
 
 def default_home() -> str:
@@ -220,14 +284,28 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     root = kiro_home()
     targets = kiro_targets(src)
     _check_devkit_folder(root)
-    old = read_manifest(root)
+    _refuse_foreign(root, targets, read_manifest(root))   # before the lock: no write at all
+    with locked(root):
+        return _install(root, targets, dev, src)
+
+
+def _refuse_foreign(root: str, targets: list, old) -> None:
     owned = set(old["paths"]) if old else set()
-    sources = [src, old.get("source") if old else None]
     foreign = [os.path.join(root, rel) for rel, _ in targets
                if rel not in owned and os.path.lexists(os.path.join(root, rel))]
     if foreign:
         raise InstallError("these paths exist and are not devkit-owned; nothing was changed. "
                            "Move them away and run again:\n  " + "\n  ".join(foreign))
+
+
+def _install(root: str, targets: list, dev: bool, src: str) -> list:
+    old = read_manifest(root)                  # again, under the lock
+    owned = set(old["paths"]) if old else set()
+    sources = [src] + manifest_sources(old)
+    # The old source folders stay in the manifest until every path is replaced, so an
+    # interrupted switch (--dev from checkout A to B) leaves A's links still owned.
+    previous = [s for s in manifest_sources(old) if s != src]
+    _refuse_foreign(root, targets, old)
     new = [rel for rel, _ in targets]
     stale = sorted(owned - set(new))
     for rel in new + stale:                 # every path that this run can remove or write
@@ -236,11 +314,11 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     # The manifest lists only paths that devkit owns now: the old owned paths, and each new
     # path right after this run created it. A failed run can be repeated or uninstalled.
     recorded = [rel for rel in new + stale if rel in owned]
-    write_manifest(root, mode, src, recorded)
+    write_manifest(root, mode, src, recorded, previous)
     for rel in stale:
         remove(_checked(root, rel, sources))
         recorded.remove(rel)
-        write_manifest(root, mode, src, recorded)
+        write_manifest(root, mode, src, recorded, previous)
     for rel, path in targets:
         dst = _checked(root, rel, sources)
         if rel in owned:
@@ -251,12 +329,12 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
         except FileExistsError:
             if rel in recorded:
                 recorded.remove(rel)
-            write_manifest(root, mode, src, recorded)
+            write_manifest(root, mode, src, recorded, previous)
             raise InstallError("%s appeared during the install and is not devkit-owned; it was "
                                "not changed. Move it away and run again" % dst)
         if rel not in recorded:
             recorded.append(rel)
-            write_manifest(root, mode, src, recorded)
+            write_manifest(root, mode, src, recorded, previous)
         fill(os.path.abspath(path), dst, dev, text)
     write_manifest(root, mode, src, new)
     return new
@@ -265,19 +343,29 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
 def uninstall() -> list:
     root = kiro_home()
     _check_devkit_folder(root)
-    data = read_manifest(root)
-    if data is None:
+    if read_manifest(root) is None:
         return []
-    source = data.get("source")
-    paths = [_checked(root, rel, [source if isinstance(source, str) else None])
-             for rel in data["paths"]]
-    for path in paths:
-        remove(path)
-    os.unlink(os.path.join(root, MANIFEST))
+    with locked(root):
+        data = read_manifest(root)             # again, under the lock
+        if data is None:
+            removed = []
+        else:
+            sources = manifest_sources(data)
+            paths = [_checked(root, rel, sources) for rel in data["paths"]]
+            for path in paths:
+                remove(path)
+            os.unlink(os.path.join(root, MANIFEST))
+            removed = data["paths"]
+        lock = os.path.join(root, "devkit", LOCK)
+        if os.path.isfile(lock) and not os.path.islink(lock):
+            os.unlink(lock)                    # a waiting run sees this and locks a new file
     devkit = os.path.join(root, "devkit")
     if os.path.isdir(devkit) and not os.listdir(devkit):
-        os.rmdir(devkit)
-    return data["paths"]
+        try:
+            os.rmdir(devkit)
+        except OSError:                        # another run made its lock file meanwhile
+            pass
+    return removed
 
 
 def apply_rules() -> int:

@@ -846,19 +846,50 @@ def _kiro_mcp_selector(name: str):
     return "@%s/%s" % (server, tool) if _MCP_NAME.match(tool) else None
 
 
+# Claude Code matcher forms (https://code.claude.com/docs/en/hooks#matcher-patterns): "*",
+# "" -> all tools; only letters, digits, _, -, spaces, "," and "|" -> exact names; anything
+# else -> a regular expression, tested unanchored (RegExp.test).
+_PLAIN_MATCHER = re.compile(r"^[A-Za-z0-9_\-\s,|]*$")
+
+
+def _plain_names(matcher: str):
+    """The exact names of a plain Claude matcher, or None for a regex matcher."""
+    if not _PLAIN_MATCHER.match(matcher):
+        return None
+    return [n.strip() for n in re.split(r"[|,]", matcher) if n.strip()]
+
+
 def kiro_matcher(matcher: str):
-    """Claude PreToolUse matcher (Bash|Write) -> Kiro tool ID regex (execute_bash|fs_write).
-    An MCP matcher becomes a Kiro @ selector; it must be the only name of the matcher (a
-    selector cannot be part of a regex). None: no Kiro form (the guard is reported)."""
-    names = matcher.split("|")
-    if any(n.startswith("mcp__") for n in names):
-        return _kiro_mcp_selector(names[0]) if len(names) == 1 else None
-    out = []
-    for name in names:
-        name = KIRO_TOOL_IDS.get(name, name)
-        if name not in out:
-            out.append(name)
-    return "|".join(out)
+    """Claude PreToolUse matcher -> Kiro hook matcher.
+    - plain known names (Bash|Write) -> Kiro tool IDs (execute_bash|fs_write);
+    - an MCP matcher -> a Kiro @ selector; it must be the only name of the matcher (a
+      selector cannot be part of a regex);
+    - a regex matcher such as (Bash|Write), Bash.* or .*, and "*" or "" -> "": the hook has
+      no matcher (Kiro: every tool), and the guard runner tests the original Claude matcher
+      against the devkit name of each event (https://kiro.dev/docs/hooks/: no matcher
+      "Defaults to always-match").
+    None: no Kiro form, for example a plain name with no Kiro tool (the guard is reported)."""
+    plain = _plain_names(matcher)
+    if "mcp__" in matcher:
+        if plain is not None and len(plain) == 1:
+            return _kiro_mcp_selector(plain[0])
+        if plain is None and "|" not in matcher:
+            return _kiro_mcp_selector(matcher)
+        return None
+    if plain and not all(n in KIRO_TOOL_IDS for n in plain):
+        return None                         # a Claude name with no Kiro tool: reported
+    if plain:
+        out = []
+        for name in plain:
+            if KIRO_TOOL_IDS[name] not in out:
+                out.append(KIRO_TOOL_IDS[name])
+        return "|".join(out)
+    if plain is None and matcher != "*":
+        try:
+            re.compile(matcher)
+        except re.error:
+            return None
+    return ""
 
 
 # The Kiro guard runner. Kiro CLI sends a PreToolUse event with the same keys as Claude Code
@@ -875,10 +906,13 @@ _RUNNER_TEXT = '''#!/usr/bin/env python3
 
 Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
 Each Kiro tool ID of the event becomes its devkit (Claude Code) name, whatever the matcher, so
-a guard that checks tool_name "Bash" also sees execute_bash. Exit code, stdout and stderr of
-the guard pass through.
+a guard that checks tool_name "Bash" also sees execute_bash. Then the devkit matcher is tested
+against that name as Claude Code does (a hook with a regex matcher has no Kiro matcher and gets
+every tool); a tool that the matcher does not select is allowed without running the guard.
+Exit code, stdout and stderr of the guard pass through.
 """
 import json
+import re
 import subprocess
 import sys
 
@@ -886,8 +920,32 @@ IDS = %(ids)s
 NAMES = %(names)s
 
 
+PLAIN = re.compile(r"^[A-Za-z0-9_\\-\\s,|]*$")
+
+
+def plain_names(matcher):
+    if not PLAIN.match(matcher):
+        return None
+    return [n.strip() for n in re.split(r"[|,]", matcher) if n.strip()]
+
+
+def applies(name, matcher):
+    """Claude Code matcher rules: "*" or "" -> every tool; plain names -> exact names; else
+    a regex tested anywhere in the name. An MCP matcher was already applied by Kiro (its @
+    selector)."""
+    if matcher in ("", "*") or "mcp__" in matcher:
+        return True
+    names = plain_names(matcher)
+    if names is not None:
+        return name in names
+    try:
+        return re.search(matcher, name) is not None
+    except re.error:
+        return True                        # cannot test: let the guard decide
+
+
 def devkit_name(kiro_name, matcher):
-    names = matcher.split("|")
+    names = plain_names(matcher) or matcher.split("|")
     for name in names:                     # the matcher's own name (Edit or MultiEdit, ...)
         if IDS.get(name) == kiro_name:
             return name
@@ -915,6 +973,8 @@ def main(argv):
     if isinstance(event, dict):
         if isinstance(event.get("tool_name"), str):
             event["tool_name"] = devkit_name(event["tool_name"], argv[2])
+            if not applies(event["tool_name"], argv[2]):
+                return 0                   # the Claude matcher does not select this tool
         tool_input = event.get("tool_input")
         if isinstance(tool_input, dict) and "file_path" not in tool_input \\
                 and isinstance(tool_input.get("path"), str):
@@ -950,7 +1010,7 @@ def _kiro_hook_runs(h: dict, matcher: str, commands) -> bool:
     hook with this matcher that runs one of the commands (https://kiro.dev/docs/hooks.md)."""
     action = h.get("action")
     return (h.get("trigger") == "PreToolUse" and h.get("enabled", True) is not False
-            and h.get("matcher") == matcher and isinstance(action, dict)
+            and (h.get("matcher") or "") == matcher and isinstance(action, dict)
             and action.get("type") == "command" and action.get("command") in commands)
 
 
@@ -1053,6 +1113,9 @@ def _yaml_top_check(lines: list, path: str) -> None:
         m = _TOP_KEY.match(ln)
         if not m:
             refuse(n, "not a plain top-level key (flow map, anchor, alias, tag or complex key)")
+        if m.group(1).startswith('"') and "\\" in m.group(1):
+            # An escape can spell any key ("r\u0075les" is rules): not decoded here.
+            refuse(n, "a quoted key with an escape")
         value = ln[m.end():].strip()
         if m.group(1) == "<<" or value[:1] in ("&", "*", "!", "|", ">"):
             refuse(n, "an anchor, alias, tag or block text at the top level")
@@ -1336,9 +1399,20 @@ class KiroRenderer:
             # the devkit tool name never blocks: make it run through the runner.
             for h in hooks:
                 action = h.get("action")
-                if str(h.get("name", "")).startswith(name) and h.get("matcher") == matcher \
-                        and isinstance(action, dict) and action.get("command") in direct:
+                if not (str(h.get("name", "")).startswith(name) and isinstance(action, dict)):
+                    continue
+                if h.get("matcher") == matcher and action.get("command") in direct:
                     action["command"] = command
+                    changed = True
+                # An older devkit wrote a regex matcher unchanged ((Bash|Write), Bash.*), which
+                # matches no Kiro tool ID: give the hook the new matcher.
+                if matcher != g["match"] and h.get("matcher") == g["match"] \
+                        and action.get("command") in direct + (command,):
+                    action["command"] = command
+                    if matcher:
+                        h["matcher"] = matcher
+                    else:
+                        h.pop("matcher", None)
                     changed = True
             # A guard is one (script, matcher) pair: one script can guard several matchers.
             # Only an enabled PreToolUse command hook counts.
@@ -1352,6 +1426,8 @@ class KiroRenderer:
                 name, n = "%s-%d" % (base, n), n + 1
             entry = {"name": name, "trigger": "PreToolUse", "matcher": matcher,
                      "action": {"type": "command", "command": command}, "timeout": 10}
+            if not matcher:                            # no matcher: Kiro runs it for every tool
+                del entry["matcher"]
             hooks.append(entry)
             changed = True
         if changed:

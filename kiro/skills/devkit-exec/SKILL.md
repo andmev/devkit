@@ -86,6 +86,16 @@ After reading a prompt file, replace ALL placeholders with actual values before 
 
 Subagents do not get the SessionStart context of this session, so they do not see the store rules (see https://code.claude.com/docs/en/sub-agents#what-loads-at-startup). Each prompt to a subagent (task, review, fixer, CI fix) tells it to read `RULES_FILE` and `PERMISSIONS_FILE` first and to obey them. The prompt files have this line. Add it to the prompts that this file writes inline.
 
+Kiro CLI subagents do not inherit the worktree. They start in the workspace of this session (the
+main checkout in Case B), and this session's `cd "<worktree>" &&` holds for one command only. So
+put this text at the start of every prompt to a subagent that works on the code (task, review,
+fixer, CI fix), with `WORKTREE_PATH` replaced by `worktree_path` from Step 2 (Case A: the output
+of `git rev-parse --show-toplevel`):
+
+```
+Work only in the git worktree WORKTREE_PATH. Your shell starts in another folder: start every shell command with cd "WORKTREE_PATH" && (also git and test commands), and give the file tools absolute paths under WORKTREE_PATH. Never edit files or run git in another checkout.
+```
+
 Always substitute: `PLAN_FILE_PATH` (absolute store path), `PROGRESS_FILE_PATH` (absolute store path), `BACKLOG_DIR` (`<store>/backlog`, absolute), `RULES_FILE` (`<store>/rules.md`, absolute), `PERMISSIONS_FILE` (`<store>/permissions.md`, absolute), `COMMIT_STYLE` (see "Project profile"; `none` with the personal rules), `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${KIRO_HOME:-$HOME/.kiro}/devkit` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
 
 ## Project settings (lazy questions)
@@ -223,6 +233,7 @@ Repeat until no `[ ]` checkboxes remain in any Task section:
    - `name: "devkit-worker"`
    - `explanation: "Execute task N"`
    - The task prompt from `prompts/task.md`, with all placeholders substituted as described in the Placeholder Substitution section above
+   - At its start, the worktree text of the Placeholder Substitution section, with `WORKTREE_PATH` replaced
 6. **After subagent returns**, re-read the plan file and check if that task's checkboxes are now `[x]`
    - If yes — task succeeded, continue loop
    - If no — **retry** with a fresh subagent for the same task, 1 time. If the retry fails, stop and report failure to user
