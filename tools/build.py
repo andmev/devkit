@@ -89,8 +89,13 @@ def load_placeholders(root, harness):
 #   skill_prefix = "devkit-"           skills/<n>/ -> skills/<prefix><n>/ and name: <prefix><n>
 #   drop_frontmatter = ["allowed-tools"]  skill frontmatter keys that the harness does not know
 #   agent_format = "kiro-json"         agents/<n>.md -> agents/<agent_prefix><n>.json
+#   agent_format = "opencode-md"       agents/<n>.md -> agents/<agent_prefix><n>.md (OpenCode v2
+#                                      frontmatter: description, mode, permissions)
 #   agent_prefix, agent_tools (Claude tool -> harness tool), agent_default_tools,
-#   agent_models (Claude model alias -> model ID), agent_resources
+#   agent_models (Claude model alias -> model ID), agent_resources,
+#   agent_mode (opencode-md), agent_deny (opencode-md): universe = actions that an agent with a
+#   tools: list may not use unless a tool maps to them, always = denied for such an agent too,
+#   default = denied for an agent without tools:
 
 
 def split_frontmatter(text):
@@ -176,6 +181,44 @@ def agent_json(text, cfg, label):
             raise BuildError(f"{label}: no harness model for {model}")
         data["model"] = models[model]
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def agent_md(text, cfg, label):
+    """Build an OpenCode v2 agent Markdown file from an agent Markdown source (expanded).
+    The tools: list becomes deny rules for the actions that the tools do not map to, plus
+    agent_deny.always; an agent without tools: gets the agent_deny.default deny rules. No model key unless
+    agent_models maps the alias: the agent then inherits the session model."""
+    lines, body = split_frontmatter(text)
+    if lines is None:
+        raise BuildError(f"{label}: an agent file needs frontmatter")
+    if not fm_get(lines, "name"):
+        raise BuildError(f"{label}: agent frontmatter needs name")
+    out = ["description: " + json.dumps(fm_get(lines, "description") or "", ensure_ascii=False)]
+    if cfg.get("agent_mode"):
+        out.append(f"mode: {cfg['agent_mode']}")
+    model = fm_get(lines, "model")
+    models = cfg.get("agent_models", {})
+    if model and models:
+        if model not in models:
+            raise BuildError(f"{label}: no harness model for {model}")
+        out.append("model: " + json.dumps(models[model]))
+    deny_cfg = cfg.get("agent_deny", {})
+    tools_src = fm_get(lines, "tools")
+    if tools_src is None:
+        deny = list(deny_cfg.get("default", ()))
+    else:
+        tools_map = cfg.get("agent_tools", {})
+        allowed = set()
+        for tool in (t.strip() for t in tools_src.split(",") if t.strip()):
+            if tool not in tools_map:
+                raise BuildError(f"{label}: no harness tool for {tool}")
+            allowed.add(tools_map[tool])
+        deny = list(deny_cfg.get("always", ()))
+        deny += [a for a in deny_cfg.get("universe", ()) if a not in allowed and a not in deny]
+    if deny:
+        rules = [{"action": a, "resource": "*", "effect": "deny"} for a in deny]
+        out.append("permissions: " + json.dumps(rules))
+    return "---\n" + "\n".join(out) + "\n---\n" + body
 
 
 def select_blocks(text, harness, label):
@@ -300,14 +343,21 @@ def render(root, harness):
             result[rel] = (raw, os.access(path, os.X_OK))
             continue
         is_skill_md = skill is not None and rel.endswith("/SKILL.md") and (prefix or cfg.get("drop_frontmatter"))
-        is_agent = cfg.get("agent_format") == "kiro-json" and rel.startswith("agents/") and rel.endswith(".md")
+        agent_format = cfg.get("agent_format")
+        is_agent = agent_format in ("kiro-json", "opencode-md") and rel.startswith("agents/") \
+            and rel.endswith(".md")
         # Harness blocks alone change no wording, so they add no GENERATED header.
         has_placeholder = bool(PLACEHOLDER.search(BLOCK_ANY.sub("", text)))
         if has_placeholder or is_skill_md or is_agent or BLOCK_ANY.search(text):
             text = expand(select_blocks(text, harness, label), table, label)
-            if is_agent:
+            if is_agent and agent_format == "kiro-json":
                 result[f"agents/{cfg.get('agent_prefix', '')}{Path(rel).stem}.json"] = (
                     agent_json(text, cfg, label), False)
+                continue
+            if is_agent:
+                rel = f"agents/{cfg.get('agent_prefix', '')}{Path(rel).stem}.md"
+                text = add_header(agent_md(text, cfg, label), rel, label)
+                result[rel] = (text.encode("utf-8"), False)
                 continue
             if is_skill_md:
                 text = transform_skill_md(text, cfg, skill)

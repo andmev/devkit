@@ -30,6 +30,11 @@ Review an implementation plan before any code is written. Read the plan at PLAN_
 project's AGENTS.md and .kiro/steering/*.md (if present) and the source files the plan names, so you judge
 the plan against the code as it is. Do not modify any file.
 {{end}}
+{{if:opencode}}
+Review an implementation plan before any code is written. Read the plan at PLAN_FILE_PATH, then read the
+project's AGENTS.md (else CLAUDE.md, if present) and the source files the plan names, so you judge the plan
+against the code as it is. Do not modify any file.
+{{end}}
 
 Report:
 - assumptions about existing code that the code contradicts (wrong names, paths, signatures, behavior)
@@ -41,6 +46,9 @@ Report:
 {{end}}
 {{if:kiro}}
 - conflicts with the project conventions in AGENTS.md and .kiro/steering/
+{{end}}
+{{if:opencode}}
+- conflicts with the project conventions in AGENTS.md (else CLAUDE.md)
 {{end}}
 
 The plan follows a fixed template (Overview, Context, Development Approach, Testing Strategy, Progress
@@ -65,6 +73,9 @@ Run via Bash in the foreground with `timeout: 600000`:
 {{if:kiro}}
 Run it with the execute_bash tool in the foreground; give it at least 10 minutes (codex is slow):
 {{end}}
+{{if:opencode}}
+Run it with the `shell` tool in the foreground with `timeout: 600000` (codex is slow):
+{{end}}
 
 ```bash
 codex exec --sandbox read-only -c model_reasoning_effort="high" "$(cat /tmp/external-plan-review-<plan-name>.txt)" 2>/tmp/external-plan-review-<plan-name>.err < /dev/null
@@ -83,7 +94,7 @@ Judge findings on stdout only. Read the `.err` file for rule 3. The first matchi
 1. The Bash call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
    Never report partial output as a result.
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 1. The shell call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
    Never report partial output as a result.
 {{end}}

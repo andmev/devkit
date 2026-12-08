@@ -39,7 +39,8 @@ import harness_io  # noqa: E402
 THRESHOLD = 0.8
 LOG_DIR = os.path.expanduser("~/.claude/feedback")
 # The log path as the learn skill of each harness names it (main() sets LOG_DIR per harness).
-LOG_SHOWN = {"claude": "~/.claude/feedback", "kiro": "~/.kiro/feedback"}
+LOG_SHOWN = {"claude": "~/.claude/feedback", "kiro": "~/.kiro/feedback",
+             "opencode": "~/.config/opencode/devkit/feedback"}
 MAX_CHARS = 4000
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0          # seconds for the whole Jev call; the hook limit is 5 s
@@ -194,10 +195,14 @@ def with_deadline(fn, seconds: float):
 
 
 def log_dir(harness: str) -> str:
-    """Folder of unhappy.jsonl and handled.jsonl: below the harness home (Kiro: KIRO_HOME)."""
+    """Folder of unhappy.jsonl and handled.jsonl: below the harness home (Kiro: KIRO_HOME;
+    OpenCode: the devkit folder of its config folder)."""
     if harness == "kiro":
         return os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"),
                             "feedback")
+    if harness == "opencode":       # OpenCode config folder: XDG_CONFIG_HOME, else ~/.config
+        return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                            "opencode", "devkit", "feedback")
     return os.path.expanduser("~/.claude/feedback")
 
 
@@ -288,9 +293,10 @@ def remind(harness: str = "claude") -> None:
         return
     if n:
         shown = LOG_SHOWN.get(harness, LOG_SHOWN["claude"])
-        if harness == "kiro" and os.environ.get("KIRO_HOME"):
-            shown = LOG_DIR                 # a custom Kiro profile: name its real folder
-        mild = "note" if harness == "kiro" else "memory"
+        if (harness == "kiro" and os.environ.get("KIRO_HOME")) or \
+                (harness == "opencode" and os.environ.get("XDG_CONFIG_HOME")):
+            shown = LOG_DIR                 # a custom profile folder: name its real folder
+        mild = "memory" if harness == "claude" else "note"
         print(f"devkit: {n} unhandled unhappy-user event(s) in {shown}/unhappy.jsonl. "
               "Before other work, run the devkit learn skill on them: find what went wrong and add "
               f"the rule by strength (strong = deny/hook, medium = dated rule, mild = {mild}).")

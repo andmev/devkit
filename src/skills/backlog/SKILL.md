@@ -89,7 +89,7 @@ Both argument forms below put the same four things on screen before asking anyth
 ordinary output rather than inside the `{{ask}}`. The widget covers roughly five lines above
 itself, so the question text still names the item and carries the one-line reason for its recommendation.
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 ordinary output rather than inside the question. The question text still names the item and carries
 the one-line reason for its recommendation.
 {{end}}

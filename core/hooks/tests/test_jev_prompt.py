@@ -444,6 +444,15 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(jev_prompt.log_dir("kiro"), "/h/.kiro/feedback")
             self.assertEqual(jev_prompt.log_dir("claude"), "/h/.claude/feedback")
 
+    def test_log_dir_opencode(self):
+        """OpenCode: the devkit folder below the OpenCode config folder (XDG_CONFIG_HOME)."""
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x"}):
+            self.assertEqual(jev_prompt.log_dir("opencode"), "/x/opencode/devkit/feedback")
+        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": ""}):
+            self.assertEqual(jev_prompt.log_dir("opencode"),
+                             "/h/.config/opencode/devkit/feedback")
+        self.assertEqual(jev_prompt.LOG_SHOWN["opencode"], "~/.config/opencode/devkit/feedback")
+
 
 if __name__ == "__main__":
     unittest.main()

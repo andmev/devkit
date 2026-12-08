@@ -6,6 +6,9 @@ description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/un
 # {{if:kiro}}
 description: Two jobs. (1) Turn recorded user frustration (~/.kiro/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard hook, a dated rule line (Kiro CLI global steering ~/.kiro/steering/devkit-rules.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md or .kiro/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update steering", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
 # {{end}}
+# {{if:opencode}}
+description: Two jobs. (1) Turn recorded user frustration (~/.config/opencode/devkit/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard, a dated rule line (OpenCode global ~/.config/opencode/AGENTS.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md, opencode.json or .opencode/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "@devkit-learn", "what did I complain about", "improve your rules", "save knowledge", "update AGENTS.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
+# {{end}}
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 ---
 <!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT; andmev/dev-kit plugins/kit/skills/learn/SKILL.md part B @ main (export 2026-12-07), own code. Changed: description and tools; removed the commit-skill reference; added "Two jobs" and the section "Rules from the user's frustration" (decision D25: strength-based fixes, add or make stricter only, handled.jsonl); the knowledge part no longer claims that the skill never writes ~/.claude/CLAUDE.md; v0.3 (2026-12-08): project lessons and knowledge go to <store>/rules.md, project deny rules to .claude/settings.local.json, nothing into the repository. -->
@@ -19,6 +22,9 @@ allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 {{end}}
 {{if:kiro}}
 1. **Rules from the user's frustration.** Do this first when `~/.kiro/feedback/unhappy.jsonl` has
+{{end}}
+{{if:opencode}}
+1. **Rules from the user's frustration.** Do this first when `~/.config/opencode/devkit/feedback/unhappy.jsonl` has
 {{end}}
    unhandled records. See [Rules from the user's frustration](#rules-from-the-users-frustration).
    This job does not ask the user. It acts and reports.
@@ -49,6 +55,9 @@ Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/*` in 
 {{end}}
 {{if:kiro}}
 Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.kiro/` files in a project. In a
+{{end}}
+{{if:opencode}}
+Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `opencode.json(c)` or `.opencode/` files in a project. In a
 {{end}}
 work project or a project of another person, the project's own rules come first: if a lesson
 conflicts with a project rule, do not write it; report the conflict.
@@ -89,6 +98,9 @@ The project-knowledge job never writes to the user's global `~/.claude/CLAUDE.md
 {{end}}
 {{if:kiro}}
 The project-knowledge job never writes to the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) — only reads them to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (`~/.kiro/steering/devkit-rules.md`).
+{{end}}
+{{if:opencode}}
+The project-knowledge job never writes to the user's global OpenCode instruction file (`~/.config/opencode/AGENTS.md`) — only reads it to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (a devkit block in that file).
 {{end}}
 
 If the project has no store folder (exit 3), write nothing: show the discoveries and offer `{{skill:setup}}`.
@@ -139,6 +151,9 @@ Before applying the routing rules below, scan the project's root `AGENTS.md` and
 {{if:kiro}}
 Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, any `.kiro/steering/*.md` files, and the user's global Kiro CLI steering files `~/.kiro/steering/*.md` (`$KIRO_HOME/steering/` when `KIRO_HOME` is set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
 {{end}}
+{{if:opencode}}
+Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, and the user's global OpenCode instruction file `~/.config/opencode/AGENTS.md` (`$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
+{{end}}
 
 ### 2. Check Existing Memory Content
 {{if:claude}}
@@ -146,6 +161,9 @@ Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.
 {{end}}
 {{if:kiro}}
 Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) to avoid duplication — including cross-project entries already captured there.
+{{end}}
+{{if:opencode}}
+Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global OpenCode instruction file (`~/.config/opencode/AGENTS.md`) to avoid duplication — including cross-project entries already captured there.
 {{end}}
 
 ### 3. Early Exit if Nothing Found
@@ -171,6 +189,9 @@ Present discovered knowledge formatted for the chosen destination, tagging each 
 {{if:kiro}}
 ### 6. User Confirmation with Numbered Options
 {{end}}
+{{if:opencode}}
+### 6. User Confirmation with the `question` Tool
+{{end}}
 
 **CRITICAL**: Use {{ask_tool}} for granular selection of what to save.
 
@@ -184,8 +205,11 @@ Build options dynamically based on discoveries:
 {{if:kiro}}
 - The user can always reply with free text instead of a number
 {{end}}
+{{if:opencode}}
+- The `question` tool adds a "Type your own answer" option: the user can always type a custom selection
+{{end}}
 
-{{if:claude}}
+{{if:claude,opencode}}
 Example with 3 discoveries:
 ```yaml
 question: "Which knowledge should I save?"
@@ -240,6 +264,9 @@ After user selection:
 {{if:kiro}}
 - Free text -> the user names **which discoveries** to save (item numbers or names). Destinations follow the labels shown — free text does NOT redirect a destination to an arbitrary path. To override a routing decision, the user should decline the auto-classification, edit the destination file manually, or re-invoke the skill with explicit instructions.
 {{end}}
+{{if:opencode}}
+- "Type your own answer" -> user types custom selection of **which discoveries** to save (comma-separated item names). Destinations follow the labels shown — a typed answer does NOT redirect a destination to an arbitrary path. To override a routing decision, the user should decline the auto-classification, edit the destination file manually, or re-invoke the skill with explicit instructions.
+{{end}}
 
 ## Important Guidelines
 - Only capture genuinely new discoveries from this session
@@ -249,10 +276,13 @@ After user selection:
 {{if:kiro}}
 - Don't duplicate existing `rules.md`, project AGENTS.md / CLAUDE.md / `CLAUDE.local.md`, or user steering content
 {{end}}
+{{if:opencode}}
+- Don't duplicate existing `rules.md`, project AGENTS.md / CLAUDE.md / `CLAUDE.local.md`, or user AGENTS.md content
+{{end}}
 - Never write a file in the project repository
 - Focus on patterns observed, not specific code written
 - Keep descriptions concise and actionable
-{{if:claude}}
+{{if:claude,opencode}}
 - MUST use {{ask_tool}} for confirmation (not plain text questions)
 {{end}}
 {{if:kiro}}
@@ -269,6 +299,9 @@ Decision D25. A hook writes a record to `~/.claude/feedback/unhappy.jsonl` when 
 {{if:kiro}}
 Decision D25. A hook writes a record to `~/.kiro/feedback/unhappy.jsonl` when a user prompt shows
 {{end}}
+{{if:opencode}}
+Decision D25. The devkit plugin writes a record to `~/.config/opencode/devkit/feedback/unhappy.jsonl` when a user prompt shows
+{{end}}
 that the user is unhappy with the agent. This job finds what the agent did wrong and makes a rule so
 that it does not happen again.
 
@@ -281,6 +314,10 @@ that it does not happen again.
 - `~/.kiro` in this section means `$KIRO_HOME` when `KIRO_HOME` is set.
 - `~/.kiro/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
 {{end}}
+{{if:opencode}}
+- `~/.config` in this section means `$XDG_CONFIG_HOME` when `XDG_CONFIG_HOME` is set.
+- `~/.config/opencode/devkit/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
+{{end}}
   `YYYY-MM-DDTHH:MM:SS`), `cwd` (project folder), `p` (probability), `prompt` (redacted text),
   `strength` (`mild` | `medium` | `strong`). A record without `strength` is `medium`.
 {{if:claude}}
@@ -288,6 +325,9 @@ that it does not happen again.
 {{end}}
 {{if:kiro}}
 - `~/.kiro/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
+{{end}}
+{{if:opencode}}
+- `~/.config/opencode/devkit/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
 {{end}}
 - The current conversation, and the session transcripts of the project. Read them only through
   the session reader (it knows where the harness keeps its logs): `S` is
@@ -308,6 +348,9 @@ d = os.path.expanduser("~/.claude/feedback")
 {{end}}
 {{if:kiro}}
 d = os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"), "feedback")
+{{end}}
+{{if:opencode}}
+d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode", "devkit", "feedback")
 {{end}}
 def rid(r): return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
 done = set()
@@ -332,7 +375,7 @@ catch-up: `R migrate --harness claude`, then the apply of the last paragraph of 
 rules first** (step 4). Rules that a Kiro CLI run added reach Claude Code only through it, and
 old Claude rules reach Kiro CLI only through `migrate`. Then stop this job.
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 If it prints nothing, report "no new unhappy records" and stop this job.
 {{end}}
 
@@ -363,6 +406,11 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    | `strong` | A hard guard. A deny rule, for example `Bash(git push --force *)` (devkit rule syntax; the renderer makes a Kiro CLI `shell` deny rule from it). If the action is a shell command, also a Codex rule. If no deny rule can express it, a guard script that a Kiro CLI PreToolUse hook runs. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: `~/.kiro/settings/permissions.yaml` if the behaviour is wrong in all projects; `~/.kiro/workspace-roots/<sha256(cwd)[:16]>/permissions.yaml` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; guard script in `~/.kiro/devkit/guards/` |
    | `medium` | One dated rule line. | Global steering `~/.kiro/steering/devkit-rules.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A note: one dated line (Kiro CLI has no auto-memory). | `<store>/notes/feedback.md` of the project in `cwd` |
+{{end}}
+{{if:opencode}}
+   | `strong` | A hard guard. A deny rule, for example `Bash(git push --force *)` (devkit rule syntax; the renderer makes an OpenCode `shell` deny rule from it). If the action is a shell command, also a Codex rule. If no deny rule can express it, a guard script that the devkit OpenCode plugin runs before the tool call. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: the `permissions` list of `~/.config/opencode/opencode.json` (or `opencode.jsonc`) if the behaviour is wrong in all projects; the entry of `cwd` in `~/.config/opencode/devkit/rules.json` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; guard script in `~/.config/opencode/devkit/guards/` |
+   | `medium` | One dated rule line. | The devkit block of the global `~/.config/opencode/AGENTS.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
+   | `mild` | A note: one dated line (OpenCode has no auto-memory). | `<store>/notes/feedback.md` of the project in `cwd` |
 {{end}}
 
 {{if:claude}}
@@ -462,6 +510,50 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      apply command is blocked, do not go around it with another write path: use the last item
      of **Limits**.
 {{end}}
+{{if:opencode}}
+   - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
+     guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
+     to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
+     files of every installed harness (OpenCode, and Claude Code when it is on this machine), so
+     one rule reaches all of them. Use only these commands (`R` is `python3
+     "{{devkit_root}}/hooks/rules.py"`; put each text in single quotes):
+
+     ```bash
+     R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
+     R apply --harness all-installed --current opencode --scope global          # or:
+     R apply --harness all-installed --current opencode --scope project --project "<cwd>"
+     R list --project "<cwd>"        # check: the project rule is in the output
+     ```
+
+     A project rule goes into `<store>/project.md` with the {{edit_tool}}, never with a shell
+     command or a script (the store path has `github.com` in it): add `` `<rule>` (deny) `` to
+     the end of the `- learn rules:` line, comma-separated, or add the line
+     `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
+     the line has the rule already. Then run the project `apply` and `list`.
+     Write `<rule>` in the devkit rule syntax `Tool(pattern)`: `Bash(<command glob>)`,
+     `Read(<path>)` or `Edit(<path>)`; a path that starts with one `/` is the project root. The
+     renderer makes an OpenCode permission rule `{action, resource, effect}` from it: `Bash` ->
+     `shell`, `Read` -> `read`, `Edit` -> `edit`. It prints the harnesses it wrote
+     (`harnesses: ...`) and each rule that OpenCode cannot express ("no OpenCode form"); report
+     these. `apply` adds or makes stricter only, keeps every other rule, key and comment,
+     writes atomically, makes a backup next to the file (`<file>.bak-<YYYYMMDD>`, below
+     `~/.config/opencode`) and stops with exit 1 and no change if a file has a form that it does
+     not understand. It never writes a Claude Code file: when Claude Code is installed, it prints
+     a `claude plan` for it (the rules or lines to add, and the exact edits). Do not make these
+     edits from OpenCode: Claude Code's own deny rules protect its files only from Claude Code's
+     tools. Report the rules of the plan: the next devkit learn run in Claude Code makes the same
+     plan (its rules job ends with an `apply` for every scope), or the user adds them by hand. A
+     run from OpenCode never creates a project file of another harness.
+   - **Deny rule.** Global (the `permissions` list of `~/.config/opencode/opencode.json`, or
+     `opencode.jsonc` when that file exists): `add --scope global --kind deny`, then `apply
+     --scope global`. OpenCode uses the last rule that matches, so the renderer appends its rules
+     at the end. Syntax: https://opencode.ai/docs/permissions. Project (the entry of `cwd` in
+     `~/.config/opencode/devkit/rules.json`; outside the repository; the devkit plugin enforces
+     it before each tool call, because OpenCode has no project rules file outside the
+     repository): add the rule to `project.md` (see above), then `apply --scope project`. If the
+     apply command is blocked, do not go around it with another write path: use the last item
+     of **Limits**.
+{{end}}
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
      ```starlark
@@ -547,12 +639,51 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      it with the heading `# Feedback notes`): `- YYYY-MM-DD: <what to watch>. Why: <cause>.` If
      the user is unhappy again for the same cause, the next fix is a medium rule line.
 {{end}}
+{{if:opencode}}
+   - **Hook.** Write a small script `~/.devkit/rules/guards/devkit-guard-<slug>.sh` that reads
+     the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
+     to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
+     '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
+     apply --harness all-installed --current opencode --scope global`. `<tool name>` is the
+     devkit name (`Bash`, `Write`, `Edit`, `Read`, `mcp__<server>__<tool>`), and the script checks
+     the devkit names: `tool_name` is `Bash` (not `shell`), and a file path is in
+     `tool_input.file_path`. The renderer copies the script to `~/.config/opencode/devkit/guards/`
+     and adds it to the `guards` list of `~/.config/opencode/devkit/rules.json`; the devkit
+     OpenCode plugin runs it before each matching tool call and gives it the devkit names. Prove
+     it: send one sample input (`{"tool_name": "Bash", "tool_input": {"command": "..."}}`) on
+     stdin to `~/.config/opencode/devkit/guards/devkit-guard-<slug>.sh` that must be blocked
+     (exit 2) and one that must pass (exit 0). Docs: https://opencode.ai/docs/plugins
+   - **Rule line.** Keep it to one line where possible: what to do, then the incident date and the
+     cause in brackets. Example:
+     `**Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
+     For a global rule, run `R add --scope global --kind line --match '<line>'` and `R apply
+     --harness all-installed --current opencode --scope global`: the renderer adds the line as a
+     bullet to the devkit block of the global instruction file `~/.config/opencode/AGENTS.md`
+     (every OpenCode session loads it; while that file is missing, OpenCode reads the Claude Code
+     global instruction file instead, so the first rule line ends that fallback). To merge into an
+     existing global line (for example, to make it stricter), give the line the same new text
+     with the {{edit_tool}} in `~/.devkit/rules/global.md` and in the devkit block of
+     `~/.config/opencode/AGENTS.md`. Then run `R apply --harness all-installed --current opencode
+     --scope global`. When Claude Code is installed (`R harnesses --current opencode` names it),
+     its `claude plan` adds the new line to the Claude Code rule file; do not edit that file from
+     OpenCode. Report the old and the new line: the next devkit learn run in Claude Code adds the
+     new line, and the user deletes the old one there.
+     For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
+     worktree, branch or commit is necessary.
+   - **Note.** OpenCode has no auto-memory. Append one line to `<store>/notes/feedback.md` (create
+     it with the heading `# Feedback notes`): `- YYYY-MM-DD: <what to watch>. Why: <cause>.` If
+     the user is unhappy again for the same cause, the next fix is a medium rule line.
+{{end}}
 {{if:claude}}
 5. **Mark as handled.** For each record, append to `~/.claude/feedback/handled.jsonl`:
    `{"id": "<id>", "handled": "<YYYY-MM-DD>", "strength": "<strength>", "action": "deny|codex-rule|hook|rule|memory|merged|none", "file": "<path>", "cause": "<one sentence>"}`.
 {{end}}
 {{if:kiro}}
 5. **Mark as handled.** For each record, append to `~/.kiro/feedback/handled.jsonl`:
+   `{"id": "<id>", "handled": "<YYYY-MM-DD>", "strength": "<strength>", "action": "deny|codex-rule|hook|rule|note|merged|none", "file": "<path>", "cause": "<one sentence>"}`.
+{{end}}
+{{if:opencode}}
+5. **Mark as handled.** For each record, append to `~/.config/opencode/devkit/feedback/handled.jsonl`:
    `{"id": "<id>", "handled": "<YYYY-MM-DD>", "strength": "<strength>", "action": "deny|codex-rule|hook|rule|note|merged|none", "file": "<path>", "cause": "<one sentence>"}`.
 {{end}}
    Write this line only after the fix is in place and proved.
@@ -571,7 +702,7 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 - **No guess.** If you cannot find what the agent did wrong, do not invent a cause. Use a memory note
   that says what is unknown, and report it.
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 - **No guess.** If you cannot find what the agent did wrong, do not invent a cause. Use a note
   (see **Note**) that says what is unknown, and report it.
 {{end}}

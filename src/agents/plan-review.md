@@ -47,6 +47,9 @@ Key rules from the plan template:
 {{if:kiro}}
 1. Read the project's `AGENTS.md`, `CLAUDE.md` and `.kiro/steering/*.md` (if present) for conventions and patterns
 {{end}}
+{{if:opencode}}
+1. Read the project's `AGENTS.md` (else `CLAUDE.md`, if present) for conventions and patterns
+{{end}}
 2. Check for existing code patterns the plan should follow
 3. Understand the codebase structure relevant to the plan
 

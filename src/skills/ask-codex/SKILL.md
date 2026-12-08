@@ -51,6 +51,9 @@ Codex does NOT auto-load Claude Code's memory files — it only reads `AGENTS.md
 {{if:kiro}}
 Codex does NOT auto-load Kiro CLI's steering files — it only reads `AGENTS.md`. To give Codex the same project context Kiro follows, prepend the memory-load preamble described in Step 3.
 {{end}}
+{{if:opencode}}
+Codex does NOT auto-load OpenCode's global instruction file — it only reads the project `AGENTS.md`. To give Codex the same context OpenCode follows, prepend the memory-load preamble described in Step 3.
+{{end}}
 
 ### Step 3: Construct Prompt
 
@@ -70,12 +73,22 @@ First read these project guidance files if present: <ABS_HOME>/.claude/CLAUDE.md
 First read these project guidance files if present: <ABS_KIRO_HOME>/steering/, .kiro/steering/
 ```
 {{end}}
+{{if:opencode}}
+**Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction file (`~/.config/opencode/AGENTS.md`; `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
+
+```
+First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, CLAUDE.md
+```
+{{end}}
 
 {{if:claude}}
 - Resolve `<ABS_HOME>` to the **absolute** home path (run `echo $HOME`, e.g. `/home/<user>`) and write the literal path — do NOT leave the string `$HOME` in the prompt. Whether `$HOME` expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
 {{end}}
 {{if:kiro}}
 - Resolve `<ABS_KIRO_HOME>` to the **absolute** Kiro CLI profile folder: `$KIRO_HOME` when it is set, else `<home>/.kiro` (run `echo "${KIRO_HOME:-$HOME/.kiro}"`, e.g. `/home/<user>/.kiro`; Kiro CLI moves steering, settings and sessions to `KIRO_HOME`: https://kiro.dev/docs/reference/settings.md). Write the literal path — do NOT leave `$KIRO_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+{{end}}
+{{if:opencode}}
+- Resolve `<ABS_OPENCODE_CONFIG>` to the **absolute** OpenCode config folder: run `echo "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"` (e.g. `/home/<user>/.config/opencode`). Write the literal path — do NOT leave `$XDG_CONFIG_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
 {{end}}
 - No `@` prefix — `@file` is inert in `codex exec` (literal text, not an import).
 - The project-relative paths resolve against Codex's working directory; Codex skips any that don't exist.
@@ -205,7 +218,12 @@ codex exec ${CODEX_MODEL:+--model=$CODEX_MODEL} \
 
 **Execution rules:**
 - Always end the invocation with `< /dev/null` (as shown). `codex exec` reads stdin to append a `<stdin>` block even when the prompt is a positional arg, so an inherited open pipe (common under a background launch) never closes and codex blocks forever on "Reading additional input from stdin…"; `/dev/null` gives immediate EOF.
+{{if:claude,kiro}}
 - Run it with `run_in_background: true` and wait for the completion notice. Do not poll.
+{{end}}
+{{if:opencode}}
+- Run it with the `shell` tool and `background: true`, and wait for the completion notice. Do not poll.
+{{end}}
 - Be patient during reasoning phase (1-3 minutes of silence is normal)
 - Total timeout: 10 minutes for standard, 15 for complex
 
@@ -284,6 +302,9 @@ Parse the JSON output and present findings sorted by severity, filtered by confi
 {{end}}
 {{if:kiro}}
 - File searches or codebase navigation (use `read_file`, or `execute_bash` with `find` or `grep`, instead)
+{{end}}
+{{if:opencode}}
+- File searches or codebase navigation (use the `glob` and `grep` tools instead)
 {{end}}
 
 ## Troubleshooting

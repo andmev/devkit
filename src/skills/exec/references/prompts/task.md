@@ -22,7 +22,7 @@ Complete ALL checkboxes in that section, then STOP.
 Do NOT continue to the next section.
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
-{{if:claude}}
+{{if:claude,opencode}}
 You run unattended as part of an autonomous plan execution. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call {{ask}}, do NOT pause for input, do NOT stop to request a decision or approval. Asking blocks the entire run indefinitely.
 {{end}}
 {{if:kiro}}
