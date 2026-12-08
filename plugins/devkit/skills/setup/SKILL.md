@@ -166,6 +166,20 @@ output; each command must match the rule in the second column:
 These rules ask on every match, also for a read command. They add protection to the hook and
 never replace it. Add them to the `setup rules` line.
 
+Pages production branch that the guard hook does not know. The hook treats a Pages deploy with
+the `--branch` `main`, `master`, `production`, `prod`, `prd` or `live` (or no `--branch`) as
+production. A deploy to the Pages project's production branch is a production deploy
+(https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments).
+When the project has a Pages project (`pages_build_output_dir` in the wrangler config, or a
+`wrangler pages deploy` step in CI) and step 2.3 or 2.6 shows its production branch `<branch>`
+with another name (for example the `--branch` of the production deploy step in CI), write these
+`ask` rules:
+
+- `Bash(*wrangler*pages*--branch <branch>*)`
+- `Bash(*wrangler*pages*--branch=<branch>*)`
+
+If the files do not show the production branch, write no rule and name the gap in the report.
+
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is

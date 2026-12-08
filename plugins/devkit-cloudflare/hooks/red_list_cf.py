@@ -4,7 +4,10 @@
 Source: plugins/cloudflare-stack/hooks/red_list_cf.py in andmev/dev-kit @ 74e6faf (local repo).
 Changed: devkit reason text; added wrangler rollback, wrangler secret put|delete|bulk and
 wrangler versions secret without a non-production env, and wrangler pages secret
-put|delete|bulk without --env preview; the docstring names no other hook.
+put|delete|bulk without --env preview; the docstring names no other hook; the `--profile`
+global option; the Pages deploy aliases `pages publish` and `pages deployment create`;
+wrangler is found only in a command position (directly, after a prefix such as env or sudo,
+after a package-runner wrapper, or after `--`), so `echo wrangler deploy` passes.
 
 Red list of this plugin: a wrangler production deploy, a Pages deploy without a
 preview branch, a remote D1 command without a non-production env, a wrangler
@@ -25,7 +28,15 @@ import sys
 PROTECTED_BRANCHES = {"main", "master"}
 PROD_ENVS = {"production", "prod", "prd", "live", "main", "master"}  # some projects name prod "main"
 SEPARATORS = {";", "&", "&&", "|", "||", "|&", "\n", "(", ")", ";;"}
-PREFIX_WORDS = {"sudo", "command", "exec", "time", "nohup", "builtin", "noglob"}
+PREFIX_WORDS = {"command", "exec", "time", "nohup", "builtin", "noglob", "cross-env"}
+# sudo options that take a value (sudo -u deploy wrangler deploy).
+SUDO_VALUE_OPTIONS = {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}
+# Package runners that start wrangler: npx wrangler, pnpm exec wrangler, yarn wrangler,
+# bunx wrangler, bun x wrangler, npm exec wrangler, pnpm dlx wrangler@4.
+WRAPPERS = {"npx", "pnpx", "pnpm", "yarn", "bunx", "bun", "npm"}
+WRAPPER_SUBCOMMANDS = {"exec", "dlx", "x", "run", "--"}
+# Wrapper options whose value names a package, not the program (npx -p wrangler@4 wrangler).
+PACKAGE_OPTIONS = {"-p", "--package"}
 SHELLS = {"sh", "bash", "zsh", "dash"}
 
 ADVICE = (
@@ -77,6 +88,10 @@ def strip_prefix(words: list) -> list:
         w = words[i]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in PREFIX_WORDS:
             i += 1
+        elif w == "sudo":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in SUDO_VALUE_OPTIONS else 1
         elif w == "env":
             i += 1
             while i < len(words) and (words[i].startswith("-") or "=" in words[i]):
@@ -118,7 +133,7 @@ def is_nonprod_env(env: str) -> bool:
 
 # Wrangler global options that take a value. `--experimental-*` flags are
 # mostly boolean; they take the next word only if it is not a known command.
-VALUE_OPTIONS = {"--config", "-c", "--env", "-e", "--cwd", "--env-file"}
+VALUE_OPTIONS = {"--config", "-c", "--env", "-e", "--cwd", "--env-file", "--profile"}
 KNOWN_COMMANDS = {"deploy", "publish", "versions", "pages", "d1", "delete", "kv", "r2",
                   "dev", "tail", "secret", "deployments", "rollback", "triggers"}
 SECRET_ACTIONS = {"put", "delete", "bulk"}
@@ -128,6 +143,35 @@ FALSE_VALUES = {"false", "0", "no", "off"}
 def is_wrangler(word: str) -> bool:
     """`wrangler`, a path to it, or `wrangler@<version>` (npx, pnpm dlx, bunx)."""
     return re.fullmatch(r"wrangler(@\S*)?", prog(word)) is not None
+
+
+def wrangler_args(words: list):
+    """The arguments of wrangler when `words` starts wrangler, else None.
+
+    wrangler counts only in a command position: the first word, the program after a package
+    runner (npx, pnpm [exec|dlx], yarn, bunx, bun x, npm exec) and its options, or the first
+    word after `--` (dotenv -- wrangler, doppler run -- wrangler)."""
+    if not words:
+        return None
+    if is_wrangler(words[0]):
+        return words[1:]
+    if prog(words[0]) in WRAPPERS:
+        prev = ""
+        for k in range(1, len(words)):
+            w = words[k]
+            if prev in PACKAGE_OPTIONS or prev == "workspace":
+                pass                       # the value of -p (a package) or of yarn workspace
+            elif is_wrangler(w):
+                return words[k + 1:]
+            elif w.startswith("-") or w in WRAPPER_SUBCOMMANDS or w == "workspace":
+                pass
+            elif not (prev.startswith("-") and "=" not in prev):
+                break                      # a word that is not an option value: another program
+            prev = w
+    if "--" in words:
+        k = words.index("--")
+        return wrangler_args(strip_prefix(words[k + 1:]))
+    return None
 
 
 def positionals(args: list) -> list:
@@ -157,10 +201,9 @@ def is_remote(args: list) -> bool:
 
 
 def check_wrangler(words: list) -> str:
-    idx = next((k for k, w in enumerate(words) if is_wrangler(w)), -1)
-    if idx < 0:
+    args = wrangler_args(words)
+    if args is None:
         return ""
-    args = words[idx + 1:]
     sub = positionals(args)
     env = option_value(args, ("--env", "-e"))
     first = sub[0] if sub else ""
@@ -184,7 +227,10 @@ def check_wrangler(words: list) -> str:
     is_deploy = first in ("deploy", "publish") or (first == "versions" and second == "deploy")
     if is_deploy and not is_nonprod_env(env):
         return "production deploy (wrangler %s without a non-production --env)" % first
-    if first == "pages" and second == "deploy":
+    # `pages publish` and `pages deployment create` are aliases of `pages deploy`.
+    is_pages_deploy = first == "pages" and (second in ("deploy", "publish") or (
+        second == "deployment" and third == "create"))
+    if is_pages_deploy:
         branch = option_value(args, ("--branch",))
         if not branch or branch in PROTECTED_BRANCHES or branch.lower() in PROD_ENVS:
             return "production Pages deploy (no preview --branch)"
@@ -213,7 +259,8 @@ def check_command(command: str, depth: int = 0) -> str:
         elif name == "eval" and depth < 3:
             reason = check_command(" ".join(words[1:]), depth + 1)
         elif name not in ("git", "rm", "cd"):
-            reason = check_wrangler(words)
+            call = option_value(words, ("-c", "--call")) if name in ("npx", "npm") else ""
+            reason = check_command(call, depth + 1) if call and depth < 3 else check_wrangler(words)
         if reason:
             return reason
     return ""

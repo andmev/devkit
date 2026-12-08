@@ -116,7 +116,10 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
 
 1. `wrangler deploy`, `wrangler publish` or `wrangler versions deploy` without a non-production
    `--env` / `-e` (no env means the production top level).
-2. `wrangler pages deploy` without a preview `--branch`.
+2. `wrangler pages deploy` (and its aliases `wrangler pages publish` and
+   `wrangler pages deployment create`) without a `--branch`, or with the `--branch` `main`,
+   `master`, `production`, `prod`, `prd` or `live`. A Pages project can name another production
+   branch; the hook does not know it, so `setup` adds `ask` rules for it.
 3. `wrangler d1 ... --remote` without a non-production `--env`.
 4. A wrangler delete of a cloud resource: `wrangler delete`, `wrangler d1 delete`,
    `wrangler r2 bucket delete`, `wrangler kv namespace delete`.
@@ -126,6 +129,11 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
    `wrangler pages secret put|delete|bulk` without `--env preview` (Pages has only `production`,
    the default, and `preview`).
 7. `wrangler d1 time-travel restore` (always).
+
+The hook checks wrangler only where it runs as a program: the first word, after `env`, `sudo`
+or `VAR=value`, after a package runner (`npx`, `pnpm`, `pnpm exec`, `yarn`, `bunx`, `bun x`,
+`npm exec`), after `--`, and inside `sh -c` or `eval`. `echo wrangler deploy` passes. Global
+options before the command (`--config`, `--cwd`, `--env-file`, `--profile`) do not hide it.
 
 The hook denies. It does not read the store. For a production env name that the hook does not
 know, the project adds `ask` rules to `.claude/settings.local.json` (the `setup` skill does this).

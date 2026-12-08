@@ -4,6 +4,8 @@ Source: plugins/cloudflare-stack/hooks/tests/test_red_list_cf.py in andmev/dev-k
 Changed: reason text is the devkit text; removed BothHooksTest (loaded another plugin) and
 HooksFilesTest (read the Codex files); added cases for rollback, secrets, Pages secrets, --env/-e, bad stdin;
 added tests of this plugin's own hooks.json and of the rule that the hook never prints "allow".
+Added cases for --profile, the Pages deploy aliases, Pages production branches, wrappers and
+wrangler outside a command position.
 
 Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
 """
@@ -123,6 +125,53 @@ class RedListCfTest(unittest.TestCase):
                 self.assert_deny(cmd)
         self.assert_allow("wrangler --config infra/dev/wrangler.json deploy --env dev")
         self.assert_allow("wrangler -c x d1 execute DB --local --command 'select 1'")
+
+    def test_profile_option(self):
+        for cmd in ["wrangler --profile corp deploy", "npx wrangler --profile corp deploy",
+                    "wrangler --profile=corp deploy", "wrangler --profile corp d1 migrations apply DB --remote",
+                    "wrangler --profile corp versions deploy"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("wrangler --profile corp deploy --env dev")
+
+    def test_pages_deploy_aliases(self):
+        for cmd in ["wrangler pages publish dist", "wrangler pages deployment create dist",
+                    "npx wrangler pages publish dist --branch main",
+                    "wrangler pages deployment create dist --branch production"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("wrangler pages publish dist --branch preview")
+        self.assert_allow("wrangler pages deployment create dist --branch feature-x")
+        self.assert_allow("wrangler pages deployment list")
+
+    def test_pages_production_branch_names(self):
+        for branch in ["main", "master", "production", "prod", "Main"]:
+            with self.subTest(branch=branch):
+                self.assert_deny("wrangler pages deploy dist --branch %s" % branch)
+                self.assert_deny("wrangler pages deploy dist --branch=%s" % branch)
+
+    def test_wrangler_only_in_command_position(self):
+        for cmd in ["echo wrangler deploy", "echo 'npx wrangler deploy'", "grep -r 'wrangler deploy' docs",
+                    "printf '%s' wrangler deploy", "cat wrangler.jsonc", "pnpm add -D wrangler",
+                    "npm run build", "git log -- wrangler deploy"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_wrappers_still_deny(self):
+        for cmd in ["pnpm wrangler deploy", "pnpm exec wrangler deploy", "pnpm --filter api exec wrangler deploy",
+                    "pnpm -C apps/api wrangler deploy", "yarn wrangler deploy", "yarn dlx wrangler deploy",
+                    "yarn workspace api wrangler deploy", "bunx wrangler deploy", "bun x wrangler deploy",
+                    "npm exec wrangler deploy", "npm exec -- wrangler deploy", "npx --yes wrangler deploy",
+                    "npx -p wrangler@4 wrangler deploy", "npx -c 'wrangler deploy'",
+                    "sudo wrangler deploy", "sudo -u ci wrangler deploy", "sudo -E env A=1 npx wrangler deploy",
+                    "env -i PATH=/bin wrangler deploy", "cross-env NODE_ENV=production wrangler deploy",
+                    "sh -c 'npx wrangler deploy'", "dotenv -e .env -- wrangler deploy",
+                    "doppler run -- npx wrangler deploy", "./node_modules/.bin/wrangler deploy",
+                    "echo hi && wrangler deploy", "echo hi; npx wrangler pages publish dist"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("pnpm exec wrangler deploy --env dev")
+        self.assert_allow("yarn wrangler tail --env dev")
 
     def test_deny_versioned_wrangler_package(self):
         for cmd in ["npx -y wrangler@4 deploy", "pnpm dlx wrangler@latest deploy", "bunx wrangler deploy",

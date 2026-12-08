@@ -6,10 +6,14 @@ description: Rules for Cloudflare Workers environments (top-level config vs env.
 # Workers environments
 
 Source: plugins/cloudflare-stack/skills/workers-environments/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
-Changed: added the Project facts block and the env-name line; the rollback line names the guard hook.
+Changed: added the Project facts block and the env-name line; the rollback line names the guard hook;
+the top level sets `workers_dev: false`, triggers are inheritable, rollback restores the
+version's bindings and can restore changed secrets (Cloudflare docs, wrangler 4.156 source).
 
 Sources: borodkina-admin `wrangler.jsonc` and `docs/runbook.md`; borodkina `AGENTS.md`.
-Cloudflare docs: https://developers.cloudflare.com/workers/wrangler/environments/
+Cloudflare docs: https://developers.cloudflare.com/workers/wrangler/environments/,
+https://developers.cloudflare.com/workers/wrangler/configuration/#inheritable-keys,
+https://developers.cloudflare.com/workers/configuration/versions-and-deployments/
 
 ## Project facts
 
@@ -26,13 +30,17 @@ In the commands below, `dev` (`--env dev`, `env.dev`) stands for the non-product
 
 ## Config layout
 
-- The top level of `wrangler.jsonc` is for local development only. It has no `routes` and no
-  custom domain. Then `wrangler deploy` without `--env` cannot publish anything.
+- The top level of `wrangler.jsonc` is for local development only. It has no `routes`, no
+  custom domain and `workers_dev: false` and `preview_urls: false`. Without routes,
+  `workers_dev` defaults to `true`, so a top-level deploy would publish the local config on a
+  public `*.workers.dev` URL. Even so, never run `wrangler deploy` without `--env`.
 - Each deployed environment is a block under `env`: `env.dev` and one for production
   (`env.prod` or `env.production`; use the name the project already has).
 - Give each environment its own `name`, `routes`, `vars`, bindings and database. Do not share
   namespace ids or databases that hold different data between dev and production.
-- Environments do not inherit `vars`, bindings or triggers. Write them in each block.
+- Environments do not inherit `vars` or bindings. Write them in each block.
+- Environments inherit `triggers`: a block without its own `triggers` runs the top-level cron
+  schedule. Give each environment its own `triggers` (`"crons": []` turns them off).
 - Set `workers_dev: false` and `preview_urls: false` on every environment. A preview URL can
   reach production storage by mistake.
 - Write secrets as Worker secrets, never in `wrangler.jsonc` or in git.
@@ -58,6 +66,10 @@ In the commands below, `dev` (`--env dev`, `env.dev`) stands for the non-product
 ## Rollback
 
 - `npx wrangler rollback --env dev` restores the previous Worker version.
-- Rollback does not revert data, bindings, secrets or D1 migrations. So write each migration
-  to work with the code that is live now, for one release.
+- A version holds the code, static assets, bindings and compatibility settings. So a rollback
+  also restores the bindings of that version. If a secret changed since that version, wrangler
+  asks to confirm and then restores the old secret value. Check bindings and secrets before a
+  rollback.
+- Rollback does not revert data in KV, R2, Durable Objects or D1, and does not revert D1
+  migrations. So write each migration to work with the code that is live now, for one release.
 - For data, see the `d1-migrations` skill.

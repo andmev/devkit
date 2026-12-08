@@ -7,7 +7,8 @@ description: How to test a Workers change on the dev environment and with target
 
 Source: plugins/cloudflare-stack/skills/dev-testing/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
 Changed: the test commands and the dev URL come from the store `project.md`; this skill writes no
-repository file; the phone-PWA steps are written in here.
+repository file; the phone-PWA steps are written in here; added the `envs:` and `base branch:`
+keys and the env-name line.
 
 Cloudflare docs: https://developers.cloudflare.com/workers/wrangler/commands/#tail
 
@@ -16,9 +17,14 @@ Cloudflare docs: https://developers.cloudflare.com/workers/wrangler/commands/#ta
 Read these keys from the store `project.md` (one `- key: value` line each):
 - `dev site:` the URL of the dev environment.
 - `tests targeted:` the commands that run only the tests of changed files.
+- `envs:` the deployed environments, for example `dev, prod`.
+- `base branch:` the branch that CI deploys to dev.
 
 If a key is missing, ask the user once at the end of the run. Do not write a file in the
 repository for it.
+
+In the commands below, `--env dev` stands for the non-production env named in `envs:`, and
+`develop` stands for the project's base branch. Use the project's names. Do not guess an env name.
 
 ## While you work: targeted tests only
 
