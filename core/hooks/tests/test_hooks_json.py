@@ -55,8 +55,9 @@ class SessionGuideTest(unittest.TestCase):
                                              "cwd": proj}),
                            capture_output=True, text=True, timeout=5, cwd=proj)
         self.assertEqual((p.returncode, p.stdout), (0, guide + "\n"))
-        for word in ("devkit route:", "question", "simple", "medium", "complex", "risky",
-                     "`quick`", "`short`", "`full`", "ask-codex", "exec", "ASD-STE100", "Stage 2/4",
+        for word in ("devkit route:", "hint", "Question", "Small change", "Larger work",
+                     "Risky change", "30 min", "short mode", "full mode", "ask-codex", "exec",
+                     "ASD-STE100", "Stage 2/4",
                      "devkit data", "project-dir", "Never write them", "absolute path"):
             self.assertIn(word, p.stdout)
         self.assertLessEqual(len(p.stdout), 10000)   # hook stdout cap (code.claude.com/docs/en/hooks)

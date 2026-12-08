@@ -1,4 +1,4 @@
-<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/progress-file.md @ 4dda38e, MIT. Changed: the progress file lives in the devkit store. -->
+<!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/progress-file.md @ 4dda38e, MIT. Changed: the progress file lives in the devkit store; added the `[open]` marker for open review findings. -->
 # Progress file
 
 The parent maintains a progress file at `<store>/runs/progress-<plan-name>.txt` (derived from plan file stem, e.g., `20261207-fix-issues.md` → `<store>/runs/progress-20261207-fix-issues.txt`; `<store>` is the absolute devkit store path from `devkitlib.py project-dir`). It is outside the repository and is never committed. This file accumulates context across all phases so review agents and the fixer can see what happened before them.
@@ -47,7 +47,13 @@ Started: <timestamp>
 [decision] task N: <what was decided> — <why: lint rule / plan intent / convention>
 [deviation] task N: <how the result differs from the plan> — <why>
 ```
-The orchestrator greps these markers at completion and reports them to the user (see the exec SKILL completion step), so the user learns every question the run answered on its own and why. The completion collector matches a marker at the start of a line, optionally after the timestamp prefix added by `append-progress.sh`, so markers quoted inside review findings or fixer reports are excluded.
+
+**When the external review loop ends with blocking findings** (the orchestrator writes these after the last allowed iteration, one line per finding that no fixer handled):
+```
+[open] <severity>: <file:line> - <description>
+```
+
+The orchestrator greps these markers at completion and reports them to the user (see the exec SKILL completion step), so the user learns every question the run answered on its own and why, and every `[open]` finding that no fixer handled (section "Open findings"). The completion collector matches a marker at the start of a line, optionally after the timestamp prefix added by `append-progress.sh`, so markers quoted inside review findings or fixer reports are excluded.
 
 **At completion:**
 ```

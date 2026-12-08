@@ -4,7 +4,7 @@ description: Create a structured implementation plan in the devkit store (~/.dev
 argument-hint: "[quick|short|full] describe the feature or task to plan"
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, {{ask}}, Task, EnterPlanMode, {{todo}}, {{todo_update}}, TaskList
 ---
-<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; stack skills read in step 0 and an optional Stack section in the plan; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a diff loop; plans live in the devkit store, never in the repository and never committed; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
+<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; stack skills read in step 0 and an optional Stack section in the plan; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a diff loop; plans live in the devkit store, never in the repository and never committed; mode is chosen by the caller or user, not by route class; no rule that code always goes through exec; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
 
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
@@ -36,9 +36,8 @@ Rules:
 
 ## Modes
 
-This skill has three modes. The caller selects the mode. The devkit session guide selects it from the
-`devkit route: <class>` line: `simple` gives `quick`, `medium` gives `short`, `complex` and `risky`
-give `full`. A user can also select it: when the first word of the arguments is `quick`, `short` or
+This skill has three modes. The caller or the user selects the mode. The devkit session guide gives the size path
+(the `devkit route:` line is only a hint). A user can select it: when the first word of the arguments is `quick`, `short` or
 `full`, use that mode and remove the word from the task text. If no mode is given, use `full`.
 
 | Step | quick | short | full |
@@ -50,7 +49,7 @@ give `full`. A user can also select it: when the first word of the arguments is 
 | step 3: next steps | hand off to exec at once | short summary, then approve or change | review options, then approval |
 
 All modes write the same plan format (step 2). `{{skill:exec}}` runs a plan from each mode in the same
-way. The execution and the reviews in exec are always the full pipeline.
+way.
 
 **quick mode:**
 - Do not ask questions. Do not show approaches. Do not offer a review. Do not ask for approval.
@@ -468,7 +467,7 @@ Reply with the number.
 {{end}}
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
-- **Implement**: invoke `{{skill:exec}} <plan-file-path>` (absolute path) at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
+- **Implement**: invoke `{{skill:exec}} <plan-file-path>` (absolute path) at once.
 - **Done**: stop. The plan stays in `<store>/plans/`.
 
 **Plan location rule.** The plan stays in `<store>/plans/`. This skill never copies the plan into the repository and never commits it. `{{skill:exec}}` reads and updates the plan by its absolute path, and the feature branch has only code commits.

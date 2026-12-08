@@ -95,6 +95,13 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertEqual(self.text("skills/devkit-plan/SKILL.md"),
                          (GOLDEN / "skills/devkit-plan/SKILL.md").read_text())
 
+    def test_skills_have_no_forced_exec_rule(self):
+        for rel in ("skills/devkit-plan/SKILL.md", "skills/devkit-brainstorm/SKILL.md"):
+            with self.subTest(skill=rel):
+                t = self.text(rel)
+                self.assertNotIn("no in-session implementation path", t)
+                self.assertNotIn("Code changes always go through", t)
+
     def test_golden_agents(self):
         for name in ("devkit-plan-review.json", "devkit-worker.json"):
             with self.subTest(agent=name):
@@ -212,6 +219,18 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertIn('record "stats failed: <reason>" and continue with Step 10', text)
         self.assertIn('- Show the Stats report from Step 9 here, or "stats failed: <reason>".', text)
         self.assertNotIn("best-effort — if the stats agent fails", text)
+
+    def test_exec_external_review_loop_has_two_iterations(self):
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn("- external review iterations: 2", text)
+        self.assertIn("Loop up to 2 times", text)
+        self.assertNotIn("Loop up to 10 times", text)
+        self.assertIn("`[open] <severity>: <file:line> - <description>`", text)
+        self.assertIn("**Report open findings**", text)
+        # The last iteration does not start the fixer for blocking findings: they stay open.
+        self.assertIn("skip this item and item 7 when this is iteration 2", text)
+        self.assertIn("[open] <severity>: <file:line> - <description>",
+                      self.text("skills/devkit-exec/references/prompts/progress-file.md"))
 
     def test_exec_worker_briefs_name_the_worktree(self):
         """Kiro subagents start in the session workspace, not the worktree: every code

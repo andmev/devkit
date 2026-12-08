@@ -26,9 +26,9 @@ PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(PLUGIN_ROOT, "references", "routing.md")
 MAX_CHARS = 9000
 KIRO_MAX_CHARS = 2800           # Kiro cuts at 3,000 characters; keep a margin
-KIRO_POINTER = ("devkit routing guide: read %s now, before you start the work. It says how to "
-                "use the `devkit route:` line of each prompt (question, simple, medium, complex, "
-                "risky), where devkit data goes and when to use the plan and exec skills.")
+KIRO_POINTER = ("devkit routing guide: read %s now, before you start the work. The `devkit route:` "
+                "line of each prompt is a hint; the size of the task decides the path. The guide "
+                "says where devkit data goes and when to use the plan and exec skills.")
 # The root token that the build wrote into the guide: Claude "${..._PLUGIN_ROOT}", Kiro
 # "${KIRO_HOME:-$HOME/.kiro}/devkit".
 ROOT_TOKEN = re.compile(r"\$\{[A-Z_]*PLUGIN_ROOT\}|\$\{KIRO_HOME:-\$HOME/\.kiro\}/devkit")

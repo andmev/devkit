@@ -1,6 +1,6 @@
 {
   "name": "devkit",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "devkit plugin for OpenCode: session guide, route line, model router, guards and project rules",
   "type": "module",
   "main": "index.js"
