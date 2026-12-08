@@ -380,6 +380,40 @@ class InstallTest(unittest.TestCase):
         with open(self.k("hooks", "devkit.json")) as f:
             self.assertEqual(f.read(), "{}")
 
+    def test_foreign_path_that_appears_during_the_install_is_kept(self):
+        """Race: a foreign path appears after the ownership check. Exclusive creation fails
+        on it, the run stops, the path stays and the manifest does not claim it."""
+        sys.path.insert(0, os.path.join(REPO, "tools"))
+        self.addCleanup(sys.path.remove, os.path.join(REPO, "tools"))
+        import install
+        from unittest import mock
+        for dev in (False, True):
+            with self.subTest(dev=dev):
+                shutil.rmtree(self.kiro, ignore_errors=True)
+                foreign = self.k("agents", AGENTS[-1])
+                real = install.write_manifest
+                calls = []
+
+                def racing(*args):
+                    real(*args)
+                    if not calls:                      # after the check, before placement
+                        os.makedirs(os.path.dirname(foreign), exist_ok=True)
+                        with open(foreign, "w") as f:
+                            f.write("mine")
+                    calls.append(args)
+                with mock.patch.dict(os.environ, self.env), \
+                        mock.patch.object(install, "write_manifest", racing):
+                    with self.assertRaises(install.InstallError) as ctx:
+                        install.install(dev)
+                self.assertIn(foreign, str(ctx.exception))
+                with open(foreign) as f:
+                    self.assertEqual(f.read(), "mine")
+                with open(self.k("devkit", "install-manifest.json")) as f:
+                    paths = json.load(f)["paths"]
+                self.assertNotIn("agents/" + AGENTS[-1], paths)
+                for rel in paths:                      # each recorded path was created
+                    self.assertTrue(os.path.lexists(self.k(rel)), rel)
+
     # ---- arguments ---------------------------------------------------------------
 
     def test_unknown_harness_fails(self):

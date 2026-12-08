@@ -221,35 +221,38 @@ behavior").
    `git check-ignore -q .claude/settings.local.json`. If git does not ignore it, do not write
    any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
    gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
-   there only after the user's yes. Then let the devkit rules renderer write the file from the
+   there only after the user's yes. Then let the devkit rules renderer plan the file from the
    `setup rules` line of project.md:
 
    ```bash
    python3 "{{devkit_root}}/hooks/rules.py" apply --harness all-installed --current claude --scope project --project "<checkout>"
    ```
 
-   It adds the rules to `permissions.deny` and `permissions.ask`, keeps every other key and
-   rule, adds no duplicates and never makes a rule weaker. It writes atomically and puts a
-   backup of the old file into `<store>/backups/`. After it the self-protect deny rule is
-   active. It also writes the same rules into every other installed harness (Kiro CLI, when
-   devkit is installed there: a file outside the repository), and prints the harnesses
-   (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); name these
-   in the report. Exit 1: a file is not valid JSON or has a form that the renderer does not
-   understand; nothing changed. Show the error and stop. Exit 3: a deny rule protects the file
-   (the self-protect rule `Edit(/.claude/settings.local.json)` or a broader `Edit` or `Read`
-   deny rule that covers it) and a change is necessary; this file did not change (the files of
-   the other harnesses did). The renderer never changes a protected file: it prints the exact
-   rules to add and to remove. Do not try other write paths: run the same command again with
-   `--dry-run`, show the full new JSON and the printed rules, and tell the user to paste it.
-   Validate the file with `python3 -m json.tool`.
+   It never writes a Claude Code file. It prints a `claude plan` for
+   `.claude/settings.local.json`: the rules to add and to remove, then the exact `old_string`
+   and `new_string` for one {{edit_tool}} call (or the full `content` for one {{write_tool}}
+   call when the file is new). The plan adds the rules to `permissions.deny` and
+   `permissions.ask`, keeps every other key and rule, adds no duplicates and never makes a
+   rule weaker. Make the planned change with exactly that tool and text (read the file
+   first), so Claude Code's own deny rules apply. After it the self-protect deny rule is
+   active. Run the command again: it must print no `claude plan`. Validate the file with
+   `python3 -m json.tool`. The command also writes the same rules into every other installed
+   harness (Kiro CLI, when devkit is installed there: a file outside the repository), and
+   prints the harnesses (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no
+   Kiro form"); name these in the report. Exit 1: a file is not valid JSON or has a form that
+   the renderer does not understand; nothing changed. Show the error and stop. If a deny rule
+   blocks the edit (the self-protect rule `Edit(/.claude/settings.local.json)` or a broader
+   rule), do not try other write paths: run the same command again with `--dry-run`, show the
+   full new JSON and the rules of the plan, and tell the user to paste it.
 
 Rerun. Before step 5.2 overwrites project.md, copy the value of the old `setup rules` line (no
 line: make the value from the old values with the table in step 4, same format). Add it to the
 apply command in single quotes: `--previous-setup-rules '<old value>'`. The renderer then
 computes the removal of only the old setup rules that the new line does not have, and of an old
 `Write(/.claude/settings.local.json)` rule. It keeps the self-protect rules and all other rules.
-After the first run the file has the self-protect rule, so a rerun that changes rules ends with
-exit 3 (see above). If the command is blocked, do the same: do not try other write paths.
+After the first run the file has the self-protect rule, so the planned edit of a rerun that
+changes rules is blocked (see above). If the command is blocked, do the same: do not try other
+write paths.
 
 {{end}}
 {{if:kiro}}
@@ -264,13 +267,15 @@ exit 3 (see above). If the command is blocked, do the same: do not try other wri
    the repository; Kiro CLI reads it for this workspace). It adds the deny and ask rules, keeps
    every other rule, adds no duplicates and never makes a rule weaker. It prints each rule that
    Kiro CLI cannot express ("no Kiro form"); name these in the report. It writes atomically and
-   puts a backup of the old file into `<store>/backups/`. It also brings the same rules to the
-   other installed harnesses (`harnesses: ...` in the output); it only updates a project file
-   of another harness that exists and never creates a file in the repository. Exit 1: a file
-   has a form that the renderer does not understand; nothing changed. Show the error and stop.
-   Exit 3: the project file of another harness is protected by its own deny rule and did not
-   change; the Kiro CLI file was written. Name the printed rules in the report for the user to
-   add by hand.
+   puts a backup of the old file next to it (`permissions.yaml.bak-<YYYYMMDD>`). It names the
+   other installed harnesses (`harnesses: ...` in the output). It never writes a Claude Code
+   file: when this checkout has a Claude Code project rules file and Claude Code is installed,
+   it prints a `claude plan` for it (the rules to add and the exact edits). Do not make these
+   edits from Kiro CLI: Claude Code's own deny rules protect the file only from Claude Code's
+   tools. Name the rules of the plan in the report: the next devkit setup or learn run in
+   Claude Code makes the same plan, or the user adds them by hand. It never creates a file in
+   the repository. Exit 1: a file has a form that the renderer does not understand; nothing
+   changed. Show the error and stop.
 
 Rerun. The Kiro CLI rules are add-only: the renderer never removes a rule (it ignores
 `--previous-setup-rules`). If the user made an item less strict, name the old rules in the

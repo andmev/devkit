@@ -1,7 +1,9 @@
-"""Tests for rules.py: one canonical rule set, the Claude renderer and the Kiro renderer.
+"""Tests for rules.py: one canonical rule set, the Claude plan and the Kiro renderer.
 
 Every test uses a temporary HOME and a temporary DEVKIT_HOME. No test reads or writes the
 real ~/.claude, ~/.kiro, ~/.devkit or a real project (Kiro tests use a temporary KIRO_HOME).
+rules.py never writes a Claude Code file: agent_apply() makes the planned Claude changes the
+way the agent does with the Edit and Write tools.
 """
 import io
 import json
@@ -52,6 +54,28 @@ def dump(data):
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def agent_apply(changes):
+    """Make the planned Claude changes like the Edit tool (old_string must occur once) and the
+    Write tool do."""
+    for c in changes:
+        if not c.by_agent:
+            continue
+        st = rules.agent_step(c)
+        path = st["path"]
+        if st["action"] == "create":
+            assert not os.path.lexists(path), path
+            write(path, st["content"])
+        elif st["action"] == "write":
+            write(path, st["content"])
+        else:
+            text = read(path)
+            assert text.count(st["old_string"]) == 1, (path, st["old_string"])
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace(st["old_string"], st["new_string"]))
+        if st["executable"]:
+            os.chmod(path, 0o755)
+
+
 def snapshot(root):
     """{relative path: bytes} of every file below root."""
     out = {}
@@ -81,6 +105,12 @@ class Base(unittest.TestCase):
         with open(os.path.join(folder, "project.md"), "a") as f:
             f.write("- profile: work\n" + setup_line + extra)
         return repo, folder
+
+    def capply(self, scope="all", project="", previous=None):
+        """rules.apply for Claude (writes nothing), then the agent's Edit and Write calls."""
+        changes = rules.apply("claude", scope, project=project, previous=previous)
+        agent_apply(changes)
+        return changes
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -186,7 +216,10 @@ class ClaudeProjectTest(Base):
 
     def test_fresh_file_equals_setup_output(self):
         repo, folder = self.project()
-        rules.apply("claude", "project", project=repo)
+        [change] = rules.apply("claude", "project", project=repo)
+        self.assertFalse(os.path.exists(self.settings(repo)))         # rules.py wrote nothing
+        self.assertEqual(rules.agent_step(change)["action"], "create")
+        agent_apply([change])
         # What setup step 5.4 writes today: the rules of the setup rules line, by list.
         expected = {"permissions": {
             "deny": ["Bash(git push * develop*)", "Bash(git push * HEAD:develop*)",
@@ -203,7 +236,7 @@ class ClaudeProjectTest(Base):
                                             "defaultMode": "plan"},
                "hooks": {"Stop": []}}
         write(self.settings(repo), json.dumps(old))
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         new = read_json(self.settings(repo))
         self.assertEqual(new["model"], "x")
         self.assertEqual(new["hooks"], {"Stop": []})
@@ -213,24 +246,21 @@ class ClaudeProjectTest(Base):
         self.assertEqual(deny[:2], ["Bash(curl *)", "Read(/.env*)"])
         self.assertEqual(deny.count("Read(/.env*)"), 1)
         self.assertIn("Bash(gh pr merge*)", deny)
-        # backup of the old file in the store, not in the repository
-        backups = os.listdir(os.path.join(folder, "backups"))
-        self.assertEqual(len(backups), 1)
-        self.assertTrue(backups[0].startswith("settings.local.json.bak-"))
-        self.assertEqual(json.loads(read(os.path.join(folder, "backups", backups[0]))), old)
+        # no backup: not in the store (Python never writes there), not in the repository
+        self.assertFalse(os.path.exists(os.path.join(folder, "backups")))
         self.assertEqual(sorted(os.listdir(os.path.join(repo, ".claude"))), ["settings.local.json"])
 
     def test_never_weaker(self):
         repo, folder = self.project()
         write(self.settings(repo), json.dumps({"permissions": {"deny": ["Bash(git reset --hard*)"]}}))
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         perms = read_json(self.settings(repo))["permissions"]
         self.assertIn("Bash(git reset --hard*)", perms["deny"])
         self.assertNotIn("ask", perms)
 
     def test_second_apply_changes_nothing(self):
         repo, folder = self.project()
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         before = snapshot(repo), snapshot(folder)
         changes = rules.apply("claude", "project", project=repo)
         self.assertEqual(changes, [])
@@ -244,19 +274,16 @@ class ClaudeProjectTest(Base):
             "deny": ["Bash(curl *)", "Bash(git push * develop*)", "Bash(npm run deploy*)",
                      "Bash(git reset --hard*)", "Edit(/.claude/settings.local.json)",
                      "Write(/.claude/settings.local.json)"]}}))
-        # The file has the self-protect rule: apply refuses (exit 3 in the CLI), --dry-run
-        # shows the file that the user must write by hand.
+        # rules.py writes nothing; the plan names each rule to add or remove (the report
+        # when the self-protect rule blocks the agent's Edit call).
         before = snapshot(repo), snapshot(folder)
-        with self.assertRaises(rules.ProtectedError) as ctx:
-            rules.apply("claude", "project", project=repo, previous=old_value)
+        [change] = rules.apply("claude", "project", project=repo, previous=old_value)
         self.assertEqual((snapshot(repo), snapshot(folder)), before)
-        msg = str(ctx.exception)
-        self.assertIn('remove from permissions.deny: "Bash(npm run deploy*)"', msg)
-        self.assertIn('add to permissions.ask: "Bash(git reset --hard*)"', msg)
-        self.assertIn('add to permissions.deny: "Bash(gh pr merge*)"', msg)
-        [change] = rules.apply("claude", "project", project=repo, previous=old_value,
-                               dry_run=True)
-        perms = json.loads(change.after)["permissions"]
+        self.assertIn('remove from permissions.deny: "Bash(npm run deploy*)"', change.notes)
+        self.assertIn('add to permissions.ask: "Bash(git reset --hard*)"', change.notes)
+        self.assertIn('add to permissions.deny: "Bash(gh pr merge*)"', change.notes)
+        agent_apply([change])
+        perms = read_json(self.settings(repo))["permissions"]
         self.assertIn("Bash(curl *)", perms["deny"])                  # user rule kept
         self.assertNotIn("Bash(npm run deploy*)", perms["deny"])      # old setup rule gone
         self.assertNotIn("Write(/.claude/settings.local.json)", perms["deny"])
@@ -268,7 +295,7 @@ class ClaudeProjectTest(Base):
         repo, folder = self.project()
         write(self.settings(repo), json.dumps({"permissions": {
             "deny": ["Bash(npm run deploy*)", "Write(/.claude/settings.local.json)"]}}))
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         deny = read_json(self.settings(repo))["permissions"]["deny"]
         self.assertIn("Bash(npm run deploy*)", deny)
         self.assertIn("Write(/.claude/settings.local.json)", deny)
@@ -289,29 +316,38 @@ class ClaudeProjectTest(Base):
 
     def test_learn_project_rule_reaches_settings(self):
         repo, folder = self.project()
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         rules.add_project(folder, {"kind": "deny", "match": "Bash(rm -rf *)"})
-        # After the first run the file has the self-protect rule: learn gets the exact rule
-        # to report (its fallback), the file does not change.
+        # rules.py prints the exact Edit call for the agent and writes nothing.
         before = read(self.settings(repo))
         code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
                                       "--project", repo)
-        self.assertEqual(code, 3)
-        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', err)
+        self.assertEqual(code, 0, err)
+        self.assertIn("claude plan: 1 change(s)", out)
+        self.assertIn("== claude edit 1/1: %s ==" % self.settings(repo), out)
+        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', out)
+        self.assertIn("--- old_string ---", out)
+        self.assertIn("--- new_string ---", out)
         self.assertEqual(read(self.settings(repo)), before)
-        [change] = rules.apply("claude", "project", project=repo, dry_run=True)
-        self.assertEqual(json.loads(change.after)["permissions"]["deny"][-1], "Bash(rm -rf *)")
+        self.capply("project", project=repo)
+        self.assertEqual(read_json(self.settings(repo))["permissions"]["deny"][-1],
+                         "Bash(rm -rf *)")
 
-    def test_first_run_writes_and_unprotected_file_changes(self):
+    def test_existing_file_gets_a_small_edit(self):
         repo, folder = self.project(setup_line="- setup rules: `Bash(gh pr merge*)` (deny)\n")
-        write(self.settings(repo), json.dumps({"permissions": {"deny": ["Bash(curl *)"]}}))
-        rules.apply("claude", "project", project=repo)
+        write(self.settings(repo), dump({"model": "x", "permissions": {"deny": ["Bash(curl *)"]}}))
+        [change] = rules.apply("claude", "project", project=repo)
+        step = rules.agent_step(change)
+        self.assertEqual(step["action"], "edit")
+        self.assertEqual(step["old_string"], '      "Bash(curl *)"')
+        self.assertEqual(step["new_string"], '      "Bash(curl *)",\n      "Bash(gh pr merge*)"')
+        agent_apply([change])
         self.assertEqual(read_json(self.settings(repo))["permissions"]["deny"],
                          ["Bash(curl *)", "Bash(gh pr merge*)"])
 
-    def test_protected_file_without_change_is_no_error(self):
+    def test_no_change_gives_no_plan(self):
         repo, folder = self.project()
-        rules.apply("claude", "project", project=repo)
+        self.capply("project", project=repo)
         self.assertEqual(rules.apply("claude", "project", project=repo), [])
 
 
@@ -365,33 +401,31 @@ class ClaudeGlobalTest(Base):
                                      "permissions": {"deny": ["Bash(sudo *)"]}}))
         rules.add_global({"kind": "deny", "match": "Bash(git push --force *)",
                           "date": "2026-12-07", "cause": "agent force-pushed main"})
-        rules.apply("claude", "global")
+        self.capply("global")
         # learn today: load, append to permissions.deny, dump
         self.assertEqual(read(self.settings()), dump({"enabledPlugins": {"a": True},
                          "permissions": {"deny": ["Bash(sudo *)", "Bash(git push --force *)"]}}))
-        backups = [n for n in os.listdir(self.claude) if n.startswith("settings.json.bak-")]
-        self.assertEqual(len(backups), 1)
+        self.assertEqual(os.listdir(self.claude), ["settings.json"])      # no backup
 
-    def test_symlinked_settings_stay_a_link(self):
+    def test_symlinked_settings_python_writes_nothing(self):
         dotfiles = os.path.join(self.home, "dotfiles")
         target = os.path.join(dotfiles, "settings.json")
         write(target, dump({"permissions": {"deny": ["Bash(sudo *)"]}}))
         os.makedirs(self.claude)
         os.symlink(target, self.settings())
         rules.add_global({"kind": "deny", "match": "Bash(git push --force *)"})
-        rules.apply("claude", "global")
+        before = snapshot(dotfiles), snapshot(self.claude)
+        changes = rules.apply("claude", "global")
+        self.assertEqual((snapshot(dotfiles), snapshot(self.claude)), before)
+        self.assertEqual([c.path for c in changes], [self.settings()])  # the agent edits it
+        agent_apply(changes)
         self.assertTrue(os.path.islink(self.settings()))
         self.assertEqual(read_json(target)["permissions"]["deny"],
                          ["Bash(sudo *)", "Bash(git push --force *)"])
-        backups = [n for n in os.listdir(self.claude) if n.startswith("settings.json.bak-")]
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(read_json(os.path.join(self.claude, backups[0])),
-                         {"permissions": {"deny": ["Bash(sudo *)"]}})
-        self.assertEqual([n for n in os.listdir(dotfiles) if n != "settings.json"], [])
 
     def test_no_settings_file(self):
         rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
-        rules.apply("claude", "global")
+        self.capply("global")
         self.assertEqual(read_json(self.settings()), {"permissions": {"ask": ["Bash(npm publish*)"]}})
         self.assertEqual(os.listdir(self.claude), ["settings.json"])  # no backup: no old file
 
@@ -399,7 +433,7 @@ class ClaudeGlobalTest(Base):
         user_hook = {"matcher": "Edit", "hooks": [{"type": "command", "command": "/x/y.sh"}]}
         write(self.settings(), dump({"hooks": {"PreToolUse": [user_hook]}}))
         self.add_guard()
-        rules.apply("claude", "global")
+        self.capply("global")
         script = os.path.join(self.claude, "hooks", "devkit-guard-push.sh")
         self.assertEqual(read(script), "#!/bin/sh\nexit 2\n")
         self.assertTrue(os.stat(script).st_mode & stat.S_IXUSR)
@@ -431,7 +465,7 @@ class ClaudeGlobalTest(Base):
              "command": os.path.join(self.claude, "hooks", "devkit-guard-push.sh")}]}
         write(self.settings(), dump({"hooks": {"PreToolUse": [other]}}))
         self.add_guard()
-        rules.apply("claude", "global")
+        self.capply("global")
         self.assertEqual(len(read_json(self.settings())["hooks"]["PreToolUse"]), 2)
 
     def test_nan_is_malformed(self):
@@ -440,34 +474,28 @@ class ClaudeGlobalTest(Base):
         with self.assertRaises(rules.RulesError):
             rules.apply("claude", "global")
 
-    def test_backup_never_overwritten(self):
-        write(self.settings(), dump({}))
-        rules.add_global({"kind": "deny", "match": "Bash(a*)"})
-        rules.apply("claude", "global")
-        rules.add_global({"kind": "deny", "match": "Bash(b*)"})
-        rules.apply("claude", "global")
-        backups = sorted(n for n in os.listdir(self.claude) if ".bak-" in n)
-        self.assertEqual(len(backups), 2)
-
-    def test_stale_target_stops(self):
+    def test_python_never_writes_a_claude_change(self):
         rules.add_global({"kind": "deny", "match": "Bash(a*)"})
         changes = rules.plan("claude", "global")
-        write(self.settings(), dump({"user": 1}))
-        with self.assertRaises(rules.RulesError):
+        self.assertTrue(changes and all(c.by_agent for c in changes))
+        with self.assertRaises(ValueError):
             rules._write_all(changes)
-        self.assertEqual(read_json(self.settings()), {"user": 1})
+        self.assertFalse(os.path.exists(self.claude))
 
     def test_line_appended_in_file_style(self):
         write(os.path.join(self.claude, "CLAUDE.md"), CLAUDE_MD)
         rules.add_global({"kind": "line", "match": "**Tests.** Run only changed tests. "
                           "(2026-12-08: full suite ran.)"})
-        rules.apply("claude", "global")
+        [change] = rules.apply("claude", "global")
+        self.assertEqual(change.notes, ["add rule line: **Tests.** Run only changed tests. "
+                                        "(2026-12-08: full suite ran.)"])
+        agent_apply([change])
         text = read(os.path.join(self.claude, "CLAUDE.md"))
         self.assertEqual(text, CLAUDE_MD.replace(
             "agent force-pushed main.)\n",
             "agent force-pushed main.)\n4. **Tests.** Run only changed tests. "
             "(2026-12-08: full suite ran.)\n"))
-        self.assertTrue(any(n.startswith("CLAUDE.md.bak-") for n in os.listdir(self.claude)))
+        self.assertEqual(os.listdir(self.claude), ["CLAUDE.md"])
 
     def test_existing_wrapped_line_not_added(self):
         write(os.path.join(self.claude, "CLAUDE.md"), CLAUDE_MD)
@@ -478,7 +506,7 @@ class ClaudeGlobalTest(Base):
 
     def test_line_without_claude_md(self):
         rules.add_global({"kind": "line", "match": "**A.** Do a. (2026-12-08: b.)"})
-        rules.apply("claude", "global")
+        self.capply("global")
         self.assertEqual(read(os.path.join(self.claude, "CLAUDE.md")),
                          "- **A.** Do a. (2026-12-08: b.)\n")
 
@@ -494,13 +522,13 @@ class ClaudeGlobalTest(Base):
 
     def test_no_temp_files_left(self):
         rules.add_global({"kind": "deny", "match": "Bash(x*)"})
-        rules.apply("claude", "global")
+        self.capply("global")
         self.assertEqual(os.listdir(self.claude), ["settings.json"])
 
     def test_global_apply_does_not_touch_project(self):
         repo, folder = self.project()
         rules.add_global({"kind": "deny", "match": "Bash(x*)"})
-        rules.apply("claude", "global")
+        self.capply("global")
         self.assertFalse(os.path.exists(os.path.join(repo, ".claude")))
 
 
@@ -569,10 +597,15 @@ class CliTest(Base):
         code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
                                       "--project", repo)
         self.assertEqual(code, 0, err)
-        self.assertIn("settings.local.json", out)
+        self.assertIn("== claude create 1/1: %s ==" % os.path.join(repo, ".claude",
+                                                                    "settings.local.json"), out)
+        self.assertIn("--- content ---", out)
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude")))
+        self.capply("project", project=repo)
         code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
                                       "--project", repo)
         self.assertIn("no change", out)
+        self.assertNotIn("claude plan", out)
 
     def test_malformed_gives_exit_1(self):
         repo, folder = self.project()
@@ -597,7 +630,8 @@ class CliTest(Base):
                             "project", "--project", repo], capture_output=True, text=True,
                            env=env, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(repo, ".claude", "settings.local.json")))
+        self.assertIn("claude plan: 1 change(s)", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "settings.local.json")))
 
 
 # ---- Kiro renderer -----------------------------------------------------------------
@@ -784,9 +818,12 @@ class KiroProjectTest(KiroBase):
         new = read(self.ws_file(repo))
         self.assertTrue(new.startswith(old))
         self.assertIn("gh pr merge*", new)
-        backups = os.listdir(os.path.join(folder, "backups"))
+        # the backup is next to the file below KIRO_HOME, never in the devkit store
+        self.assertFalse(os.path.exists(os.path.join(folder, "backups")))
+        ws = os.path.dirname(self.ws_file(repo))
+        backups = [n for n in os.listdir(ws) if n.startswith("permissions.yaml.bak-")]
         self.assertEqual(len(backups), 1)
-        self.assertEqual(read(os.path.join(folder, "backups", backups[0])), old)
+        self.assertEqual(read(os.path.join(ws, backups[0])), old)
 
     def test_covered_rule_is_not_added_but_weaker_one_is_made_stricter(self):
         repo, folder = self.project(setup_line="- setup rules: `Bash(sudo *)` (ask), "
@@ -1051,59 +1088,46 @@ class StaleReadTest(Base):
         self.assertIn("Bash(other *)", read(self.global_md))
 
 
-class ProtectionTest(Base):
-    def test_patterns_that_cover_the_project_file(self):
-        repo = os.path.realpath(tempfile.mkdtemp(prefix="devkit-prot-", dir=self.home))
-        cover = ("Edit(/.claude/settings.local.json)", "Edit(/.claude/**)", "Edit(/.claude/*)",
-                 "Edit(/.claude)", "Edit(/.claude/)", "Edit(**)", "Edit(/**)", "Edit(*)",
-                 "Edit(**/settings.local.json)", "Edit(settings.local.json)", "Edit(*.json)",
-                 "Edit(.claude/settings.local.json)", "Edit(./.claude/**)", "Edit(/**/*.json)",
-                 "Edit(/.claude/settings.*.json)", "Edit(/.claude/settings.local.jso?)",
-                 "Edit(//%s/.claude/**)" % repo.lstrip("/"), "Edit(~/**)", "Edit", "Write",
-                 "Write(*)", "MultiEdit", "Read", "Read(/.claude/**)", "Read(**/.claude/**)",
-                 "*", "E*", "Edit(/.claude/{a,b})", "Edit(/.claude/[s]ettings.local.json)",
-                 "not a rule (")
-        for rule in cover:
-            with self.subTest(rule=rule):
-                self.assertTrue(rules.covers_project_file(rule, repo))
-        free = ("Write(/.claude/settings.local.json)", "Write(/.claude/**)", "Bash(rm *)",
-                "Edit(/src/**)", "Read(/.env*)", "Edit(//etc/**)", "Edit(~/elsewhere/**)",
-                "NotebookEdit", "Edit(/.claude/settings.json)", "WebFetch", "mcp__x__y",
-                "Bash", "Edit(/.claude/settings.local.json.bak)")
-        for rule in free:
-            with self.subTest(rule=rule):
-                self.assertFalse(rules.covers_project_file(rule, repo))
+class ClaudeDenyRuleTest(Base):
+    """Claude Code's deny rules apply to the agent's Edit call, not to rules.py: rules.py only
+    plans, so no deny rule can be bypassed (symlink, broad pattern, global file)."""
 
-    def settings(self, repo):
-        return os.path.join(repo, ".claude", "settings.local.json")
-
-    def test_broad_local_deny_refuses(self):
+    def test_project_file_with_a_broad_deny_rule_is_not_written(self):
         repo, folder = self.project()
-        write(self.settings(repo), json.dumps({"permissions": {"deny": ["Edit(/.claude/**)"]}}))
+        local = os.path.join(repo, ".claude", "settings.local.json")
+        write(local, json.dumps({"permissions": {"deny": ["Edit(/.claude/**)"]}}))
         before = snapshot(repo), snapshot(folder)
-        with self.assertRaises(rules.ProtectedError) as ctx:
-            rules.apply("claude", "project", project=repo)
-        self.assertEqual((snapshot(repo), snapshot(folder)), before)
-        self.assertIn("Edit(/.claude/**)", str(ctx.exception))
         code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
                                       "--project", repo)
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((snapshot(repo), snapshot(folder)), before)
+        self.assertIn("== claude edit 1/1: %s ==" % local, out)
 
-    def test_user_settings_deny_refuses_even_a_new_file(self):
-        repo, folder = self.project()
+    def test_global_files_with_a_deny_rule_are_not_written(self):
         write(os.path.join(self.claude, "settings.json"),
-              json.dumps({"permissions": {"deny": ["Edit(**/.claude/**)"]}}))
-        with self.assertRaises(rules.ProtectedError):
-            rules.apply("claude", "project", project=repo)
-        self.assertFalse(os.path.exists(self.settings(repo)))
+              dump({"permissions": {"deny": ["Edit(~/.claude/**)"]}}))
+        write(os.path.join(self.claude, "CLAUDE.md"), CLAUDE_MD)
+        write(os.path.join(self.store, "rules", "guards", "devkit-guard-x.sh"), "#!/bin/sh\n")
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.add_global({"kind": "guard", "match": "Bash", "script": "devkit-guard-x.sh"})
+        rules.add_global({"kind": "line", "match": "**N.** New. (2026-12-08: c.)"})
+        before = snapshot(self.claude)
+        code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "global")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(snapshot(self.claude), before)
+        self.assertIn("claude plan: 3 change(s)", out)
+        self.assertIn("chmod +x", out)
 
-    def test_shared_project_settings_deny_refuses(self):
-        repo, folder = self.project()
-        write(os.path.join(repo, ".claude", "settings.json"),
-              json.dumps({"permissions": {"deny": ["Edit(/.claude/settings.local.json)"]}}))
-        with self.assertRaises(rules.ProtectedError):
-            rules.apply("claude", "project", project=repo)
-        self.assertFalse(os.path.exists(self.settings(repo)))
+    def test_edit_pair(self):
+        before = "a\nb\nc\n"
+        self.assertEqual(rules.edit_pair(before, "a\nb\nX\nc\n"), ("b", "b\nX"))
+        self.assertEqual(rules.edit_pair(before, "a\nB\nc\n"), ("b", "B"))
+        # old_string grows until it is unique in the file
+        before = "x\n]\ny\n]\n"
+        old, new = rules.edit_pair(before, "x\n]\ny\nz\n]\n")
+        self.assertEqual(before.count(old), 1)
+        self.assertEqual(before.replace(old, new), "x\n]\ny\nz\n]\n")
+        self.assertEqual(rules.edit_pair("\n", "new\n"), ("", "new\n"))
 
 
 GUARD_PY = """#!/usr/bin/env python3
@@ -1149,6 +1173,18 @@ class KiroGuardReviewTest(KiroBase):
                                            "tool_input": {"path": "/x/a.lock"}})[0], 2)
         self.assertEqual(self.run_hook(m, {"tool_name": "str_replace",
                                            "tool_input": {"path": "/x/a.txt"}})[0], 0)
+
+    def test_broad_matcher_still_gives_devkit_names(self):
+        self.add_guard(".*")
+        rules.apply("kiro", "global")
+        code, err = self.run_hook(".*", {"tool_name": "execute_bash",
+                                         "tool_input": {"command": "echo BLOCKME"}})
+        self.assertEqual(code, 2)
+        self.assertIn("BLOCKME is denied", err)
+        self.assertEqual(self.run_hook(".*", {"tool_name": "str_replace",
+                                              "tool_input": {"path": "/x/a.lock"}})[0], 2)
+        self.assertEqual(self.run_hook(".*", {"tool_name": "execute_bash",
+                                              "tool_input": {"command": "echo ok"}})[0], 0)
 
     def test_mcp_guard_uses_kiro_selector_and_name(self):
         self.add_guard("mcp__postgres__query")
@@ -1253,9 +1289,17 @@ class AllInstalledTest(KiroBase):
                                       "kiro", "--project", repo)
         self.assertEqual(code, 0, err)
         self.assertIn("harnesses: claude, kiro", out)
-        self.assertIn("Bash(rm -rf *)", read_json(self.local(repo))["permissions"]["deny"])
-        self.assertIn("sudo *", read(self.user_file()))
+        self.assertIn("sudo *", read(self.user_file()))                 # Kiro: written
         self.assertIn("rm -rf *", read(self.ws_file(repo)))
+        # Claude: planned for the agent, not written
+        self.assertEqual(read_json(self.local(repo))["permissions"]["deny"], ["Bash(x *)"])
+        self.assertFalse(os.path.exists(os.path.join(self.claude, "settings.json")))
+        self.assertIn("claude plan: 2 change(s)", out)
+        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', out)
+        self.assertIn('add to permissions.deny: "Bash(sudo *)"', out)
+        harnesses, changes = rules.apply_installed(project=repo, current="kiro")
+        agent_apply(changes)
+        self.assertIn("Bash(rm -rf *)", read_json(self.local(repo))["permissions"]["deny"])
         self.assertIn("Bash(sudo *)", read_json(os.path.join(self.claude, "settings.json"))
                       ["permissions"]["deny"])
 
@@ -1266,21 +1310,23 @@ class AllInstalledTest(KiroBase):
         rules.apply_installed("project", project=repo, current="kiro")
         self.assertFalse(os.path.exists(self.local(repo)))
         self.assertTrue(os.path.isfile(self.ws_file(repo)))
-        rules.apply_installed("project", project=repo, current="claude")
+        harnesses, changes = rules.apply_installed("project", project=repo, current="claude")
+        self.assertFalse(os.path.exists(self.local(repo)))
+        agent_apply(changes)
         self.assertTrue(os.path.isfile(self.local(repo)))
 
-    def test_protected_claude_file_other_files_written_exit_3(self):
+    def test_claude_plan_and_kiro_file_written(self):
         os.makedirs(self.claude)
         self.install_kiro()
         repo, folder = self.project()
-        rules.apply("claude", "project", project=repo)            # has the self-protect rule
+        self.capply("project", project=repo)                     # has the self-protect rule
         with open(os.path.join(folder, "project.md"), "a") as f:
             f.write("- learn rules: `Bash(rm -rf *)` (deny)\n")
         before = read(self.local(repo))
         code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current",
                                       "claude", "--scope", "project", "--project", repo)
-        self.assertEqual(code, 3)
-        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', err)
+        self.assertEqual(code, 0, err)
+        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', out)
         self.assertEqual(read(self.local(repo)), before)
         self.assertIn("rm -rf *", read(self.ws_file(repo)))
         self.assertIn(self.ws_file(repo), out)
@@ -1293,6 +1339,11 @@ class AllInstalledTest(KiroBase):
         with self.assertRaises(rules.RulesError):
             rules.apply_installed("project", project=repo, current="claude")
         self.assertFalse(os.path.exists(self.local(repo)))
+
+    def test_harnesses_command(self):
+        self.install_kiro()
+        code, out, err = self.run_cli("harnesses", "--current", "claude")
+        self.assertEqual((code, out), (0, "harnesses: claude, kiro\n"))
 
     def test_unknown_current_is_an_argument_error(self):
         code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current", "x")

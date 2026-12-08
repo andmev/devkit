@@ -271,11 +271,14 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      `Read` -> `fs_read`, `Edit` -> `fs_write`. It prints the harnesses it wrote
      (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); report
      these. `apply` adds or makes stricter only, keeps every other rule, writes atomically,
-     makes a backup (`<file>.bak-<YYYYMMDD>`; project: in `<store>/backups/`) and stops with
-     exit 1 and no change if a file has a form that it does not understand. A run from Kiro CLI
-     never creates a project file of another harness; it only updates one that exists. Exit 3:
-     the project file of another harness is protected by its own deny rule and was not changed;
-     the other files were written. Report the rules that it prints for the user to add by hand.
+     makes a backup next to the file (`<file>.bak-<YYYYMMDD>`, below `~/.kiro`) and stops with
+     exit 1 and no change if a file has a form that it does not understand. It never writes a
+     Claude Code file: when Claude Code is installed, it prints a `claude plan` for it (the
+     rules or lines to add, and the exact edits). Do not make these edits from Kiro CLI: Claude
+     Code's own deny rules protect its files only from Claude Code's tools. Report the rules of
+     the plan: the next devkit learn run in Claude Code makes the same plan (its rules job ends
+     with an `apply` for every scope), or the user adds them by hand. A run from Kiro CLI never
+     creates a project file of another harness.
    - **Deny rule.** Global (`~/.kiro/settings/permissions.yaml`): `add --scope global --kind
      deny`, then `apply --scope global`. Project (`~/.kiro/workspace-roots/<sha256(cwd)[:16]>/permissions.yaml`;
      outside the repository; Kiro CLI reads it for the workspace `cwd`): add the rule to
@@ -321,9 +324,14 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      --harness all-installed --current kiro --scope global`: the renderer adds the line as a
      bullet to the devkit block of
      the global steering file `~/.kiro/steering/devkit-rules.md` (front matter `inclusion:
-     always`: every Kiro CLI session loads it). To merge into an existing global line, edit the
-     line in `~/.devkit/rules/global.md` and in the devkit block of
-     `~/.kiro/steering/devkit-rules.md` to the same text.
+     always`: every Kiro CLI session loads it). To merge into an existing global line (for
+     example, to make it stricter), give the line the same new text with the str_replace tool in
+     `~/.devkit/rules/global.md` and in the devkit block of `~/.kiro/steering/devkit-rules.md`.
+     Then run `R apply --harness all-installed --current kiro --scope global`. When Claude Code
+     is installed (`R harnesses --current kiro` names it), its `claude plan` adds the new line
+     to the Claude Code rule file; do not edit that file from Kiro CLI. Report the old and the new
+     line: the next devkit learn run in Claude Code adds the new line, and the user deletes the
+     old one there.
      For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
      worktree, branch or commit is necessary.
    - **Note.** Kiro CLI has no auto-memory. Append one line to `<store>/notes/feedback.md` (create

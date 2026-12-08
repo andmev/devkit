@@ -10,7 +10,12 @@ Logs that it reads (read only; it never writes):
   Usage: token counts of the assistant messages (each API message once).
 - kiro: `<KIRO_HOME or ~/.kiro>/sessions/<sha256(cwd)[:16]>/sess_<id>/messages.jsonl`; subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
-  Usage: credits from `usage_summary` (Kiro has no token counts).
+  Usage: credits from `usage_summary` (Kiro has no token counts). A subagent log is matched
+  to its `invoke_sub_agent` tool call in the session log (`{name, prompt, explanation}`) by
+  the tool call ID (= the log name) or else by the same first prompt: `agent_type` is the
+  agent `name`, `description` is the `explanation` (the phase label that exec gives), else
+  the agent name. A log without a matching call keeps the old form (no agent type, the
+  first 120 characters of its prompt).
 
 Common record (a harness or a log without usage data gives `"usage": null`, not an error):
     {"harness", "session_id", "path", "cwd", "started", "ended",
@@ -204,12 +209,46 @@ def _read_kiro(path, max_chars, session_id=None):
     return rec
 
 
+def _kiro_calls(path, max_chars):
+    """The invoke_sub_agent tool calls of a session log: [{id, name, prompt, explanation}]."""
+    calls = []
+    try:
+        for obj in _lines(path):
+            payload = obj.get("payload")
+            if not isinstance(payload, dict) or payload.get("type") != "tool_call" \
+                    or payload.get("toolName") != "invoke_sub_agent":
+                continue
+            args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+            prompt = args.get("prompt")
+            calls.append({"id": payload.get("toolCallId"),
+                          "name": args.get("name") if isinstance(args.get("name"), str) else None,
+                          "prompt": _cut(prompt, max_chars) if isinstance(prompt, str) else None,
+                          "explanation": args.get("explanation")
+                          if isinstance(args.get("explanation"), str) else None})
+    except OSError:
+        pass
+    return calls
+
+
 def _kiro_subagents(path, max_chars):
+    calls = _kiro_calls(path, max_chars)
+    used = set()
     out = []
     for log in sorted(glob.glob(os.path.join(os.path.dirname(path), "sub-executions", "*.jsonl"))):
         rec = _read_kiro(log, max_chars, session_id=os.path.basename(log)[:-len(".jsonl")])
-        rec["agent_type"] = None
-        rec["description"] = rec["prompts"][0]["text"][:120] if rec["prompts"] else None
+        first = rec["prompts"][0]["text"] if rec["prompts"] else None
+        call = next((c for i, c in enumerate(calls) if i not in used
+                     and c["id"] == rec["session_id"]), None)
+        if call is None and first is not None:
+            call = next((c for i, c in enumerate(calls) if i not in used
+                         and c["prompt"] == first), None)
+        if call is not None:
+            used.add(calls.index(call))
+            rec["agent_type"] = call["name"]
+            rec["description"] = call["explanation"] or call["name"]
+        else:
+            rec["agent_type"] = None
+            rec["description"] = first[:120] if first else None
         out.append(rec)
     return out
 

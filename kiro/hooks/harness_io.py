@@ -11,8 +11,11 @@ hooks goes into the context; a JSON object on stdout can carry a decision
 Kiro CLI 3.8.2 (V3): the same stdin keys (`session_id`, `hook_event_name`, `cwd`, plus `prompt`
 for UserPromptSubmit or `tool_name` and `tool_input` for PreToolUse). The prompt comes in the
 stdin field `prompt`; the CLI does not set USER_PROMPT. Plain stdout of SessionStart and
-UserPromptSubmit goes into the agent context; exit 2 blocks a tool. A Kiro hook cannot change a
-tool input, so a JSON output is not written for Kiro (https://kiro.dev/docs/hooks.md).
+UserPromptSubmit goes into the agent context; exit 2 blocks a tool. A Kiro PreToolUse hook can
+replace a tool input with `hookSpecificOutput.updatedInput` (Kiro CLI 3.4.0+), but the
+`invoke_sub_agent` input has no model field, so the devkit hooks (which only set a subagent
+model in Claude Code) write no JSON output for Kiro
+(https://kiro.dev/docs/hooks/types/).
 
 This module uses only the standard library and works on Python 3.9.
 """
@@ -66,7 +69,8 @@ def write_result(harness: str = DEFAULT, text: str = "", output=None, block: str
     """Give a hook result to the harness. Return the exit code for sys.exit().
 
     block:  a reason; the tool is blocked (exit 2, the reason on stderr). Nothing else is written.
-    output: a JSON object for stdout. Only Claude takes it; Kiro has no such channel.
+    output: a JSON object for stdout. Only written for Claude (devkit's only output sets a
+            subagent model, which Kiro's invoke_sub_agent input does not have).
     text:   plain text for stdout (it becomes agent context) and a newline.
     """
     check(harness)

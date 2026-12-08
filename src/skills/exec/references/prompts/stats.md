@@ -39,6 +39,10 @@ Group subagents by phase using the `description` field:
 - "Fixer - external review", "Fixer - codex", "Codex fixer" → External review fixer
 - "CI fix" → CI fix
 
+{{if:kiro}}
+In Kiro CLI `description` is the `explanation` that exec gave the subagent (the labels above). A record whose `description` is not one of these labels (it is the agent name or a prompt text) goes into the phase "Other", named by its `agent_type`.
+
+{{end}}
 A phase's parallel execution detection: if all agents within a phase have `started` times within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
 
 ## Read the progress file

@@ -182,13 +182,15 @@ behavior").
    the repository; Kiro CLI reads it for this workspace). It adds the deny and ask rules, keeps
    every other rule, adds no duplicates and never makes a rule weaker. It prints each rule that
    Kiro CLI cannot express ("no Kiro form"); name these in the report. It writes atomically and
-   puts a backup of the old file into `<store>/backups/`. It also brings the same rules to the
-   other installed harnesses (`harnesses: ...` in the output); it only updates a project file
-   of another harness that exists and never creates a file in the repository. Exit 1: a file
-   has a form that the renderer does not understand; nothing changed. Show the error and stop.
-   Exit 3: the project file of another harness is protected by its own deny rule and did not
-   change; the Kiro CLI file was written. Name the printed rules in the report for the user to
-   add by hand.
+   puts a backup of the old file next to it (`permissions.yaml.bak-<YYYYMMDD>`). It names the
+   other installed harnesses (`harnesses: ...` in the output). It never writes a Claude Code
+   file: when this checkout has a Claude Code project rules file and Claude Code is installed,
+   it prints a `claude plan` for it (the rules to add and the exact edits). Do not make these
+   edits from Kiro CLI: Claude Code's own deny rules protect the file only from Claude Code's
+   tools. Name the rules of the plan in the report: the next devkit setup or learn run in
+   Claude Code makes the same plan, or the user adds them by hand. It never creates a file in
+   the repository. Exit 1: a file has a form that the renderer does not understand; nothing
+   changed. Show the error and stop.
 
 Rerun. The Kiro CLI rules are add-only: the renderer never removes a rule (it ignores
 `--previous-setup-rules`). If the user made an item less strict, name the old rules in the

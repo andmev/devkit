@@ -15,6 +15,9 @@ rebuild takes effect at once. The agents name their skills as skill://~/.kiro/sk
 KIRO_HOME that is not ~/.kiro, the installer writes each agent file (also with --dev) with that
 path changed to KIRO_HOME, so the agents see the installed skills. The owned paths are listed in KIRO/devkit/install-manifest.json.
 A path that exists and is not in the manifest is foreign: the install stops before any write.
+Every target is created exclusively (a new folder, file or symlink fails if the path exists),
+and the manifest records a path only after this run created it, so a foreign path that appears
+during the run is never removed: the run stops and leaves it as it is.
 Every owned path must resolve inside KIRO_HOME with no symlink in its parent folders; an owned
 path that is a symlink must point into the recorded source kiro/ folder (the --dev links).
 Else the run stops before any change.
@@ -165,12 +168,29 @@ def remove(path: str) -> None:
         shutil.rmtree(path)
 
 
-def place(src: str, dst: str, dev: bool) -> None:
+def create(src: str, dst: str, dev: bool, text=None) -> None:
+    """Create dst exclusively: os.symlink, os.mkdir and open(..., "x") fail with
+    FileExistsError when the path exists, so a path that another process made is never
+    replaced. Only the top path is exclusive; the folder contents are ours (new folder)."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if dev:
+    if dev and text is None:
         os.symlink(src, dst)
+    elif text is None and os.path.isdir(src):
+        os.mkdir(dst)
+    else:
+        with open(dst, "x"):
+            pass
+
+
+def fill(src: str, dst: str, dev: bool, text=None) -> None:
+    """Put the content into the path that create() made."""
+    if dev and text is None:
+        return
+    if text is not None:
+        with open(dst, "w", encoding="utf-8") as f:
+            f.write(text)
     elif os.path.isdir(src):
-        shutil.copytree(src, dst, ignore=IGNORE)
+        shutil.copytree(src, dst, ignore=IGNORE, dirs_exist_ok=True)
     else:
         shutil.copy2(src, dst)
 
@@ -212,22 +232,33 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     stale = sorted(owned - set(new))
     for rel in new + stale:                 # every path that this run can remove or write
         _checked(root, rel, sources)
-    # Record every path that this run can touch before the first change, so a failed run
-    # can be repeated or uninstalled.
-    write_manifest(root, "dev" if dev else "copy", src, new + stale)
+    mode = "dev" if dev else "copy"
+    # The manifest lists only paths that devkit owns now: the old owned paths, and each new
+    # path right after this run created it. A failed run can be repeated or uninstalled.
+    recorded = [rel for rel in new + stale if rel in owned]
+    write_manifest(root, mode, src, recorded)
     for rel in stale:
         remove(_checked(root, rel, sources))
+        recorded.remove(rel)
+        write_manifest(root, mode, src, recorded)
     for rel, path in targets:
         dst = _checked(root, rel, sources)
-        remove(dst)
+        if rel in owned:
+            remove(dst)
         text = agent_for_home(path, root) if rel.startswith("agents/") else None
-        if text is None:
-            place(os.path.abspath(path), dst, dev)
-        else:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(dst, "w", encoding="utf-8") as f:
-                f.write(text)
-    write_manifest(root, "dev" if dev else "copy", src, new)
+        try:
+            create(os.path.abspath(path), dst, dev, text)
+        except FileExistsError:
+            if rel in recorded:
+                recorded.remove(rel)
+            write_manifest(root, mode, src, recorded)
+            raise InstallError("%s appeared during the install and is not devkit-owned; it was "
+                               "not changed. Move it away and run again" % dst)
+        if rel not in recorded:
+            recorded.append(rel)
+            write_manifest(root, mode, src, recorded)
+        fill(os.path.abspath(path), dst, dev, text)
+    write_manifest(root, mode, src, new)
     return new
 
 

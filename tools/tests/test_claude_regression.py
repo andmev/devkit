@@ -21,8 +21,9 @@ EXCLUDED = ("hooks/tests/",)  # dev-only files, moved to core/hooks/tests
 SCRIPTS = ("hooks/session_guide.py", "hooks/jev_prompt.py", "hooks/jev_router.py",
            "hooks/devkitlib.py")
 NEW = ("hooks/harness_io.py", "hooks/rules.py", "hooks/sessions.py")
-# Skill text that changed on purpose: setup and learn write rules through hooks/rules.py
-# (Task 6, one rule set). rules.py tests check that the written Claude files are the same.
+# Skill text that changed on purpose: setup and learn plan rules through hooks/rules.py
+# (Task 6, one rule set) and make the Claude edits with the Edit tool. rules.py tests check
+# that the planned Claude files are the same.
 # Task 7 adds: learn and the exec stats prompt read session logs through hooks/sessions.py.
 CHANGED = ("skills/setup/SKILL.md", "skills/learn/SKILL.md",
            "skills/exec/references/prompts/stats.md")

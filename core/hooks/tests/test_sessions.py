@@ -145,6 +145,35 @@ class KiroReader(Base):
         self.assertEqual(subs[0]["usage"], {"credits": 0.1, "unit": "credit"})
         self.assertEqual(subs[0]["tool_uses"], 1)
 
+    def test_subagent_identity_from_the_tool_call(self):
+        sess = os.path.join(self.tmp, "kiro-ident", "sess_x")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+        brief = "First read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them. "
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:0%sZ" % i,
+                               "payload": payload}) + "\n"
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            f.write(line(1, {"type": "tool_call", "toolCallId": "call-1",
+                             "toolName": "invoke_sub_agent",
+                             "args": {"name": "devkit-worker", "prompt": brief + "task 1",
+                                      "explanation": "Execute task 1"}}))
+            f.write(line(2, {"type": "tool_call", "toolCallId": "call-2",
+                             "toolName": "invoke_sub_agent",
+                             "args": {"name": "devkit-worker", "prompt": brief + "review"}}))
+        # one log has the tool call ID as its name, the other one only the same prompt
+        with open(os.path.join(sess, "sub-executions", "call-1.jsonl"), "w") as f:
+            f.write(line(3, {"type": "user", "content": "other text"}))
+        with open(os.path.join(sess, "sub-executions", "zz.jsonl"), "w") as f:
+            f.write(line(4, {"type": "user", "content": brief + "review"}))
+        with open(os.path.join(sess, "sub-executions", "zzz.jsonl"), "w") as f:
+            f.write(line(5, {"type": "user", "content": brief + "unknown"}))
+        subs = sessions.read_subagents("kiro", os.path.join(sess, "messages.jsonl"))
+        got = [(s["session_id"], s["agent_type"], s["description"]) for s in subs]
+        self.assertEqual(got, [("call-1", "devkit-worker", "Execute task 1"),
+                               ("zz", "devkit-worker", "devkit-worker"),
+                               ("zzz", None, (brief + "unknown")[:120])])
+
     def test_session_without_sub_executions(self):
         p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
         self.assertEqual(sessions.read_subagents("kiro", os.path.normpath(p)), [])
