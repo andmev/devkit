@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0  # the parity test reads an old commit (c985257)
+          fetch-depth: 0  # the Claude regression and behaviour tests read an old commit (c985257)
 
       - uses: actions/setup-python@v5
         with:

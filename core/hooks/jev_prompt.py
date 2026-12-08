@@ -33,6 +33,7 @@ import hashlib, json, os, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
+import harness_io  # noqa: E402
 
 THRESHOLD = 0.8
 LOG_DIR = os.path.expanduser("~/.claude/feedback")
@@ -272,11 +273,10 @@ def remind() -> None:
 
 
 def main() -> None:
-    try:
-        event = json.load(sys.stdin)
-    except Exception:
-        return
-    if not isinstance(event, dict):
+    # Claude and Kiro both send the prompt in the stdin field "prompt" and take plain stdout
+    # as context, so the printed lines are the same (harness_io.py).
+    event = harness_io.read_event(harness_io.harness_from_argv())
+    if not event:
         return
     if not devkitlib.devkit_active(event.get("cwd") or os.getcwd()):
         return                  # devkit is not set up in this project (D27)

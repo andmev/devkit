@@ -11,10 +11,11 @@ the dated lessons of this project; they are in the devkit store, not in the repo
 The output stays under MAX_CHARS: the hook output has a cap of 10000 characters.
 No network. All errors are silent; the hook always exits 0.
 """
-import json, os, sys
+import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
+import harness_io  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(PLUGIN_ROOT, "references", "routing.md")
@@ -45,13 +46,9 @@ def rules_part(folder: str, room: int) -> str:
 
 
 def main() -> None:
-    event = {}
-    try:
-        if not sys.stdin.isatty():          # never wait for input from a terminal
-            event = json.load(sys.stdin)
-    except Exception:
-        event = {}
-    cwd = (event.get("cwd") if isinstance(event, dict) else "") or os.getcwd()
+    harness = harness_io.harness_from_argv()
+    event = harness_io.read_event(harness)      # {} on a terminal or bad input
+    cwd = event.get("cwd") or os.getcwd()
     if not devkitlib.devkit_active(cwd):
         return                  # devkit is not set up for this project (D27)
     folder = devkitlib.project_dir(cwd)
@@ -62,8 +59,7 @@ def main() -> None:
     text = text[:MAX_CHARS]
     rules = rules_part(folder, MAX_CHARS - len(text) - 4)   # "\n\n" between, "\n" at the end, total < MAX_CHARS
     out = "\n\n".join(p for p in (text, rules) if p)
-    if out:
-        print(out)
+    harness_io.write_result(harness, text=out)
 
 
 if __name__ == "__main__":
