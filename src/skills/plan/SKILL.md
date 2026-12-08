@@ -2,7 +2,7 @@
 name: plan
 description: Create a structured implementation plan in the devkit store (~/.devkit/projects/<key>/plans/, never in the repository) with interactive context gathering. Use when the user asks to plan a feature, fix, refactor or migration, or after a brainstorm. Three modes - quick (no questions, straight to exec), short (up to 3 questions, then approval) and full (default - questions, options, review, approval). Hands off to {{skill:exec}}.
 argument-hint: "[quick|short|full] describe the feature or task to plan"
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion, Task, EnterPlanMode, TaskCreate, TaskUpdate, TaskList
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, {{ask}}, Task, EnterPlanMode, {{todo}}, {{todo_update}}, TaskList
 ---
 <!-- Source: umputun/cc-thingz plugins/planning/commands/make.md @ 4dda38e, MIT. Changed: now a skill; removed custom rules loading and rules management; replaced revdiff/plan-annotate interactive review with a diff loop; plans live in the devkit store, never in the repository and never committed; 3 options in step 1.5; /planning:exec is /devkit:exec; external reviewer is the codex CLI. -->
 

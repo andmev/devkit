@@ -161,6 +161,25 @@ class CheckTests(BuildCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("skills/demo/plain.txt", r.stdout + r.stderr)
 
+    def test_check_hint_names_checked_harnesses(self):
+        r = subprocess.run(
+            [sys.executable, str(TOOLS / "build.py"), "--root", str(self.root),
+             "--harness", "claude", "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--harness claude", r.stderr)
+
+    def test_junk_sources_not_copied(self):
+        base = self.root / "src/skills/demo"
+        (base / ".pytest_cache").mkdir()
+        (base / ".pytest_cache/README.md").write_text("x\n")
+        (base / "notes.txt~").write_text("x\n")
+        (base / "plain.txt.swp").write_text("x\n")
+        build.build(self.root, ["claude"])
+        self.assertFalse((self.out() / "skills/demo/.pytest_cache").exists())
+        self.assertFalse((self.out() / "skills/demo/notes.txt~").exists())
+        self.assertFalse((self.out() / "skills/demo/plain.txt.swp").exists())
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
     def test_cli_unknown_placeholder_exit_1(self):
         (self.root / "src/agents/reviewer.md").write_text("{{nope}}\n")
         r = subprocess.run(

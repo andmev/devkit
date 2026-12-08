@@ -9,7 +9,7 @@ wrong, decide the class yourself. If you are not sure, ask the user one time.
 
 devkit data: devkit puts nothing into the repository. All devkit files of this project (plans,
 backlog, runs, notes, rules) are in the project folder that this command prints:
-`python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" project-dir`. Never write them into the
+`python3 "{{devkit_root}}/hooks/devkitlib.py" project-dir`. Never write them into the
 repository. Read and edit them by absolute path; this also works from an isolated worktree.
 
 Research: use Context7 and Exa actively. Do not answer or write code from memory when a source

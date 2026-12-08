@@ -1,7 +1,7 @@
 ---
 name: learn
 description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/unhappy.jsonl) into stricter rules - a deny rule or hook, a dated rule line (global ~/.claude/CLAUDE.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a memory note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md or CLAUDE.local.md in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update claude.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
-allowed-tools: Read, Edit, Write, Bash, Glob, Grep, AskUserQuestion
+allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 ---
 <!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT; andmev/dev-kit plugins/kit/skills/learn/SKILL.md part B @ main (export 2026-12-07), own code. Changed: description and tools; removed the commit-skill reference; added "Two jobs" and the section "Rules from the user's frustration" (decision D25: strength-based fixes, add or make stricter only, handled.jsonl); the knowledge part no longer claims that the skill never writes ~/.claude/CLAUDE.md; v0.3 (2026-12-08): project lessons and knowledge go to <store>/rules.md, project deny rules to .claude/settings.local.json, nothing into the repository. -->
 

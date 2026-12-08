@@ -1,7 +1,7 @@
 ---
 name: exec
 description: "Execute plan tasks sequentially using subagents. Use when user says 'exec', 'execute plan', 'run plan', or wants to implement a plan file task by task with isolated subagents."
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash(bash:*), Agent, AskUserQuestion, TaskCreate, TaskUpdate, EnterWorktree
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash(bash:*), Agent, {{ask}}, {{todo}}, {{todo_update}}, {{worktree}}
 ---
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec @ 4dda38e, MIT. Changed: review phases 1, 2 and 4 replaced by one fresh review + fixer; no bypassPermissions; always a worktree (no question); finalize removed; Mercurial removed; override chain, custom rules and user_config removed (fixed defaults); unrelated findings go to the devkit store backlog; plans, progress files and project settings live in the devkit store (~/.devkit), never in the repository; the plan is not committed or copied into the worktree; PR body by project profile; added push, PR and CI watch. -->
 

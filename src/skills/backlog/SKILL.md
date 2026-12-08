@@ -1,7 +1,7 @@
 ---
 name: backlog
 description: Read, work, and maintain a project's deferred-work items in the devkit store ~/.devkit/projects/<key>/backlog/, one file per item, outside the repository. Use when the user says "backlog", "check backlog", "what's on my backlog", "work the backlog", "address the backlog", "add to backlog", "clean up backlog", or when a review or task produced items that are real but not being fixed now. Use it by yourself when a task finds a problem that is unrelated to the task and does not block it. Owns the item format and the create-then-delete lifecycle.
-allowed-tools: Read, Edit, Write, Bash, Grep, Glob, AskUserQuestion
+allowed-tools: Read, Edit, Write, Bash, Grep, Glob, {{ask}}
 ---
 <!-- Source: umputun/cc-thingz plugins/workflow/skills/backlog/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT. Changed: /workflow:backlog -> /devkit:backlog; added the "use by yourself" rule and its write rule; description names the unrelated-problem trigger; v0.3 (2026-12-08): the store is <store>/backlog/ outside the repository, no git branch checks, staging or commits; close = delete the file. -->
 
