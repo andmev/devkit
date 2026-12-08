@@ -160,7 +160,9 @@ with a field of the wrong type blocks every tool call until it is fixed.
 
 ### Smoke tests
 
-`tools/smoke/opencode.sh` runs OpenCode on the Mac. Kiro CLI runs in a Linux VM, so
+`tools/smoke/opencode.sh` runs OpenCode on the Mac with a free model. When the free models hit
+their limit, `tools/smoke/opencode.sh --copilot` uses your GitHub Copilot login
+(`github-copilot/claude-haiku-5.5`, or `SMOKE_MODEL=github-copilot/...`). Kiro CLI runs in a Linux VM, so
 `tools/smoke/kiro.sh --remote <host>` copies the build there and runs the test.
 
 Result rule: a check that is SKIPPED because the model returned an error (for example the
