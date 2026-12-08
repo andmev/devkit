@@ -272,14 +272,37 @@ class RedListCfTest(unittest.TestCase):
         for cmd in ["wrangler deploy # --env dev", "wrangler deploy --env dev #x",
                     "wrangler pages --branch main deploy dist", "wrangler pages --foo main deploy dist",
                     "command -- wrangler deploy", "command wrangler deploy --env dev",
-                    "env -u NO_COLOR wrangler deploy", "env -u NO_COLOR wrangler deploy --env dev",
+                    "env -u NO_COLOR wrangler deploy", "env -S 'wrangler deploy' --env dev",
                     "2>/dev/null wrangler deploy", "2>/dev/null wrangler deploy --env dev",
                     "> log wrangler deploy --env dev", "npx 2>/dev/null wrangler deploy --env dev",
-                    "CI=1 wrangler deploy --env dev", "npx wr''angler deploy", "npx w\\rangler deploy",
+                    "CI=1 wrangler deploy", "npx wr''angler deploy", "npx w\\rangler deploy",
                     "echo 'wrangler deploy' | sh", "echo wrangler deploy > d.sh",
                     "echo $(wrangler deploy)", "wrangler deploy --env dev && wrangler deploy --env staging",
                     "wrangler d1 execute DB ';' --remote", "wrangler d1 execute DB \\; --remote",
                     "wrangler deploy --env dev -- --env prod", "npx --package x wrangler deploy --env dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_env_prefixes(self):
+        # NAME=value words and env loaders before wrangler are skipped; CLOUDFLARE_ENV counts as
+        # --env when there is no --env (--env wins). Docs:
+        # https://developers.cloudflare.com/workers/wrangler/system-environment-variables/
+        for cmd in ["CI=1 wrangler deploy --env dev", "env -u NO_COLOR wrangler deploy --env dev",
+                    "CLOUDFLARE_ENV=dev wrangler deploy --env dev", "CLOUDFLARE_ENV=staging wrangler deploy",
+                    "CLOUDFLARE_ENV=production wrangler deploy --env dev",
+                    "env CLOUDFLARE_ENV=dev wrangler deploy", "env -i A=1 wrangler deploy --env dev",
+                    "cross-env CLOUDFLARE_ENV=dev wrangler deploy", "cross-env A=1 wrangler deploy --env dev",
+                    "npx cross-env A=1 wrangler deploy --env dev", "dotenv -e .env.dev -- wrangler deploy --env dev",
+                    "npx dotenv -e .env.dev -- npx wrangler deploy --env dev",
+                    "dotenv -v CLOUDFLARE_ENV=dev -- wrangler deploy", "dotenv-cli -o -e .env -- wrangler deploy --env dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+        for cmd in ["CLOUDFLARE_ENV=production wrangler deploy", "CLOUDFLARE_ENV=prod npx wrangler deploy",
+                    "env CLOUDFLARE_ENV=main wrangler deploy", "cross-env CLOUDFLARE_ENV=production wrangler deploy",
+                    "cross-env A=1 wrangler deploy", "dotenv -e .env.dev -- wrangler deploy",
+                    "dotenv -e .env.production -- wrangler deploy", "dotenv -c production -- wrangler deploy",
+                    "dotenv -v CLOUDFLARE_ENV=prod -- wrangler deploy", "env -S 'wrangler deploy --env dev'",
+                    "dotenv --what -- wrangler deploy --env dev", "CLOUDFLARE_ENV= wrangler deploy"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
 
@@ -493,7 +516,10 @@ class PackageScriptTest(ProjectCase):
             "deep4": "npm run deep5", "deep5": "npm run deep6", "deep6": "vite build",
             "check": "node scripts/check.mjs",
             "deploy:helper": "node scripts/deploy-helper.mjs",
+            "deploy:helper2": "node scripts/deploy-helper2.mjs",
         })
+        self.write("scripts/deploy-helper2.mjs", "const deploy = env => runWrangler(['deploy', '--env', env]);\n"
+                   "deploy(process.argv[2]);\n")
         self.write("scripts/check.mjs", "/**\n * Secrets are set by hand (`wrangler secret put KEY`).\n */\n"
                    "// then `npm run deploy:main` deploys\nconst cfg = '../wrangler.json';\n")
         self.write("scripts/deploy-helper.mjs", "const deploy = env => runWrangler(['deploy', '--env', env]);\n"
@@ -521,9 +547,11 @@ class PackageScriptTest(ProjectCase):
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
         # Unresolved, and no production name: the user approves by hand.
-        for cmd in ["npm run deploy:turbo", "npm run deploy:helper"]:
+        for cmd in ["npm run deploy:turbo", "npm run deploy:helper2"]:
             with self.subTest(cmd=cmd):
                 self.assert_ask(cmd)
+        # deploy-helper.mjs passes the literals '--env', ..., 'main' to wrangler: production.
+        self.assert_deny("npm run deploy:helper")
 
     def test_ordinary_scripts_pass(self):
         for cmd in ["npm run build", "npm test", "npm run test", "pnpm test", "yarn build", "bun run test",
@@ -577,6 +605,56 @@ class PackageScriptTest(ProjectCase):
         self.assertIn("deploy:main", reason)
 
 
+class EnvPrefixScriptTest(ProjectCase):
+    """Script bodies with env prefixes or loaders; unreadable bodies ask (or deny for prod)."""
+
+    def setUp(self):
+        super().setUp()
+        self.scripts({
+            "deploy:dev": "CLOUDFLARE_ENV=dev wrangler deploy --env dev",
+            "deploy:dotenv": "dotenv -e .env.dev -- wrangler deploy --env dev",
+            "deploy:cross": "cross-env NODE_ENV=production wrangler deploy --env staging",
+            "deploy:cfenv": "CLOUDFLARE_ENV=staging wrangler deploy",
+            "deploy:prodenv": "CLOUDFLARE_ENV=production wrangler deploy",
+            "deploy:var": "wrangler deploy --env $TARGET",
+            "deploy:varprod": "TARGET=production wrangler deploy --env $TARGET",
+            "deploy:split": "env -S 'wrangler deploy' --env dev",
+            "deploy:x": "node scripts/x.mjs",
+            "deploy:y": "node scripts/y.mjs",
+            "deploy:z": "node scripts/z.mjs",
+            "deploy:w": "node scripts/w.mjs",
+        })
+        self.write("scripts/x.mjs", "import { spawnSync } from 'node:child_process';\n"
+                   "const args = [\n  'deploy',\n  '--env',\n  'production',\n];\n"
+                   "spawnSync('wrangler', args);\n")
+        self.write("scripts/y.mjs", "import { spawnSync } from 'node:child_process';\n"
+                   "const args = ['deploy', '--env', 'staging'];\n"
+                   "// --env production is only in this comment\n"
+                   "console.log('use --env dev or --env main');\n"
+                   "spawnSync('wrangler', args);\n")
+        self.write("scripts/z.mjs", "import { execSync } from 'node:child_process';\n"
+                   "process.env.CLOUDFLARE_ENV = 'production';\n"
+                   "execSync('npx wrangler ' + 'deploy');\n")
+        self.write("scripts/w.mjs", "const cmd = 'wrangler deploy --env prod';\n"
+                   "const run = c => require('child_process').execSync(c);\nrun(cmd);\n")
+
+    def test_env_prefixed_bodies_pass(self):
+        for cmd in ["npm run deploy:dev", "pnpm deploy:dotenv", "yarn deploy:cross", "npm run deploy:cfenv"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_unreadable_body_asks(self):
+        for cmd in ["npm run deploy:var", "npm run deploy:split", "npm run deploy:y"]:
+            with self.subTest(cmd=cmd):
+                self.assert_ask(cmd)
+
+    def test_production_denies(self):
+        for cmd in ["npm run deploy:prodenv", "npm run deploy:varprod", "npm run deploy:var -- --env prod",
+                    "npm run deploy:x", "npm run deploy:z", "npm run deploy:w"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+
 class UnreadablePackageTest(ProjectCase):
     def test_no_package_json(self):
         for cmd in ["npm run deploy:main", "pnpm deploy:prod", "bun run rollback:production"]:
@@ -612,9 +690,21 @@ class DynamicNameTest(unittest.TestCase):
 
     def test_ordinary_dynamic_commands_pass(self):
         for cmd in ["echo $HOME", "$EDITOR notes.txt", "cd $DIR && ls", "$PM run build",
-                    'echo "deploy $VERSION"', "export A=1; $CMD test"]:
+                    'echo "deploy $VERSION"', "export A=1; $CMD test", "git commit -m 'deploy'; $EDITOR x",
+                    '"$PYTHON" manage.py delete_stale', '"$PYTHON" manage.py publish_post',
+                    "rm -rf $TMP/deploy", "$W whoami", "$PM run test -- --grep deploy"]:
             with self.subTest(cmd=cmd):
+                red_list_cf.STATE.update(ask=[], context=[], files=[])
                 self.assertEqual(red_list_cf.check_command(cmd), "", cmd)
+                self.assertEqual(red_list_cf.STATE["ask"], [], cmd)
+
+    def test_unclear_dynamic_commands_ask(self):
+        for cmd in ["$W deploy --env dev", "$W deploy --env $E", "$PM run deploy:dev",
+                    "$W $ARGS deploy-notes", "sudo $W wrangler whoami",
+                    "$W pages deploy dist --branch preview", "$W r2 object delete b/k --env dev"]:
+            with self.subTest(cmd=cmd):
+                out = red_list_cf.decide(event(cmd))
+                self.assertTrue(is_ask(out), "expected ask: %s -> %r" % (cmd, out))
 
 
 class HooksFileTest(unittest.TestCase):

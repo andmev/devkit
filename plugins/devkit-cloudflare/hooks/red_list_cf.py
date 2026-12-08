@@ -15,13 +15,22 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
 2. Safe shape (strict): a triggered command passes only if it has no `$`, backtick, comment or
    quoted operator; exactly one segment runs wrangler, directly or after a plain runner (npx,
    pnpm [exec|dlx], yarn, bunx, bun x, npm exec; options -y, --yes, --); the wrangler options
-   before the subcommand are known; and the target is explicitly non-production. A command
+   before the subcommand are known; and the target is explicitly non-production. Leading
+   NAME=value words and the env loaders env, cross-env and dotenv[-cli] (with their options and
+   `--`, also after a runner) are skipped; CLOUDFLARE_ENV=<env> counts as `--env <env>` when the
+   command has no --env (--env wins: https://developers.cloudflare.com/workers/wrangler/
+   system-environment-variables/), and a dotenv -e file or -c env with a production name counts
+   as a production env. A command
    that uses only read-only text tools (echo, printf, grep, cat, head, tail,
    git log|show|diff|commit) passes. Tools that can run a command from their arguments (sed `e`,
    rg --pre, less `!`) are not on that list. Anything else is denied: the hook cannot read it.
 3. Dynamic command name: a segment whose command name is built at run time (`$W`, `"$W"`,
-   `$(...)`, a backtick, `$'\167rangler'`), or a prefix command, shell or eval with such a word,
-   is denied when the command has a guarded word (the stage 1 list or d1).
+   `$(...)`, a backtick, `$'\167rangler'`), or a prefix command, shell or eval with such a word.
+   If its other words name a Cloudflare action (deploy, publish, rollback, secret
+   put|delete|bulk, versions deploy, pages deploy, d1 ... --remote, r2|kv ... delete) with a
+   production env or no env, the hook denies. An action with another env, a segment that names
+   wrangler, or a segment with a run-time argument in a command that has a guarded word: ask.
+   Other segments (`$EDITOR x`, `"$PYTHON" manage.py delete_stale`) pass.
 4. Package scripts and script files: `<pm> run <script>` and the shorthand forms of npm, pnpm,
    yarn and bun (npm run|run-script|rum|urn, npm start|test|stop|restart, pnpm|yarn|bun
    <script> unless it is a built-in) resolve the script from package.json (the nearest one
@@ -33,11 +42,15 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
    A JS/TS file that imports a function from a local module (one level) whose code names
    wrangler (for example `runWrangler(args)`) is a wrangler helper: each call line is checked as
    `wrangler <string literals of the call>`, plus a literal `--env X` that the helper adds itself.
+   A package script body that the guard cannot read (stage 2) is unresolved (stage 5), not
+   denied; an unreadable line in a script file stays a deny.
 5. Unresolved: a script whose name has deploy, publish or rollback and that does not resolve to
    a readable non-production wrangler deploy (no readable package.json, no such script, a
    helper call without --env or with a run-time value, an unknown helper), and script calls
    deeper than MAX_DEPTH. If the command chain (the package-manager or file command, the script
-   bodies) names a production env (PROD_ENVS), the hook denies. Otherwise it asks: the user
+   bodies) names a production env (PROD_ENVS), or a script file read in this check passes one
+   to wrangler (string literals `'--env', 'production'`, `'--env=prod'`, a wrangler command
+   string with `--env prod`, or CLOUDFLARE_ENV set to one), the hook denies. Otherwise it asks: the user
    approves by hand. The guard reads no project config, so a project production env with another
    name needs the ask rules that devkit setup writes.
 
@@ -134,7 +147,15 @@ INTERPRETER_VALUE_OPTIONS = {"-r", "--require", "--import", "--loader", "--env-f
 SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".sh", ".bash", ".zsh")
 # Per hook run: the scripts and files being resolved (a cycle adds nothing new) and the count of
 # readable non-production deploys seen.
-STATE = {"active": set(), "clean_deploys": 0, "ask": [], "context": []}
+STATE = {"active": set(), "clean_deploys": 0, "ask": [], "context": [], "files": []}
+# Env loaders before wrangler: name -> options that take the next word as their value.
+ENV_LOADERS = {"env": {"-u", "--unset", "-C", "--chdir"},
+               "cross-env": set(),
+               "dotenv": {"-e", "-v", "-p"}, "dotenv-cli": {"-e", "-v", "-p"}}
+ENV_LOADER_FLAGS = {"env": {"-i", "-", "--ignore-environment", "-0", "--null", "-v", "--debug"},
+                    "cross-env": set(),
+                    "dotenv": {"-o", "--override", "--debug", "--no-expand", "--quiet"},
+                    "dotenv-cli": {"-o", "--override", "--debug", "--no-expand", "--quiet"}}
 LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
 
 ADVICE = (
@@ -267,23 +288,87 @@ def is_wrangler(word: str) -> bool:
     return re.fullmatch(r"wrangler(@\S*)?", prog(word)) is not None
 
 
+def is_prod_name(value: str) -> bool:
+    """True if a name or a part of it (split on - _ .) is a production env name."""
+    low = value.lower()
+    return bool((set(re.split(r"[-_.]", low)) | {low}) & PROD_ENVS)
+
+
+def env_loader(name: str, words: list, envs: list):
+    """Skip an env loader (env, cross-env, dotenv) at words[0]; return the words after it, or
+    None if an option is unclear. CLOUDFLARE_ENV values go to envs; a dotenv file or -c env with
+    a production name adds "production"."""
+    value_opts, flags, k = ENV_LOADERS[name], ENV_LOADER_FLAGS[name], 1
+    while k < len(words):
+        w = words[k]
+        opt, eq, val = w.partition("=")
+        if w == "--":
+            return words[k + 1:]
+        if ASSIGNMENT.match(w) and name in ("env", "cross-env"):
+            if w.split("=", 1)[0].rstrip("+") == "CLOUDFLARE_ENV":
+                envs.append(w.split("=", 1)[1])
+        elif not w.startswith("-") or (w == "-" and name != "env"):
+            return words[k:]
+        elif w in flags:
+            pass
+        elif name.startswith("dotenv") and opt == "-c":
+            if not eq:
+                nxt = words[k + 1] if k + 1 < len(words) else "-"
+                if not nxt.startswith("-") and not is_wrangler(nxt) and prog(nxt) not in RUNNERS:
+                    k, val = k + 1, nxt
+                else:
+                    val = ""
+            if val and is_prod_name(val):
+                envs.append("production")
+        elif opt in value_opts:
+            if not eq:
+                if k + 1 >= len(words):
+                    return None
+                k, val = k + 1, words[k + 1]
+            if opt == "-e" and is_prod_name(os.path.basename(val)):
+                envs.append("production")
+            elif opt == "-v" and val.split("=", 1)[0] == "CLOUDFLARE_ENV":
+                envs.append(val.split("=", 1)[1] if "=" in val else "")
+        else:
+            return None   # -S (a split string) or an unknown option
+        k += 1
+    return []
+
+
 def wrangler_args(words: list):
-    """The wrangler arguments (redirections removed), or None if the shape is not plain."""
-    while words and words[0] in SHELL_KEYWORDS:
-        words = words[1:]
-    i = 0
-    name = prog(words[0]) if words else ""
-    if name in RUNNERS:
-        i = 1
-        if i < len(words) and words[i] in RUNNERS[name]:
-            i += 1
-        elif RUNNERS[name] and name in ("bun", "npm"):
-            return None
-        while i < len(words) and words[i] in RUNNER_OPTIONS:
-            i += 1
-    if i >= len(words) or not is_wrangler(words[i]):
+    """The wrangler arguments (redirections removed), or None if the shape is not plain.
+    Leading NAME=value words, plain runners and env loaders are skipped. A CLOUDFLARE_ENV value
+    becomes `--env <value>` when the arguments have no --env (--env wins)."""
+    envs = []
+    for _ in range(8):
+        while words and words[0] in SHELL_KEYWORDS:
+            words = words[1:]
+        while words and ASSIGNMENT.match(words[0]):
+            if words[0].split("=", 1)[0].rstrip("+") == "CLOUDFLARE_ENV":
+                envs.append(words[0].split("=", 1)[1])
+            words = words[1:]
+        name = prog(words[0]) if words else ""
+        if name in RUNNERS:
+            i = 1
+            if i < len(words) and words[i] in RUNNERS[name]:
+                i += 1
+            elif RUNNERS[name] and name in ("bun", "npm"):
+                return None
+            while i < len(words) and words[i] in RUNNER_OPTIONS:
+                i += 1
+            words = words[i:]
+            if words and prog(words[0]) in RUNNERS:
+                return None   # a runner of a runner: not a plain shape
+            continue
+        if name in ENV_LOADERS:
+            words = env_loader(name, words, envs)
+            if words is None:
+                return None
+            continue
+        break
+    if not words or not is_wrangler(words[0]):
         return None
-    args, rest, k = [], words[i + 1:], 0
+    args, rest, k = [], words[1:], 0
     while k < len(rest):
         if is_redirect(rest[k]):
             k += 2   # the operator and its target
@@ -292,6 +377,9 @@ def wrangler_args(words: list):
         else:
             args.append(rest[k])
             k += 1
+    if envs and not any(ALIASES.get(a.partition("=")[0], a.partition("=")[0]) == "--env"
+                        for a in args):
+        args += ["--env", envs[-1]]
     return args
 
 
@@ -370,17 +458,18 @@ def red_list_reason(pos: list, values: dict, remote: bool) -> str:
     return ""
 
 
-def check_command(command: str, cwd: str = "", depth: int = 0) -> str:
-    """Return the deny reason for a command, or ""."""
-    reason = check_wrangler(command)
+def check_command(command: str, cwd: str = "", depth: int = 0, skip_wrangler: bool = False) -> str:
+    """Return the deny reason for a command, or "". skip_wrangler: stages 1 and 2 were done."""
+    reason = "" if skip_wrangler else check_wrangler(command)
     if reason:
         return reason
     text = command.replace("\\\r\n", "").replace("\\\n", "")
     segs = loose_segments(text)
     if segs is None:
         return ""   # unclosed quotes: the shell does not run it
-    if dynamic_name(segs, words_of(text)):
-        return UNREADABLE + " (a command name built at run time)"
+    reason = dynamic_name(segs, words_of(text))
+    if reason:
+        return reason
     return indirect_reason(segs, cwd, depth)
 
 
@@ -447,18 +536,69 @@ def command_index(seg: list) -> int:
     return i
 
 
-def dynamic_name(segs: list, words: set) -> bool:
-    if not words & (GUARDED_WORDS | {"d1"}):
-        return False
+def cf_action(words: list) -> bool:
+    """True if the words name a Cloudflare action (see stage 3). Words after `--` are
+    arguments of the program, not its command path."""
+    if "--" in words:
+        words = words[:words.index("--")]
+    pos = [w.lower() for w in words if not w.startswith("-")]
+    if set(pos) & DEPLOY_NAMES or any(":" in w and deploy_named(w) for w in pos):
+        return True   # `deploy`, or a script name such as deploy:main
+    if any(w == "secret" and k + 1 < len(pos) and pos[k + 1] in SECRET_ACTIONS
+           for k, w in enumerate(pos)):
+        return True
+    if "d1" in pos and any(w.partition("=")[0] == "--remote" for w in words):
+        return True
+    return bool({"r2", "kv"} & set(pos)) and "delete" in pos
+
+
+def segment_envs(seg: list) -> list:
+    """The --env, -e, --branch and CLOUDFLARE_ENV values in a segment."""
+    envs = []
+    for k, w in enumerate(seg):
+        name, eq, val = w.partition("=")
+        if name in ("--env", "-e", "--branch"):
+            envs.append(val if eq else (seg[k + 1] if k + 1 < len(seg) else ""))
+        elif name == "CLOUDFLARE_ENV" and eq:
+            envs.append(val)
+        elif ":" in w and not w.startswith("-") and deploy_named(w):
+            # a script name such as deploy:main or deploy:dev names its env
+            parts = [x for x in re.split(r"[^a-z0-9]+", w.lower()) if x and x not in DEPLOY_NAMES]
+            if parts:
+                envs.append("-".join(parts))
+    return envs
+
+
+def dynamic_name(segs: list, words: set) -> str:
+    """Stage 3: the deny reason for a segment with a command name built at run time, or "".
+    An unclear case is recorded for "ask" (unresolved)."""
     for seg in segs:
         i = command_index(seg)
         if i >= len(seg):
             continue
         if is_dynamic(seg[i]):
-            return True
-        if prog(seg[i]) in PREFIX_COMMANDS | SHELLS and any(is_dynamic(t) for t in seg[i + 1:]):
-            return True
-    return False
+            rest = seg[i + 1:]
+        elif prog(seg[i]) in PREFIX_COMMANDS | SHELLS and any(is_dynamic(t) for t in seg[i + 1:]):
+            rest = seg[i + 1:]
+        else:
+            continue
+        shown = " ".join(seg)
+        if cf_action(rest):
+            envs = segment_envs(seg)
+            if not envs or any(v and not is_dynamic(v) and is_prod_name(v) for v in envs):
+                return UNREADABLE + " (a command name built at run time runs a Cloudflare action %s)" % (
+                    "for a production env" if envs else "without --env")
+        elif not ("wrangler" in words_of(" ".join(rest)) or (
+                any(is_dynamic(t) for t in rest) and words & (GUARDED_WORDS | {"d1"}))):
+            continue   # does not look like wrangler: `$EDITOR x`, `"$PYTHON" manage.py ...`
+        STATE["context"].append(shown)
+        try:
+            reason = unresolved("`%s` (a command name built at run time)" % shown)
+        finally:
+            STATE["context"].pop()
+        if reason:
+            return reason
+    return ""
 
 
 # ---- stage 4: package scripts and script files ------------------------------
@@ -636,7 +776,17 @@ def script_reason(pm: str, call, cwd: str, depth: int) -> str:
                     continue
                 if name == script and args:
                     body += " " + " ".join(shlex.quote(a) for a in args)
-                reason = check_command(body, d, depth + 1)
+                reason = check_wrangler(body)
+                if reason == UNREADABLE:
+                    # a body the guard cannot read: ask, or deny if it names a production env
+                    STATE["context"].append(body)
+                    try:
+                        reason = unresolved("%s (the guard cannot read `%s`)" % (label, body))
+                    finally:
+                        STATE["context"].pop()
+                    if reason:
+                        return reason
+                reason = reason or check_command(body, d, depth + 1, skip_wrangler=True)
                 if reason:
                     return "%s via %s" % (reason, label)
         finally:
@@ -656,9 +806,37 @@ def unresolved(why: str) -> str:
         words |= set(re.split(r"[^a-z0-9]+", text.lower()))
     if words & PROD_ENVS:
         return UNREADABLE + " (%s; the command names a production env)" % why
+    for path in STATE["files"]:
+        if file_prod_env(path):
+            return UNREADABLE + " (%s; %s passes a production env to wrangler)" % (
+                why, os.path.basename(path))
     if why not in STATE["ask"]:
         STATE["ask"].append(why)
     return ""
+
+
+ENV_IN_TEXT = re.compile(r"(?:^|\s)--env(?:=|\s+)([^\s'\"`]+)")
+CF_ENV_SET = re.compile(r"CLOUDFLARE_ENV['\"]?\s*[:=]\s*['\"`]?([\w.-]+)")
+
+
+def file_prod_env(path: str) -> bool:
+    """True if a script file read in this check passes a production env to wrangler: string
+    literals `'--env', 'prod'` or `'--env=prod'`, a literal wrangler command with `--env prod`,
+    or CLOUDFLARE_ENV set to a production name (comments removed)."""
+    shell = path.endswith((".sh", ".bash", ".zsh"))
+    code = "\n".join(code_lines(read_text(path), shell))
+    lits = literals(code)
+    for k, lit in enumerate(lits):
+        if lit == "--env" and k + 1 < len(lits) and is_prod_name(lits[k + 1]):
+            return True
+        if lit.startswith("--env=") and is_prod_name(lit[len("--env="):]):
+            return True
+        if "wrangler" in WORD.findall(lit) and any(is_prod_name(v) for v in ENV_IN_TEXT.findall(lit)):
+            return True
+    if shell and any("wrangler" in WORD.findall(line) and any(is_prod_name(v) for v in ENV_IN_TEXT.findall(line))
+                     for line in code.splitlines()):
+        return True
+    return any(is_prod_name(v) for v in CF_ENV_SET.findall(code))
 
 
 # ---- wrangler helpers in local modules (one import level) -------------------
@@ -804,6 +982,8 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
     if depth >= MAX_DEPTH or key in STATE["active"]:
         return ""
     text = read_text(path)
+    if path not in STATE["files"]:
+        STATE["files"].append(path)
     watch = {"wrangler"} | set(PMS)
     first = text.split("\n", 1)[0]
     shell = path.endswith((".sh", ".bash", ".zsh")) or (
@@ -893,7 +1073,7 @@ def decide(event: dict) -> dict:
         return {}
     command = (event.get("tool_input") or {}).get("command") or ""
     cwd = event.get("cwd")
-    STATE.update(active=set(), clean_deploys=0, ask=[], context=[])
+    STATE.update(active=set(), clean_deploys=0, ask=[], context=[], files=[])
     reason = check_command(command, cwd if isinstance(cwd, str) else "") if command.strip() else ""
     if not reason and STATE["ask"]:
         return {

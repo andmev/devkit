@@ -127,10 +127,67 @@ class DenyTest(Base):
         self.assertAllowed(self.sub, "mcp_linear_list", {})
 
 
+class WrapperTest(Base):
+    """Wrapper options that take a separate value, `sh -c --`, `env -S` and dynamic names."""
+
+    def test_wrapper_options_with_values(self):
+        for command in ("sudo -u root echo SMOKEDENY1", "sudo -g wheel -u root echo SMOKEDENY1",
+                        "sudo -C 3 echo SMOKEDENY1", "sudo --user root echo SMOKEDENY1",
+                        "timeout -s KILL 5 echo SMOKEDENY1", "timeout -k 2 5 echo SMOKEDENY1",
+                        "timeout --signal=KILL 5 echo SMOKEDENY1",
+                        "env -u X echo SMOKEDENY1", "env -C /tmp echo SMOKEDENY1",
+                        "env -i FOO=1 echo SMOKEDENY1", "env -S 'echo SMOKEDENY1'",
+                        "xargs -I {} echo SMOKEDENY1 {}", "xargs -n 1 -P 4 echo SMOKEDENY1",
+                        "xargs -d , echo SMOKEDENY1", "stdbuf -o L echo SMOKEDENY1",
+                        "stdbuf -i 0 -e L echo SMOKEDENY1", "nice -n 5 echo SMOKEDENY1",
+                        "ionice -c 3 echo SMOKEDENY1", "ionice -c 2 -n 7 echo SMOKEDENY1",
+                        "exec -a name echo SMOKEDENY1", "sudo -u root env -u X nice -n 1 echo SMOKEDENY1",
+                        "ls | xargs -I {} sudo -u root echo SMOKEDENY1 {}"):
+            with self.subTest(command=command):
+                self.assertBlocked(self.sub, "execute_bash", {"command": command})
+
+    def test_shell_c_with_double_dash(self):
+        for command in ('sh -c -- "echo SMOKEDENY1"', "bash -c -- 'echo SMOKEDENY1'",
+                        "bash -lc 'echo SMOKEDENY1'"):
+            with self.subTest(command=command):
+                self.assertBlocked(self.sub, "execute_bash", {"command": command})
+
+    def test_dynamic_command_names_block(self):
+        for command in ("X=echo; $X SMOKEDENY1", '"$X" anything', "$'\\145cho' SMOKEDENY1",
+                        "sudo -u root $X y", "`which echo` y", "$(which echo) y", "${X} y"):
+            with self.subTest(command=command):
+                self.assertBlocked(self.sub, "execute_bash", {"command": command},
+                                   "built at run time")
+
+    def test_dynamic_name_ask_rule_only(self):
+        with open(os.path.join(self.folder, "project.md"), "w") as f:
+            f.write("# p\n- setup rules: `Bash(git push --force*)` (ask)\n")
+        self.assertBlocked(self.sub, "execute_bash", {"command": "$GIT push"}, "(ask)",
+                           "built at run time")
+
+    def test_dynamic_name_without_shell_rules_passes(self):
+        with open(os.path.join(self.folder, "project.md"), "w") as f:
+            f.write("# p\n- setup rules: `Read(/.env*)` (deny)\n")
+        self.assertAllowed(self.sub, "execute_bash", {"command": "$EDITOR x"})
+
+    def test_plain_commands_with_options_pass(self):
+        for command in ("sudo -u root ls", "timeout -s KILL 5 make", "xargs -I {} rm {}",
+                        "echo $HOME", 'echo "$(date)"', "nice -n 5 echo fine"):
+            with self.subTest(command=command):
+                self.assertAllowed(self.sub, "execute_bash", {"command": command})
+
+
 class AskTest(Base):
     def test_ask_blocks_with_a_message_in_a_subfolder(self):
         self.assertBlocked(self.sub, "execute_bash", {"command": "git push --force origin x"},
                            "Bash(git push --force*)", "ask", "cannot ask", self.repo)
+
+    def test_ask_in_a_worktree_names_the_main_checkout(self):
+        wt = os.path.join(self.tmp, "wt")
+        git(self.repo, "worktree", "add", "-q", wt, "-b", "feat")
+        err = self.assertBlocked(wt, "execute_bash", {"command": "git push --force origin x"},
+                                 "(ask)", "project root %s " % self.repo)
+        self.assertNotIn("project root %s " % os.path.realpath(wt), err)
 
     def test_ask_is_left_to_kiro_where_the_native_rule_applies(self):
         rules.apply("kiro", "project", project=self.repo)
@@ -184,6 +241,18 @@ class FailClosedTest(Base):
     def test_empty_and_none_rule_lines_are_fine(self):
         self.set_project_md(b"# p\n- setup rules: none\n- learn rules:\n")
         self.assertAllowed(self.sub, "execute_bash", {"command": "echo SMOKEDENY1"})
+
+    def test_rule_that_raises_blocks(self):
+        # `[z-a]` passes rules._validate but is a bad regex range: the check raises.
+        self.set_project_md(b"# p\n- setup rules: `Read(/[z-a]*)` (deny)\n")
+        self.assertBlocked(self.sub, "read_file", {"path": os.path.join(self.repo, "a.txt")},
+                           "check failed", "error")
+
+    def test_unexpected_error_blocks(self):
+        with mock.patch.object(hook, "decide", side_effect=RuntimeError("boom")):
+            code, err = self.run_hook(self.sub, "execute_bash", {"command": "ls"})
+        self.assertEqual(code, 2)
+        self.assertIn("boom", err)
 
     def test_bad_event_inside_a_project_blocks(self):
         with mock.patch("os.getcwd", return_value=self.sub):

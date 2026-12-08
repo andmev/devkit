@@ -18,19 +18,26 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    against the event cwd).
 4. Test each deny and ask rule in Claude Code permission syntax
    (https://code.claude.com/docs/en/permissions): Bash rules against every subcommand
-   (`&&`, `||`, `;`, `|`, `|&`, `&`, newlines, subshells, `$(...)` and backticks, `sh -c` and
-   `eval` bodies), after leading assignments and wrappers (timeout, time, nice, nohup, stdbuf,
-   command, builtin, noglob, bare xargs; also env, sudo, exec, and a program path such as
-   /bin/rm: fail toward blocking). Read/Edit/Write path rules against the file path: `/x` is
+   (`&&`, `||`, `;`, `|`, `|&`, `&`, newlines, subshells, `$(...)` and backticks, `sh -c`,
+   `sh -c --`, `env -S` and `eval` bodies). A rule is tested against every suffix of the words
+   that starts after leading assignments, wrappers (timeout, time, nice, ionice, nohup, stdbuf,
+   command, builtin, noglob, xargs, env, sudo, doas, exec), their options and the values of
+   their options (sudo -u root, timeout -s KILL 5, env -u X, xargs -I {}, stdbuf -o L,
+   nice -n 5), with a program path such as /bin/rm also as its base name. Extra suffixes only
+   add matches: this fails toward blocking. A command whose name is built at run time (`$X`,
+   `"$X"`, `$'\145cho'`, `$(...)` or a backtick in the command word) matches every Bash rule
+   with a pattern: devkit cannot see the program. Read/Edit/Write path rules against the file path: `/x` is
    relative to the git top level of the event cwd and to the main checkout, `//x` is absolute,
    `~/x` is below HOME, any other pattern matches at any depth below those roots. A path-scoped
    Read deny also blocks writes (as the Kiro renderer does). WebFetch(domain:x), bare tool
    names and mcp__ names are supported; other forms are skipped, as the Kiro renderer reports
    them.
 5. A deny match: exit 2. An ask match: Kiro hooks cannot ask, so exit 2 with a message that
-   tells the user to start Kiro in the project root (Kiro asks there) or to run it by hand;
-   except when the native workspace-roots file of the event cwd already has the ask rule
-   (Kiro asks itself there).
+   tells the user to start Kiro in the project root (the main checkout, also for a worktree;
+   Kiro asks there) or to run it by hand; except when the native workspace-roots file of the
+   event cwd already has the ask rule (Kiro asks itself there).
+6. An unexpected error in the check: exit 2 with the error (fail toward blocking; Kiro treats
+   any other non-zero exit as non-blocking).
 
 CLI: python3 project_rules_hook.py --harness kiro   (the event JSON on stdin)
 Exit 0: allowed. Exit 2: blocked, the reason on stderr.
@@ -96,8 +103,26 @@ def read_rules(folder: str):
 
 # ---- Bash -----------------------------------------------------------------------------
 
-_WRAPPERS = {"timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob",
-             "xargs", "env", "sudo", "exec"}
+_WRAPPERS = {"timeout", "time", "nice", "ionice", "nohup", "stdbuf", "command", "builtin",
+             "noglob", "xargs", "env", "sudo", "doas", "exec"}
+# Wrapper options that take the next word as their value (when no `=value` is attached).
+_WRAPPER_VALUE_OPTIONS = {
+    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T", "--user",
+             "--group", "--close-from", "--host", "--prompt", "--role", "--type",
+             "--other-user", "--chdir", "--chroot", "--command-timeout"},
+    "doas": {"-u", "-C"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs",
+              "--delimiter", "--max-lines", "--max-chars", "--eof", "--arg-file",
+              "--replace", "--process-slot-var"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid",
+               "--uid"},
+    "exec": {"-a"},
+}
+_SPLIT_STRING = {"-S", "--split-string"}
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPER_ARG = re.compile(r"^(-.*|\d+(\.\d+)?[smhd]?)$")
@@ -141,22 +166,45 @@ def _segments_raw(text: str) -> list:
     return out
 
 
-def _forms(words: list) -> list:
-    """Each command form a rule is tested against: the words, then each suffix after
-    leading assignments, wrappers and their options, with the program also as a base name."""
-    forms, k = [], 0
+def _forms(words: list):
+    """(forms, bodies). forms: each command form a rule is tested against: the words, then
+    each suffix after leading assignments, wrappers, their options and option values, with the
+    program also as a base name. bodies: `env -S` strings (a command line of their own)."""
+    forms, bodies, k, value_opts = [], [], 0, set()
     while k < len(words):
         forms.append(words[k:])
         w = words[k]
-        if _ASSIGN.match(w) or os.path.basename(w) in _WRAPPERS or (
-                k > 0 and _WRAPPER_ARG.match(w)):
+        base = os.path.basename(w)
+        if base in _WRAPPERS:
+            value_opts = _WRAPPER_VALUE_OPTIONS.get(base, set())
+            k += 1
+            continue
+        if k > 0 and w.startswith("-") and len(w) > 1:
+            name, eq, _ = w.partition("=")
+            if w == "--":
+                value_opts = set()
+            elif name in value_opts and not eq and k + 1 < len(words):
+                if name in _SPLIT_STRING:
+                    bodies.append(words[k + 1])
+                k += 1
+                forms.append(words[k:])      # the value: a further suffix (fails toward blocking)
+            elif eq and name in _SPLIT_STRING:
+                bodies.append(w.split("=", 1)[1])
+            k += 1
+            continue
+        if _ASSIGN.match(w) or (k > 0 and _WRAPPER_ARG.match(w)):
             k += 1
             continue
         break
     for f in list(forms):
         if "/" in f[0]:
             forms.append([os.path.basename(f[0])] + f[1:])
-    return forms
+    return forms, bodies
+
+
+def _dynamic(word: str) -> bool:
+    """A command word that the shell builds at run time ($X, "$X", $'...', $(...), `...`)."""
+    return "$" in word or "`" in word
 
 
 def commands(text: str, depth: int = 0) -> list:
@@ -169,13 +217,17 @@ def commands(text: str, depth: int = 0) -> list:
         segs = _segments_raw(text)
     out = []
     for words in segs:
-        for form in _forms(words):
+        forms, bodies = _forms(words)
+        for body in bodies:
+            out += commands(body, depth + 1)
+        for form in forms:
             out.append(form)
             name = os.path.basename(form[0])
             if name in _SHELLS:
                 for i, w in enumerate(form[1:-1], 1):
                     if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", w):
-                        out += commands(form[i + 1], depth + 1)
+                        j = i + 2 if form[i + 1] == "--" and i + 2 < len(form) else i + 1
+                        out += commands(form[j], depth + 1)
                         break
             elif name == "eval" and len(form) > 1:
                 out += commands(" ".join(form[1:]), depth + 1)
@@ -196,7 +248,10 @@ def _bash_regex(rule: str):
 def bash_matches(rule: str, command: str) -> bool:
     """True if the Bash rule specifier matches the command or any of its subcommands."""
     rx = _bash_regex(rule.strip())
-    texts = [" ".join(command.split())] + [" ".join(c) for c in commands(command)]
+    cmds = commands(command)
+    if any(c and _dynamic(c[0]) for c in cmds):
+        return True                          # the program is built at run time: fail closed
+    texts = [" ".join(command.split())] + [" ".join(c) for c in cmds]
     return any(rx.fullmatch(t) for t in texts if t)
 
 
@@ -331,20 +386,26 @@ def decide(event: dict, cwd: str) -> str:
     tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
     run["claude_input"](tool, tool_input, cwd)
     names = run["candidates"](tool)
-    roots = [r for r in dict.fromkeys((devkitlib.git_toplevel(cwd),
-                                       devkitlib.main_worktree_root(cwd))) if r]
+    main_root = devkitlib.main_worktree_root(cwd)
+    roots = [r for r in dict.fromkeys((devkitlib.git_toplevel(cwd), main_root)) if r]
     source = os.path.join(folder, "project.md")
     hits = [r for r in records if rule_matches(r, names, tool_input, roots)]
+    command = tool_input.get("command")
+    note = ""
+    if "Bash" in names and isinstance(command, str) and any(
+            c and _dynamic(c[0]) for c in commands(command)):
+        note = " (the command name is built at run time, so devkit cannot see the program)"
     for rec in hits:
         if rec["kind"] == "deny":
-            return PREFIX + "the rule `%s` (deny) blocks this %s call. Source: %s" % (
-                rec["match"], tool, source)
+            return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (
+                rec["match"], tool, note, source)
     for rec in hits:
-        if not native_asks(cwd, rec):
-            return PREFIX + ("the rule `%s` (ask) needs your approval, and a Kiro hook cannot "
+        if note or not native_asks(cwd, rec):    # Kiro cannot see a run-time name either
+            return PREFIX + ("the rule `%s` (ask) needs your approval%s, and a Kiro hook cannot "
                              "ask. Start Kiro in the project root %s (Kiro asks there), or "
                              "run it yourself. Source: %s" % (
-                                 rec["match"], roots[0] if roots else cwd, source))
+                                 rec["match"], note, main_root or (roots[0] if roots else cwd),
+                                 source))
     return ""
 
 
@@ -359,7 +420,11 @@ def main(argv=None, stdin=None, err=None) -> int:
     cwd = event.get("cwd") if isinstance(event, dict) else None
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
         cwd = os.getcwd()
-    reason = decide(event, cwd)
+    try:
+        reason = decide(event, cwd)
+    except Exception as e:                   # fail toward blocking: exit 1 would not block
+        reason = PREFIX + ("the check failed (%s: %s), so devkit blocks this call. Fix the "
+                           "project rules or report the error." % (type(e).__name__, e))
     return harness_io.write_result(harness, block=reason, err=err) if reason else 0
 
 
