@@ -94,9 +94,18 @@ Judge findings on stdout only. Read the `.err` file for rule 3. The first matchi
 1. The Bash call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
    Never report partial output as a result.
 {{end}}
-{{if:kiro,opencode}}
+{{if:kiro}}
 1. The shell call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
    Never report partial output as a result.
+{{end}}
+{{if:opencode}}
+1. The shell call was interrupted: `External plan review: failed - reviewer did not finish`. After the
+   timeout, OpenCode does not stop the command: it moves it to the background, and the result says
+   `Command moved to the background (shell ID: ...)` with status `running`. Then do not start
+   another copy. End your turn and wait for the `<background-result>` notice of that shell ID; when
+   it arrives, classify its exit code and output with the rules below. If you cannot wait, stop it
+   with the `cancel` tool (`ids`: the shell ID) and return `External plan review: failed - reviewer
+   did not finish`. Never report partial output as a result.
 {{end}}
 2. Exit `127` (codex not found): `External plan review: skipped - codex CLI not installed`.
 3. Any other non-zero exit: `External plan review: failed (exit

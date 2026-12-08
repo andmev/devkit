@@ -81,6 +81,8 @@ First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS
 ```
 
 Keep `<ABS_HOME>/.claude/CLAUDE.md` only when `<ABS_OPENCODE_CONFIG>/AGENTS.md` does not exist: OpenCode reads the Claude Code file only in that case.
+
+Keep the project `CLAUDE.md` only when the project has no `AGENTS.md` in the same folder: OpenCode reads `CLAUDE.md` only in a folder without `AGENTS.md`, so an old `CLAUDE.md` next to `AGENTS.md` does not apply and must not reach the reviewer.
 {{end}}
 
 {{if:claude}}

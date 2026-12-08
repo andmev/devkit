@@ -535,6 +535,36 @@ describe("project rules: external review findings", () => {
     assert.equal(b.effect, "deny")
   })
 
+  test("permission evaluate hook: the project of the shell call's workdir applies, not only the session's", async () => {
+    const p = tempDir()
+    const q = tempDir()
+    const h = await setup({ directory: q, rules: rulesFor(p, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    // execute.before sees the call (workdir /p); OpenCode then scans the command in /p and
+    // gives the hook the resource with its unresolved escape.
+    const call = { tool: "shell", sessionID: "s1", messageID: "m1", id: "c1", input: { command: "git status", workdir: p } }
+    await h.ctx.hooks["tool.execute.before"](call)
+    const e = {
+      sessionID: "s1",
+      action: "shell",
+      resources: ["git $'push\\0x' origin main"],
+      effect: "allow",
+      source: { type: "tool", messageID: "m1", id: "c1" },
+    }
+    await h.ctx.hooks["permission.evaluate"](e)
+    assert.equal(e.effect, "deny")
+    assert.match(e.message, /project rule denies shell git push/) // bash ends $'...' at a NUL
+    // OpenCode's scanner marks the escape unresolved: the whole command with a reason.
+    const u = { ...e, effect: "allow", message: undefined, metadata: { reason: "unsupported escape" } }
+    await h.ctx.hooks["permission.evaluate"](u)
+    assert.equal(u.effect, "deny")
+    assert.match(u.message, /cannot analyze/)
+    // The same event for a call in /q (no workdir) keeps /q's rules: none.
+    await h.ctx.hooks["tool.execute.before"]({ ...call, id: "c2", input: { command: "git status" } })
+    const f = { ...e, effect: "allow", message: undefined, source: { type: "tool", messageID: "m1", id: "c2" } }
+    await h.ctx.hooks["permission.evaluate"](f)
+    assert.equal(f.effect, "allow")
+  })
+
   test("grep and glob in a folder: files the search reaches meet read rules", async () => {
     const directory = tempDir()
     writeFileSync(join(directory, ".env"), "SECRET=1\n")
@@ -563,6 +593,17 @@ describe("project rules: external review findings", () => {
     })
     assert.equal(await outcome(h2, "grep", { pattern: ".", include: "*.local" }), false)
     assert.match(await outcome(h2, "grep", { pattern: ".", include: ".env" }), /denies read .env /)
+  })
+
+  test("glob path \"undefined\", \"null\" or \"\" is the session folder; grep keeps \"undefined\" as a folder", async () => {
+    const directory = tempDir()
+    writeFileSync(join(directory, ".env"), "SECRET=1\n")
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    for (const path of ["undefined", "null", ""]) {
+      assert.match(await outcome(h, "glob", { pattern: ".env", path, hidden: true }), /denies read .env/, path)
+    }
+    // grep.ts resolves "undefined" as a folder name: no such folder, nothing to read.
+    assert.equal(await outcome(h, "grep", { pattern: ".", path: "undefined" }), false)
   })
 
   test("grep: a folder with too many files to check blocks when a deny rule can reach it", async () => {

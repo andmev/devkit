@@ -120,6 +120,7 @@ class Base(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         os.environ.pop("OPENCODE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
         self.claude = os.path.join(self.home, ".claude")
         self.global_md = os.path.join(self.store, "rules", "global.md")
 
@@ -1926,6 +1927,32 @@ class OpenCodeTranslateTest(unittest.TestCase):
             self.assertEqual(items[-1], deny)
 
 
+class OpenCodeHomeTest(unittest.TestCase):
+    def test_overlap_expands_home_on_both_sides(self):
+        # External review (PR3): deny read ~/secrets/* then ask read /home/u/secrets/x: OpenCode
+        # expands ~ and $HOME for path actions (agent.ts expandHome), so the ask overrides the
+        # deny. The deny is appended again after it.
+        with mock.patch.object(rules, "home", return_value="/home/u"):
+            deny = {"action": "read", "resource": "~/secrets/*", "effect": "deny"}
+            ask = {"action": "read", "resource": "/home/u/secrets/*", "effect": "ask"}
+            self.assertTrue(rules._oc_overlap(deny, ask, "linux"))
+            self.assertTrue(rules._oc_overlap(
+                deny, {"action": "read", "resource": "$HOME/secrets/key"}, "linux"))
+            self.assertEqual(rules._oc_expand_home("edit", "$HOME"), "/home/u")
+            self.assertEqual(rules._oc_expand_home("read", "$HOME\\a"), "/home/u/a")
+            self.assertEqual(rules._oc_expand_home("shell", "~/x"), "~/x")   # shell text stays
+            # The ask for the same path in the other form is covered by the deny: not added.
+            self.assertEqual(rules._oc_add([dict(deny)], [dict(ask)]), [])
+            # An ask that overlaps (absolute form) comes after the deny: the deny follows it.
+            part = {"action": "read", "resource": "/home/u/secrets/k*", "effect": "ask"}
+            items = [dict(deny)]
+            self.assertEqual(rules._oc_add(items, [dict(part)]), [part, deny])
+            self.assertEqual(items[-1], deny)
+            # An equal path in the other form already covers a deny.
+            items = [{"action": "read", "resource": "/home/u/secrets/*", "effect": "deny"}]
+            self.assertEqual(rules._oc_add(items, [dict(deny)]), [])
+
+
 class OpenCodeJsoncTest(unittest.TestCase):
     item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
 
@@ -2118,6 +2145,32 @@ class OpenCodeGlobalTest(OpenCodeBase):
         rules.apply("opencode", "global")
         self.assertEqual(self.perms(self.config("opencode.jsonc"))[-1], S("rm *", "deny"))
 
+    def test_legacy_permission_and_tools_keys_count_in_load_order(self):
+        # External review (PR3): permission {"bash": {"git push *": "deny"}} is a native
+        # shell deny (normalize.ts migrates tools, then permission, then permissions). A new
+        # ask Bash(*) would override it, so the deny is appended again after the ask.
+        def S(resource, effect):
+            return {"action": "shell", "resource": resource, "effect": effect}
+        write(self.config(), dump({"permission": {"bash": {"git push *": "deny"}}}))
+        rules.add_global({"kind": "ask", "match": "Bash(*)"})
+        rules.apply("opencode", "global")
+        data = read_json(self.config())
+        self.assertEqual(data["permission"], {"bash": {"git push *": "deny"}})   # untouched
+        self.assertEqual(data["permissions"], [S("*", "ask"), S("git push *", "deny")])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+        # tools {"bash": false} is a shell deny of "*"; a legacy string covers every action.
+        effective = rules._oc_effective({"tools": {"bash": False, "write": True},
+                                         "permission": "ask",
+                                         "permissions": [S("ls", "allow")]}, "f")
+        self.assertEqual(effective, [S("*", "deny"),
+                                     {"action": "edit", "resource": "*", "effect": "allow"},
+                                     {"action": "*", "resource": "*", "effect": "ask"},
+                                     S("ls", "allow")])
+        for bad in ({"tools": {"bash": "no"}}, {"permission": 1},
+                    {"permission": {"bash": {"x": "block"}}}, {"permission": "maybe"}):
+            with self.subTest(bad=bad), self.assertRaises(rules.RulesError):
+                rules._oc_effective(bad, "f")
+
     def test_global_denies_also_go_to_rules_json(self):
         # agents.<id>.permissions load after the config rules (agent.ts), so the plugin
         # enforces the devkit global denies itself; asks stay in the config only.
@@ -2226,6 +2279,28 @@ class OpenCodeGlobalTest(OpenCodeBase):
         self.assertEqual(read(target), "# shared\n")
         self.assertIn("- Rule one.\n", read(self.own))
         self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_claude_config_dir_files_are_claude_files(self):
+        # External review (PR3): with CLAUDE_CONFIG_DIR, that folder's CLAUDE.md is the Claude
+        # file (https://code.claude.com/docs/en/claude-directory). A shared dotfiles target of
+        # it and AGENTS.md is never written by Python.
+        cdir = os.path.join(self.home, "claude-cfg")
+        os.makedirs(cdir)
+        target = os.path.join(self.home, "dotfiles", "rules.md")
+        write(target, "# shared\n")
+        os.symlink(target, os.path.join(cdir, "CLAUDE.md"))
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        self.assertFalse(rules._is_claude_file(self.agents))
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cdir}):
+            self.assertTrue(rules._is_claude_file(self.agents))
+            self.assertTrue(rules._is_claude_file(os.path.join(cdir, "settings.json")))
+            rules.add_global({"kind": "line", "match": "Rule one."})
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("- Rule one.\n", read(self.own))
 
     def test_python_write_to_a_claude_target_of_the_plan_stops_the_run(self):
         # A planned Claude file (by_agent) and a Python change with the same real file: no write.

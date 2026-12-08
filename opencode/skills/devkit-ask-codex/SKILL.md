@@ -59,6 +59,8 @@ First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS
 
 Keep `<ABS_HOME>/.claude/CLAUDE.md` only when `<ABS_OPENCODE_CONFIG>/AGENTS.md` does not exist: OpenCode reads the Claude Code file only in that case.
 
+Keep the project `CLAUDE.md` only when the project has no `AGENTS.md` in the same folder: OpenCode reads `CLAUDE.md` only in a folder without `AGENTS.md`, so an old `CLAUDE.md` next to `AGENTS.md` does not apply and must not reach the reviewer.
+
 - Resolve `<ABS_OPENCODE_CONFIG>` to the **absolute** OpenCode config folder and `<ABS_HOME>` to the home folder: run `echo "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"; echo "$HOME"` (e.g. `/home/<user>/.config/opencode`, `/home/<user>`). Write the literal paths — do NOT leave `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
 - No `@` prefix — `@file` is inert in `codex exec` (literal text, not an import).
 - The project-relative paths resolve against Codex's working directory; Codex skips any that don't exist.

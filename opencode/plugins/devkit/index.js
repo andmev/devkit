@@ -139,6 +139,8 @@ export function guardInput(tool, input) {
   if (!input || typeof input !== "object") return input ?? {}
   const strip = (p) => machinePath(p)?.rest ?? p
   const out = { ...input }
+  // glob reads "undefined" and "null" as no path (S/core/src/tool/plugin/glob.ts).
+  if (tool === "glob" && (out.path === "undefined" || out.path === "null" || out.path === "")) delete out.path
   if (typeof out.path === "string") out.path = strip(out.path)
   if (tool === "patch" && typeof out.patchText === "string")
     out.patchText = out.patchText
@@ -357,6 +359,9 @@ export function ansiC(body) {
       i += m[0].length
     } else if (d === "c" && i + 1 < body.length) out += String.fromCharCode(body.charCodeAt(++i) & 0x1f)
     else out += "\\" + d
+    // bash ends the string at a NUL byte ($'push\0x' is "push").
+    const nul = out.indexOf("\0")
+    if (nul !== -1) return out.slice(0, nul)
   }
   return out
 }
@@ -723,7 +728,10 @@ export function permissionTargets(tool, input, directory) {
     case "glob": {
       // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path,
       // and every file the search can reach under it is a read path too (see searchHit).
-      const where = data.path || "."
+      // glob reads the text "undefined" or "null" as no path, the session folder
+      // (S/core/src/tool/plugin/glob.ts); grep keeps it as a folder name (grep.ts).
+      const none = !data.path || (tool === "glob" && (data.path === "undefined" || data.path === "null"))
+      const where = none ? "." : data.path
       const forms = pathForms(where, directory)
       if (forms.machine)
         return [{ action: tool, resource: String(data.pattern ?? "*") }, { action: "read", machine: where }]
@@ -737,7 +745,7 @@ export function permissionTargets(tool, input, directory) {
       }
       return [
         { action: tool, resource: String(data.pattern ?? "*") },
-        ...path("read", data.path || "."),
+        ...path("read", where),
         { action: "read", search },
       ]
     }
@@ -1325,9 +1333,31 @@ export function createPlugin(options = {}) {
         if (typeof model === "string" && model) e.input = { ...e.input, model }
       }
 
+      /** The folders of each shell call, by its tool call (sessionID, messageID, call id), for
+       * the permission "evaluate" hook: OpenCode scans the command in the call's workdir
+       * (S/core/src/tool/plugin/shell.ts), and that event names the call only by `source`. */
+      const shellCalls = new Map()
+      const callKey = (sessionID, messageID, id) => JSON.stringify([sessionID, messageID, id])
+      const rememberShell = (e) => {
+        if (e.tool !== "shell" || e.id === undefined) return
+        const places = toolPlaces(e)
+        const key = callKey(e.sessionID, e.messageID, e.id)
+        shellCalls.delete(key)
+        shellCalls.set(key, [directory, ...places.dirs.filter((d) => d !== directory)])
+        while (shellCalls.size > SESSION_CACHE_MAX) shellCalls.delete(shellCalls.keys().next().value)
+      }
+      /** The folders whose rules apply to a permission event: the session folder and, for a
+       * shell call that execute.before saw, its workdir. */
+      const eventDirs = (e) => {
+        const src = e.source
+        const dirs = src?.type === "tool" ? shellCalls.get(callKey(e.sessionID, src.messageID, src.id)) : undefined
+        return dirs ?? [directory]
+      }
+
       await ctx.tool.hook("execute.before", async (e) => {
         const rules = loadRules(rulesPath)
         // Guards, project rules and global denies apply to child sessions too, as in Claude Code.
+        rememberShell(e)
         checkRules(rules, e)
         await runGuards(rules, e)
         if (e.tool === "subagent") await route(e)
@@ -1344,7 +1374,12 @@ export function createPlugin(options = {}) {
           try {
             const rules = loadRules(rulesPath)
             let scope = "project"
-            let decision = shellEvaluation(rules.projects, e.resources, e.metadata?.reason, directory)
+            // The project keys come from the call's workdir too, not from the session folder
+            // alone (a call from /q may run in /p).
+            let decision
+            for (const dir of eventDirs(e)) {
+              decision ??= shellEvaluation(rules.projects, e.resources, e.metadata?.reason, dir)
+            }
             if (!decision && rules.global.length) {
               // The global denies also win over an agent's own allow, which OpenCode
               // evaluates after the config rules (see "global" at the top).

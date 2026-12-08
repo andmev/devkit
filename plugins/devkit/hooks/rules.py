@@ -79,6 +79,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -1013,6 +1014,7 @@ code, stdout and stderr of the guard pass through.
 """
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -1709,22 +1711,35 @@ def opencode_global_rules_file() -> str:
     return agents
 
 
+def _claude_dirs() -> list:
+    """The Claude Code config folders to protect: ~/.claude and, when set, CLAUDE_CONFIG_DIR
+    ("If you set CLAUDE_CONFIG_DIR, every ~/.claude path ... lives under that directory
+    instead", https://code.claude.com/docs/en/claude-directory)."""
+    dirs = [os.path.join(home(), ".claude")]
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if configured:
+        configured = os.path.abspath(os.path.expanduser(configured))
+        if configured not in dirs:
+            dirs.append(configured)
+    return dirs
+
+
 def _claude_known_files() -> list:
-    """The Claude Code files that the Claude renderer plans for (global): CLAUDE.md,
-    CLAUDE.local.md, settings.json and settings.local.json in ~/.claude."""
-    claude = os.path.join(home(), ".claude")
-    return [os.path.join(claude, n) for n in
+    """The Claude Code global files: CLAUDE.md, CLAUDE.local.md, settings.json and
+    settings.local.json in each Claude config folder (_claude_dirs)."""
+    return [os.path.join(claude, n) for claude in _claude_dirs() for n in
             ("CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json")]
 
 
 def _is_claude_file(path: str, extra=()) -> bool:
-    """True when path (after symlinks) is a Claude Code file: inside ~/.claude or
-    ~/.claude/hooks (after their own links), the same real file as a known Claude file
+    """True when path (after symlinks) is a Claude Code file: inside ~/.claude,
+    CLAUDE_CONFIG_DIR or their hooks folders (after their own links), the same real file as a known Claude file
     (_claude_known_files, plus `extra`: the Claude files of a plan; a dotfiles file that both
     ~/.claude/CLAUDE.md and AGENTS.md link to is a Claude file), or named CLAUDE.md,
     CLAUDE.local.md, settings.json or settings.local.json in a .claude folder."""
     real = os.path.realpath(path)
-    for folder in (os.path.join(home(), ".claude"), os.path.join(home(), ".claude", "hooks")):
+    folders = [f for d in _claude_dirs() for f in (d, os.path.join(d, "hooks"))]
+    for folder in folders:
         claude = os.path.realpath(folder)
         if real == claude or real.startswith(claude + os.sep):
             return True
@@ -1912,14 +1927,35 @@ def _oc_ignores_case(action: str, platform=None) -> bool:
     return platform == "darwin" and any(_oc_intersects(action, a) for a in _OC_PATH_ACTIONS)
 
 
+def _oc_expand_home(action: str, resource: str) -> str:
+    """The resource as OpenCode uses it: for a path action, "~", "$HOME", "~/x", "$HOME/x"
+    and "$HOME\\x" become paths in the home folder (S/core/src/config/plugin/agent.ts
+    expandHome, path.join normalizes). Other actions keep the text."""
+    if action not in _OC_PATH_ACTIONS or not isinstance(resource, str):
+        return resource
+    if resource in ("~", "$HOME"):
+        return home()
+    if resource.startswith("~/"):
+        rest = resource[2:]
+    elif resource.startswith("$HOME/") or resource.startswith("$HOME\\"):
+        rest = resource[6:]
+    else:
+        return resource
+    return posixpath.normpath(posixpath.join(home(), rest))
+
+
+def _oc_resource(item: dict) -> str:
+    return _oc_expand_home(item.get("action", ""), item.get("resource", ""))
+
+
 def _oc_overlap(a: dict, b: dict, platform=None) -> bool:
     """True when items a and b can match the same call (action and resource overlap). Paths
-    compare without case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on
-    macOS."""
+    compare after home expansion (~/x is /Users/u/x) and without case where OpenCode ignores
+    it: allow ".ENV*" overlaps deny ".env*" on macOS."""
     act_a, act_b = a.get("action", ""), b.get("action", "")
     if not _oc_intersects(act_a, act_b):
         return False
-    res_a, res_b = a.get("resource", ""), b.get("resource", "")
+    res_a, res_b = _oc_resource(a), _oc_resource(b)
     if _oc_ignores_case(act_a, platform) or _oc_ignores_case(act_b, platform):
         res_a, res_b = res_a.lower(), res_b.lower()
     return _oc_intersects(res_a, res_b)
@@ -1931,8 +1967,9 @@ def _oc_covered(items: list, want: dict) -> bool:
     weaker item that can match any of the same calls (last match wins)."""
     level = STRICTNESS[want["effect"]]
     last = None
+    res = _oc_resource(want)
     for i, it in enumerate(items):
-        if it.get("action") == want["action"] and it.get("resource") == want["resource"]:
+        if it.get("action") == want["action"] and _oc_resource(it) == res:
             last = i
     if last is None or STRICTNESS.get(items[last].get("effect"), 0) < level:
         return False
@@ -2051,6 +2088,56 @@ def _oc_check_config(data, path: str) -> list:
     return perms
 
 
+def _oc_action_v1(action: str) -> str:
+    """A v1 `permission`/`tools` key as a v2 action (S/core/src/v1/config/migrate.ts
+    normalizeAction, renamedTool)."""
+    if action in ("write", "patch", "apply_patch"):
+        return "edit"
+    return {"task": "subagent", "bash": "shell",
+            "experimental_image_generate": "generate_image",
+            "experimental_video_generate": "generate_video"}.get(action, action)
+
+
+def _oc_effective(data, path: str) -> list:
+    """The rules that OpenCode makes from one parsed config, in its order: the legacy `tools`
+    map (true -> allow, false -> deny, resource "*"), then the legacy `permission` value
+    (a string for every action, or per action a string or a {resource: effect} map), then
+    the native `permissions` list (S/core/src/config/normalize.ts: [...toolRules,
+    ...permissionRules, ...nativePermissions]). Raise RulesError for a shape that devkit
+    cannot read: it cannot check the add-or-stricter contract against it."""
+    perms = _oc_check_config(data, path)
+    out = []
+
+    def refuse(key):
+        raise RulesError("%s: %s has a form devkit cannot read; nothing was changed"
+                         % (path, key))
+    tools = data.get("tools")
+    if tools is not None:
+        if not isinstance(tools, dict) or not all(isinstance(v, bool) for v in tools.values()):
+            refuse("tools")
+        out += [{"action": _oc_action_v1(k), "resource": "*",
+                 "effect": "allow" if v else "deny"} for k, v in tools.items()]
+    legacy = data.get("permission")
+    if legacy is not None:
+        if isinstance(legacy, str):
+            if legacy not in STRICTNESS:
+                refuse("permission")
+            out.append({"action": "*", "resource": "*", "effect": legacy})
+        elif isinstance(legacy, dict):
+            for k, v in legacy.items():
+                if isinstance(v, str) and v in STRICTNESS:
+                    out.append({"action": _oc_action_v1(k), "resource": "*", "effect": v})
+                elif isinstance(v, dict) and all(e in STRICTNESS for e in v.values()):
+                    out += [{"action": _oc_action_v1(k), "resource": r, "effect": e}
+                            for r, e in v.items()]
+                else:
+                    refuse("permission.%s" % k)
+        else:
+            refuse("permission")
+    return out + [dict(it, action=_oc_action_v1(it["action"]))
+                  if it["action"].startswith("experimental_") else it for it in perms]
+
+
 def _match_close(sig: list, k: int) -> int:
     """The index in sig of the bracket that closes sig[k]."""
     depth = 0
@@ -2156,7 +2243,7 @@ def _oc_config_with(text, wanted: list, path: str, instruction: str = None, prio
         data = _jsonc_parse(text, path)
         strict = False
     perms = _oc_check_config(data, path)
-    added = _oc_add(list(prior) + list(perms), wanted)
+    added = _oc_add(list(prior) + _oc_effective(data, path), wanted)
     have = data.get("instructions", [])
     new_instr = [instruction] if (instruction and instruction not in have
                                   and instruction not in prior_instructions) else []
@@ -2323,7 +2410,7 @@ class OpenCodeRenderer:
             prior, prior_instr = [], []
             for p in paths[:-1]:
                 parsed = _oc_parse_config(_read(p), p)
-                prior += _oc_check_config(parsed, p)
+                prior += _oc_effective(parsed, p)
                 prior_instr += parsed.get("instructions", [])
             old = _read(path)
             new = _oc_config_with(old, wanted, path, instruction, prior, prior_instr)
