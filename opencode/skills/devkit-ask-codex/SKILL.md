@@ -54,10 +54,12 @@ Build a focused prompt. Do NOT dump entire files — codex has full project acce
 **Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction files (`~/.config/opencode/AGENTS.md`, else the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`; below `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, when set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
-First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, <ABS_OPENCODE_CONFIG>/devkit/global-rules.md, CLAUDE.md
+First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, <ABS_HOME>/.claude/CLAUDE.md, <ABS_OPENCODE_CONFIG>/devkit/global-rules.md, CLAUDE.md
 ```
 
-- Resolve `<ABS_OPENCODE_CONFIG>` to the **absolute** OpenCode config folder: run `echo "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"` (e.g. `/home/<user>/.config/opencode`). Write the literal path — do NOT leave `$XDG_CONFIG_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+Keep `<ABS_HOME>/.claude/CLAUDE.md` only when `<ABS_OPENCODE_CONFIG>/AGENTS.md` does not exist: OpenCode reads the Claude Code file only in that case.
+
+- Resolve `<ABS_OPENCODE_CONFIG>` to the **absolute** OpenCode config folder and `<ABS_HOME>` to the home folder: run `echo "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"; echo "$HOME"` (e.g. `/home/<user>/.config/opencode`, `/home/<user>`). Write the literal paths — do NOT leave `$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
 - No `@` prefix — `@file` is inert in `codex exec` (literal text, not an import).
 - The project-relative paths resolve against Codex's working directory; Codex skips any that don't exist.
 

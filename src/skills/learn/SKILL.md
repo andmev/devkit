@@ -315,7 +315,7 @@ that it does not happen again.
 - `~/.kiro/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
 {{end}}
 {{if:opencode}}
-- `~/.config` in this section means `$XDG_CONFIG_HOME` when `XDG_CONFIG_HOME` is set.
+- `~/.config/opencode` in this section means `$OPENCODE_CONFIG_DIR` when it is set, else `$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set.
 - `~/.config/opencode/devkit/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
 {{end}}
   `YYYY-MM-DDTHH:MM:SS`), `cwd` (project folder), `p` (probability), `prompt` (redacted text),
@@ -350,7 +350,7 @@ d = os.path.expanduser("~/.claude/feedback")
 d = os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"), "feedback")
 {{end}}
 {{if:opencode}}
-d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode", "devkit", "feedback")
+d = os.path.join(os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode"), "devkit", "feedback")
 {{end}}
 def rid(r): return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
 done = set()

@@ -7,6 +7,8 @@
 //   ctx.session.hook("context", e => ...)  runs on EVERY model call; e.system.push({type:"text",
 //                                          text}) is sent but not stored
 //   ctx.tool.hook("execute.before", e => ...)  e.tool, e.input (mutable); throwing blocks the call
+//   ctx.permission.hook("evaluate", e => ...)  e.action, e.resources (from OpenCode's scanner),
+//                                          e.effect and e.message are mutable
 //   ctx.location.directory                 the folder of the session
 // There is no session start hook, so the session guide is added in the context hook.
 //
@@ -27,7 +29,7 @@
 // the tool go on). Guards and rules.json fail toward blocking (a guard that does not run, or a
 // rules.json that cannot be read, blocks the tool call).
 import { spawn } from "node:child_process"
-import { readFileSync, realpathSync, statSync } from "node:fs"
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
 
@@ -180,10 +182,26 @@ function patchPaths(text) {
 // Words before the real command that only change how it runs (S/core/src/shell/scan.ts
 // BASH_PRECOMMANDS, ZSH_PRECOMMANDS), plus common wrappers that run their arguments.
 const PRECOMMANDS = new Set([
-  "builtin", "command", "time", "coproc", "!", "noglob", "nocorrect", "exec", "-",
+  "builtin", "command", "time", "!", "noglob", "nocorrect", "exec", "-",
   "nohup", "env", "sudo", "doas", "xargs",
 ])
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+// Reserved words that open, continue or close a compound command (if/then, while/do, for,
+// select, fi, done, esac). The command after them runs, so they are removed from the front of
+// a segment: "then git push" is the command "git push".
+const KEYWORDS = new Set([
+  "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "select", "esac",
+])
+// Words that start a construct this parser does not model (case bodies, coprocesses, function
+// definitions). With a shell deny or ask rule, such a command is blocked.
+const UNMODELLED_HEADS = new Set(["case", "coproc", "function"])
+// Text forms this parser does not model: here-documents (the body is shell input), arithmetic
+// (( )), and name() function definitions.
+const UNMODELLED = [
+  [/(?:^|[^<])<<(?!<)-?\s*["'\\]?[A-Za-z_]/, "here-document"],
+  [/\(\(/, "arithmetic (( ))"],
+  [/[A-Za-z_][\w.:-]*\s*\(\s*\)/, "function definition"],
+]
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])*(?:\s+|$)/
 
 /** One simple command, as OpenCode keeps it for a permission resource: whitespace collapsed,
@@ -195,7 +213,8 @@ function simpleCommand(text) {
     const a = ASSIGNMENT.exec(s)
     if (a) s = s.slice(a[0].length)
     const word = /^\S+/.exec(s)?.[0]
-    if (word && PRECOMMANDS.has(word)) {
+    if (word && KEYWORDS.has(word)) s = s.slice(word.length).trimStart()
+    else if (word && PRECOMMANDS.has(word)) {
       s = s.slice(word.length).trimStart()
       while (/^-\S*(\s+|$)/.test(s)) s = s.replace(/^-\S*\s*/, "") // its options
     }
@@ -214,9 +233,11 @@ function unverifiable(command, commands) {
   }
   if (depth !== 0) return "unbalanced parentheses"
   if ((command.match(/`/g) ?? []).length % 2) return "unbalanced backticks"
+  for (const [re, what] of UNMODELLED) if (re.test(command)) return what
   for (const c of commands) {
     const words = c.split(" ")
     const name = words[0].replace(/["'\\]/g, "")
+    if (UNMODELLED_HEADS.has(name)) return `${name} is not analyzed`
     if (name === "eval" || name === "source" || name === ".") return `dynamic execution (${name})`
     if (SHELLS.has(name.split("/").pop()) && words.slice(1).some((a) => /^-[A-Za-z]*c/.test(a)))
       return `dynamic execution (${name} -c)`
@@ -264,9 +285,23 @@ export function permissionTargets(tool, input, directory) {
     case "read":
       return path("read", data.path)
     case "grep":
-    case "glob":
-      // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path.
-      return [{ action: tool, resource: String(data.pattern ?? "*") }, ...path("read", data.path || ".")]
+    case "glob": {
+      // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path,
+      // and every file the search can reach under it is a read path too (see searchHit).
+      const dir = absolute(data.path || ".", directory)
+      const search = {
+        dir,
+        // grep: --hidden and the include glob; glob: the pattern, hidden files only on request
+        // (S/core/src/ripgrep.ts grep and glob).
+        glob: tool === "grep" ? data.include : data.pattern,
+        hidden: tool === "grep" || data.hidden === true,
+      }
+      return [
+        { action: tool, resource: String(data.pattern ?? "*") },
+        ...path("read", data.path || "."),
+        { action: "read", search },
+      ]
+    }
     case "edit":
     case "write":
       return path("edit", data.path)
@@ -288,7 +323,7 @@ export function permissionTargets(tool, input, directory) {
 /** The (action, resource) pairs of a tool call, with paths relative to `base`. */
 export function permissionChecks(tool, input, directory, base = directory) {
   return permissionTargets(tool, input, directory)
-    .filter((t) => !t.reason)
+    .filter((t) => !t.reason && !t.search)
     .map((t) => [t.action, t.path === undefined ? t.resource : pathResource(t.path, base)])
 }
 
@@ -301,6 +336,11 @@ export function projectDecision(projects, tool, input, directory, platform = pro
   const realDir = realish(directory)
   const keys = Object.keys(projects ?? {})
   for (const target of permissionTargets(tool, input, directory)) {
+    if (target.search) {
+      const found = searchDecision(projects, target.search, realDir, platform)
+      if (found) return found
+      continue
+    }
     const abs = target.path === undefined ? undefined : realish(target.path)
     for (const key of keys) {
       const perms = projects[key]?.permissions ?? []
@@ -326,6 +366,186 @@ export function projectDecision(projects, tool, input, directory, platform = pro
       for (const resource of resources) {
         const effect = ruleEffect(perms, target.action, resource, platform)
         if (effect === "deny" || effect === "ask") return { effect, text: `${target.action} ${resource}` }
+      }
+    }
+  }
+  return undefined
+}
+
+/** The decision of the project shell rules for the resources that OpenCode's own shell scanner
+ * made (permission "evaluate" hook): undefined, or {effect, text}. `reason` is set when the
+ * scanner could not analyze the command (S/core/src/shell/permissions.ts). */
+export function shellEvaluation(projects, resources, reason, directory, platform = process.platform) {
+  const realDir = realish(directory)
+  for (const [key, entry] of Object.entries(projects ?? {})) {
+    const perms = entry?.permissions ?? []
+    if (!perms.length || !inside(realDir, key)) continue
+    if (reason && perms.some((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask")))
+      return { effect: "deny", text: `shell command that OpenCode cannot analyze (${reason}) while a shell rule exists` }
+    for (const resource of resources ?? []) {
+      const effect = ruleEffect(perms, "shell", String(resource), platform)
+      if (effect === "deny" || effect === "ask") return { effect, text: `shell ${resource}` }
+    }
+  }
+  return undefined
+}
+
+// ---- grep and glob: the files a search can read ----------------------------------------
+
+const SEARCH_WALK_MAX = 5000
+
+/** True when some text matches both OpenCode wildcards `a` and `b` ("*" any text, "?" one
+ * character). A trailing " *" also matches nothing. */
+export function wildcardIntersects(a, b, ignoreCase = false) {
+  const forms = (p) => (p.endsWith(" *") ? [p, p.slice(0, -2)] : [p])
+  const fold = (p) => (ignoreCase ? p.toLowerCase() : p)
+  for (const x of forms(fold(a)))
+    for (const y of forms(fold(b))) {
+      const memo = new Map()
+      const f = (i, j) => {
+        const k = i * (y.length + 1) + j
+        if (memo.has(k)) return memo.get(k)
+        memo.set(k, false)
+        let r
+        if (i === x.length && j === y.length) r = true
+        else if (x[i] === "*") r = f(i + 1, j) || (j < y.length && f(i, j + 1))
+        else if (y[j] === "*") r = f(i, j + 1) || (i < x.length && f(i + 1, j))
+        else r = i < x.length && j < y.length && (x[i] === y[j] || x[i] === "?" || y[j] === "?") && f(i + 1, j + 1)
+        memo.set(k, r)
+        return r
+      }
+      if (f(0, 0)) return true
+    }
+  return false
+}
+
+/** A ripgrep --glob as a test of a path relative to the search folder. A glob without "/"
+ * matches the file name at any depth; "!" negates. Forms it does not model match every path. */
+export function globTest(glob) {
+  if (typeof glob !== "string" || !glob || glob === "*") return () => true
+  let g = glob
+  const negate = g.startsWith("!")
+  if (negate) g = g.slice(1)
+  const anyDepth = !g.replace(/\/$/, "").includes("/")
+  g = g.replace(/^\//, "").replace(/\/$/, "")
+  let re = ""
+  let braces = 0
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i]
+    if (c === "*" && g[i + 1] === "*") {
+      i++
+      if (g[i + 1] === "/") {
+        i++
+        re += "(?:.*/)?"
+      } else re += ".*"
+    } else if (c === "*") re += "[^/]*"
+    else if (c === "?") re += "[^/]"
+    else if (c === "[") {
+      const end = g.indexOf("]", i + 2)
+      if (end < 0) return () => true
+      const body = g.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\")
+      re += `[${body}]`
+      i = end
+    } else if (c === "{") {
+      braces++
+      re += "(?:"
+    } else if (c === "}" && braces) {
+      braces--
+      re += ")"
+    } else if (c === "," && braces) re += "|"
+    else if (c === "\\" && i + 1 < g.length) re += g[++i].replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+    else re += c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+  }
+  if (braces) return () => true
+  let rx
+  try {
+    rx = new RegExp(anyDepth ? `(?:^|/)${re}$` : `^${re}(?:/.*)?$`)
+  } catch {
+    return () => true
+  }
+  return (rel) => rx.test(rel) !== negate
+}
+
+/** The OpenCode wildcard of every path a search can reach, as a superset: `pre` is the
+ * search folder as a resource prefix ("" or "dir/"). */
+function searchWildcard(pre, glob) {
+  if (typeof glob !== "string" || !glob || glob.startsWith("!") || /[[{\\]/.test(glob)) return pre + "*"
+  const g = glob.replace(/\*\*/g, "*").replace(/^\//, "")
+  return g.includes("/") ? pre + g : pre + "*" + g
+}
+
+/** The first file that the search reads and that a deny or ask rule covers: {effect, text},
+ * or undefined. Each read deny or ask rule whose pattern can overlap the searched files is
+ * checked against the files that exist, from the literal start of the pattern. A walk that
+ * passes SEARCH_WALK_MAX entries counts as a hit (fail toward blocking). */
+function searchDecision(projects, search, realDir, platform) {
+  if (!search.dir) return undefined
+  const dir = realish(search.dir)
+  try {
+    if (!statSync(dir).isDirectory()) return undefined // a file: the plain read check covers it
+  } catch {
+    return undefined // nothing to read
+  }
+  const ic = ignoresCase("read", platform)
+  const fold = (t) => (ic ? t.toLowerCase() : t)
+  const matchesGlob = globTest(search.glob)
+  const searched = (abs) => {
+    if (!inside(abs, dir) || abs === dir) return false
+    const rel = relative(dir, abs)
+    const parts = rel.split(sep)
+    if (parts.includes(".git")) return false
+    if (!search.hidden && parts.some((p) => p.startsWith("."))) return false
+    return matchesGlob(parts.join("/"))
+  }
+  for (const [key, entry] of Object.entries(projects ?? {})) {
+    const perms = entry?.permissions ?? []
+    if (!(inside(realDir, key) || inside(dir, key) || inside(key, dir))) continue
+    const bases = new Set([key])
+    if (inside(realDir, key)) bases.add(realDir)
+    if (inside(dir, key)) {
+      const git = gitRoot(dir, key)
+      if (git) bases.add(git)
+    }
+    for (const rule of perms) {
+      if (!(rule.effect === "deny" || rule.effect === "ask") || !wildcardMatches(rule.action, "read")) continue
+      const pattern = String(rule.resource ?? "")
+      for (const base of bases) {
+        const prefix = pathResource(dir, base)
+        const pre = prefix === "." ? "" : `${prefix}/`
+        if (!wildcardIntersects(pattern, searchWildcard(pre, search.glob), ic)) continue
+        const literal = pattern.split(/[*?]/)[0]
+        const lit = fold(literal)
+        const start = isAbsolute(pattern) ? dirname(literal + "x") : join(base, dirname(literal + "x"))
+        let count = 0
+        let hit
+        const walk = (folder) => {
+          let entries
+          try {
+            entries = readdirSync(folder, { withFileTypes: true })
+          } catch {
+            return
+          }
+          for (const ent of entries) {
+            if (hit) return
+            if (++count > SEARCH_WALK_MAX) {
+              hit = { effect: rule.effect, text: `read under ${prefix} (more than ${SEARCH_WALK_MAX} files to check against ${pattern}; search a narrower folder or use an include pattern)` }
+              return
+            }
+            const abs = join(folder, ent.name)
+            const res = pathResource(abs, base)
+            if (ent.isDirectory()) {
+              const r = fold(res) + "/"
+              if ((inside(abs, dir) || inside(dir, abs)) && (r.startsWith(lit) || lit.startsWith(r)) && ent.name !== ".git")
+                walk(abs)
+            } else if (searched(abs) && wildcardMatches(pattern, res, ic)) {
+              const effect = ruleEffect(perms, "read", res, platform)
+              if (effect === "deny" || effect === "ask")
+                hit = { effect, text: `read ${res} (a ${search.glob ? `search with ${search.glob}` : "search"} under ${prefix} reaches it)` }
+            }
+          }
+        }
+        walk(start)
+        if (hit) return hit
       }
     }
   }
@@ -551,6 +771,27 @@ export function createPlugin(options = {}) {
         await runGuards(rules, e)
         if (e.tool === "subagent") await route(e)
       })
+
+      // Project shell rules also run on OpenCode's own permission evaluation, which gets the
+      // subcommands from OpenCode's shell scanner (S/core/src/permission.ts evaluateInput,
+      // S/plugin/src/promise/permission.ts). The plugin's own parser above blocks first and more
+      // coarsely; this hook closes what that parser misses. An ask rule asks the user here.
+      // A permission hook may not throw (S/core/src/plugin/hooks.ts), so errors set deny.
+      if (typeof ctx?.permission?.hook === "function") {
+        await ctx.permission.hook("evaluate", (e) => {
+          if (!e || e.action !== "shell" || e.effect === "deny") return
+          try {
+            const rules = loadRules(rulesPath)
+            const decision = shellEvaluation(rules.projects, e.resources, e.metadata?.reason, directory)
+            if (!decision) return
+            e.effect = decision.effect
+            e.message = `devkit: project rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
+          } catch (error) {
+            e.effect = "deny"
+            e.message = String(error?.message ?? error)
+          }
+        })
+      }
 
       return () => abort.abort()
     },

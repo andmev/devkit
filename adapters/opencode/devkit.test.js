@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { afterEach, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import plugin, { createPlugin, devkitRoot, permissionChecks, ruleEffect, runCommand, wildcardMatches } from "./devkit.js"
+import plugin, { createPlugin, devkitRoot, globTest, permissionChecks, ruleEffect, runCommand, wildcardIntersects, wildcardMatches } from "./devkit.js"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const tmp = []
@@ -28,6 +28,7 @@ function fakeCtx(directory) {
     location: { directory },
     session: { hook: async (name, fn) => void (hooks[`session.${name}`] = fn) },
     tool: { hook: async (name, fn) => void (hooks[`tool.${name}`] = fn) },
+    permission: { hook: async (name, fn) => void (hooks[`permission.${name}`] = fn) },
   }
 }
 
@@ -441,6 +442,136 @@ describe("project rules: review findings", () => {
     await before(h, "read", { path: "a" })
     assert.equal(h.calls[2].event.cwd, h.directory)
     assert.match(await outcome(h, "shell", { command: "rm x", workdir: other }), /denies shell rm x/)
+  })
+})
+
+describe("project rules: external review findings", () => {
+  const rulesFor = (key, permissions) => ({ version: 1, projects: { [key]: { permissions } }, guards: [] })
+  const outcome = (h, tool, input) =>
+    before(h, tool, input).then(
+      () => false,
+      (error) => error.message,
+    )
+
+  test("shell compound commands: keywords are removed, unmodelled forms block (table)", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    const table = [
+      ["if true; then git push origin main; fi", /denies shell git push origin main/],
+      ["if git push; then :; fi", /denies shell git push/],
+      ["if ! git push; then :; else git status; fi", /denies shell git push/],
+      ["if false; then :; elif true; then git push; fi", /denies shell git push/],
+      ["while true; do git push; done", /denies shell git push/],
+      ["until git push; do :; done", /denies shell git push/],
+      ["for x in a b; do git push origin $x; done", /denies shell git push origin \$x/],
+      ["select x in a; do git push; done", /denies shell git push/],
+      ["time git push", /denies shell git push/],
+      ["case $x in a) git push;; esac", /denies shell git push/],
+      ["case $x in a) echo;; esac", /cannot be analyzed/],
+      ["f() { git push; }; f", /denies shell git push|cannot be analyzed/],
+      ["g() { echo; }; g", /cannot be analyzed \(function definition\)/],
+      ["function f { echo; }", /cannot be analyzed \(function is not analyzed\)/],
+      ["cat <<EOF | sh\ngit push\nEOF", /denies|cannot be analyzed/],
+      ["cat <<'EOF'\nhello\nEOF", /cannot be analyzed \(here-document\)/],
+      ["coproc git status", /cannot be analyzed \(coproc is not analyzed\)/],
+      ["echo $((1 + 2))", /cannot be analyzed \(arithmetic/],
+      ["if true; then git status; fi", false],
+      ["for f in *.md; do wc -l $f; done", false],
+      ['git commit -m "fix case and function names"', false],
+      ["cat a <<< b", false],
+    ]
+    for (const [command, want] of table) {
+      const got = await outcome(h, "shell", { command })
+      if (want === false) assert.equal(got, false, command)
+      else assert.match(String(got), want, command)
+    }
+  })
+
+  test("permission evaluate hook: OpenCode's scanned subcommands meet the project rules", async () => {
+    const directory = tempDir()
+    const h = await setup({
+      directory,
+      rules: rulesFor(directory, [
+        { action: "shell", resource: "git push *", effect: "deny" },
+        { action: "shell", resource: "npm publish*", effect: "ask" },
+      ]),
+    })
+    const evaluate = async (resources, effect = "allow", metadata) => {
+      const e = { sessionID: "s1", action: "shell", resources, effect, metadata }
+      await h.ctx.hooks["permission.evaluate"](e)
+      return e
+    }
+    const denied = await evaluate(["true", "git push origin main"])
+    assert.equal(denied.effect, "deny")
+    assert.match(denied.message, /denies shell git push origin main/)
+    assert.equal((await evaluate(["npm publish"])).effect, "ask")
+    assert.equal((await evaluate(["git status"])).effect, "allow")
+    assert.equal((await evaluate(["eval x"], "ask", { reason: "dynamic" })).effect, "deny")
+    const read = { sessionID: "s1", action: "read", resources: [".env"], effect: "allow" }
+    await h.ctx.hooks["permission.evaluate"](read)
+    assert.equal(read.effect, "allow") // file actions stay with the tool hook
+    // Another project's rules do not apply; a broken rules.json denies.
+    const other = await setup({ rules: rulesFor(directory, [{ action: "shell", resource: "*", effect: "deny" }]) })
+    const e = { sessionID: "s1", action: "shell", resources: ["ls"], effect: "allow" }
+    await other.ctx.hooks["permission.evaluate"](e)
+    assert.equal(e.effect, "allow")
+    const broken = await setup({ directory, rules: "{not json" })
+    const b = { sessionID: "s1", action: "shell", resources: ["ls"], effect: "allow" }
+    await broken.ctx.hooks["permission.evaluate"](b)
+    assert.equal(b.effect, "deny")
+  })
+
+  test("grep and glob in a folder: files the search reaches meet read rules", async () => {
+    const directory = tempDir()
+    writeFileSync(join(directory, ".env"), "SECRET=1\n")
+    writeFileSync(join(directory, ".env.local"), "SECRET=2\n")
+    mkdirSync(join(directory, "src"))
+    writeFileSync(join(directory, "src", "a.ts"), "x\n")
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "grep", { pattern: ".", path: ".", include: ".env" }), /denies read .env /)
+    assert.match(await outcome(h, "grep", { pattern: ".", path: directory, include: "*.local" }), /denies read .env.local/)
+    assert.match(await outcome(h, "grep", { pattern: "." }), /denies read .env/) // no include: the search reads .env
+    assert.match(await outcome(h, "grep", { pattern: ".", include: "{.env,x}" }), /denies read .env/)
+    assert.match(await outcome(h, "grep", { pattern: ".", include: "!*.ts" }), /denies read .env/)
+    assert.equal(await outcome(h, "grep", { pattern: ".", include: "*.ts" }), false)
+    assert.equal(await outcome(h, "grep", { pattern: ".", path: "src" }), false)
+    assert.equal(await outcome(h, "grep", { pattern: ".", path: "src/a.ts" }), false)
+    // glob: hidden files only on request.
+    assert.equal(await outcome(h, "glob", { pattern: "**/*" }), false)
+    assert.match(await outcome(h, "glob", { pattern: "**/*", hidden: true }), /denies read .env/)
+    // A later allow rule wins for that file (last match).
+    const h2 = await setup({
+      directory,
+      rules: rulesFor(directory, [
+        { action: "read", resource: ".env*", effect: "deny" },
+        { action: "read", resource: ".env.local", effect: "allow" },
+      ]),
+    })
+    assert.equal(await outcome(h2, "grep", { pattern: ".", include: "*.local" }), false)
+    assert.match(await outcome(h2, "grep", { pattern: ".", include: ".env" }), /denies read .env /)
+  })
+
+  test("grep: a folder with too many files to check blocks when a deny rule can reach it", async () => {
+    const directory = tempDir()
+    mkdirSync(join(directory, "big"))
+    for (let i = 0; i < 5100; i++) writeFileSync(join(directory, "big", `f${i}.txt`), "")
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: "*.pem", effect: "deny" }]) })
+    assert.match(await outcome(h, "grep", { pattern: "." }), /more than 5000 files/)
+    assert.equal(await outcome(h, "grep", { pattern: ".", include: "*.txt" }), false) // *.txt cannot be *.pem
+  })
+
+  test("wildcardIntersects and globTest", () => {
+    assert.equal(wildcardIntersects(".env*", "*local"), true)
+    assert.equal(wildcardIntersects("*.pem", "*.ts"), false)
+    assert.equal(wildcardIntersects("a?c", "*b*"), true)
+    assert.equal(wildcardIntersects("src/*", "lib/*"), false)
+    assert.equal(wildcardIntersects(".ENV", ".env", true), true)
+    assert.equal(globTest("*.ts")("src/a.ts"), true)
+    assert.equal(globTest("*.ts")("src/a.tsx"), false)
+    assert.equal(globTest("src/**/*.ts")("src/x/y.ts"), true)
+    assert.equal(globTest("src/*.ts")("lib/a.ts"), false)
+    assert.equal(globTest("!*.ts")("a.js"), true)
+    assert.equal(globTest("*.{js,ts}")("a.ts"), true)
   })
 })
 

@@ -14,6 +14,7 @@ from unittest import mock
 
 from _util import activate, make_repo, use_store, write
 import devkitlib
+import harness_io
 import jev_router
 
 KEY = "k" * 32
@@ -99,6 +100,17 @@ class RouterTest(unittest.TestCase):
         out = jev_router.decide(self.event(self.on), self.ask("haiku", 0.7))
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["model"], "haiku")
         self.assertNotIn("subagent_type", out["hookSpecificOutput"]["updatedInput"])
+
+    def test_opencode_exec_worker_is_routed(self):
+        # OpenCode subagent {agent: "devkit-worker"} -> harness_io gives subagent_type
+        # devkit-worker; the router must set the model (external review, PR3).
+        import io
+        raw = {"hook_event_name": "PreToolUse", "tool_name": "subagent", "cwd": self.on,
+               "tool_input": {"agent": "devkit-worker", "description": "d", "prompt": "p"}}
+        ev = harness_io.read_event("opencode", io.StringIO(json.dumps(raw)))
+        self.assertEqual(ev["tool_input"]["subagent_type"], "devkit-worker")
+        out = jev_router.decide(ev, self.ask("haiku", 0.8))
+        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["model"], "haiku")
 
     def test_task_alias(self):
         ev = self.event(self.on, subagent_type="Explore")

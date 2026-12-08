@@ -1855,6 +1855,43 @@ class OpenCodeTranslateTest(unittest.TestCase):
         self.assertTrue(W("shell", "*"))
         self.assertFalse(W("a.b", "a?c"))
 
+    def test_intersection_not_inclusion(self):
+        X = rules._oc_intersects
+        self.assertTrue(X(".env*", "*local"))                    # .env.local
+        self.assertTrue(X("git push *", "*"))
+        self.assertTrue(X("git push *", "git push"))
+        self.assertFalse(X("*.pem", "*.ts"))
+        self.assertFalse(X("src/*", "lib/*"))
+
+    def test_first_apply_puts_denies_after_asks(self):
+        # External review (PR3): deny Bash(git push *) then ask Bash(*) must not make the push
+        # approvable (OpenCode: last matching rule wins).
+        wanted = rules._opencode_wanted([{"kind": "deny", "match": "Bash(git push *)"},
+                                         {"kind": "ask", "match": "Bash(*)"}], "project")
+        items = []
+        rules._oc_add(items, wanted)
+        self.assertEqual(items, [{"action": "shell", "resource": "*", "effect": "ask"},
+                                 {"action": "shell", "resource": "git push *", "effect": "deny"}])
+
+    def test_merge_keeps_denies_last(self):
+        items = [{"action": "shell", "resource": "git push *", "effect": "deny"},
+                 {"action": "read", "resource": ".env*", "effect": "deny"}]
+        added = rules._oc_add(items, [{"action": "shell", "resource": "*", "effect": "ask"}])
+        self.assertEqual(added, [{"action": "shell", "resource": "*", "effect": "ask"},
+                                 {"action": "shell", "resource": "git push *", "effect": "deny"}])
+        self.assertEqual(items[-1], {"action": "shell", "resource": "git push *", "effect": "deny"})
+        self.assertEqual(rules._oc_add(items, [{"action": "shell", "resource": "*",
+                                                "effect": "ask"}]), [])   # idempotent
+
+    def test_overlapping_later_allow_makes_deny_appended_again(self):
+        # External review (PR3): deny read .env* then a user allow read *local: .env.local
+        # would be readable. The deny is not covered and is appended again.
+        items = [{"action": "read", "resource": ".env*", "effect": "deny"},
+                 {"action": "read", "resource": "*local", "effect": "allow"}]
+        added = rules._oc_add(items, [{"action": "read", "resource": ".env*", "effect": "deny"}])
+        self.assertEqual(added, [{"action": "read", "resource": ".env*", "effect": "deny"}])
+        self.assertEqual(items[-1]["effect"], "deny")
+
 
 class OpenCodeJsoncTest(unittest.TestCase):
     item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
@@ -1959,9 +1996,10 @@ class OpenCodeGlobalTest(OpenCodeBase):
         rules.add_global({"kind": "allow", "match": "Bash(ls *)"})          # Claude-only
         rules.add_global({"kind": "deny", "match": "Agent(Explore)"})      # no form
         rules.apply("opencode", "global")
+        # asks first, denies last: OpenCode uses the last matching rule.
         self.assertEqual(read_json(self.config()), {"permissions": [
-            {"action": "shell", "resource": "git push --force *", "effect": "deny"},
-            {"action": "shell", "resource": "npm publish*", "effect": "ask"}]})
+            {"action": "shell", "resource": "npm publish*", "effect": "ask"},
+            {"action": "shell", "resource": "git push --force *", "effect": "deny"}]})
         self.assertEqual(rules.OPENCODE_SKIPPED, [("global", "deny", "Agent(Explore)")])
         self.assertFalse(os.path.exists(self.config("opencode.jsonc")))
         self.assertEqual(rules.apply("opencode", "global"), [])
@@ -2087,6 +2125,33 @@ class OpenCodeGlobalTest(OpenCodeBase):
         rules.add_global({"kind": "line", "match": "Rule two."})
         rules.apply("opencode", "global")
         self.assertIn("- Rule two.\n", read(self.agents))
+
+    def test_agents_md_link_to_claude_md_is_never_written(self):
+        # External review (PR3): an AGENTS.md link to ~/.claude/CLAUDE.md would get a Python
+        # write into a Claude file. The lines go to devkit's own file instead.
+        claude_md = os.path.join(self.home, ".claude", "CLAUDE.md")
+        write(claude_md, "# Claude rules\n")
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(claude_md, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(claude_md), "# Claude rules\n")
+        self.assertTrue(os.path.islink(self.agents))
+        self.assertIn("- Rule one.\n", read(self.own))
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_agents_md_link_to_a_dotfiles_file_is_written_through(self):
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# mine\n")
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.apply("opencode", "global")
+        self.assertTrue(os.path.islink(self.agents))
+        self.assertIn("- Rule one.\n", read(target))
+        self.assertFalse(os.path.exists(self.own))
 
     def test_agents_md_broken_markers(self):
         for old in ("x\n" + rules._STEER_END + "\n" + rules._STEER_BEGIN + "\n",

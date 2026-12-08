@@ -71,6 +71,14 @@ BAN_ALLOWED = {
      "<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md"),
     ("skills/devkit-learn/SKILL.md",
      "<!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md"),
+    # OpenCode itself reads ~/.claude/CLAUDE.md while its global AGENTS.md is missing
+    # (S/core/src/config/plugin/instruction.ts), so Codex must read it too (external review).
+    ("skills/devkit-ask-codex/SKILL.md",
+     "First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, "
+     "<ABS_HOME>/.claude/CLAUDE.md, <ABS_OPENCODE_CONFIG>/devkit/global-rules.md, CLAUDE.md"),
+    ("skills/devkit-ask-codex/SKILL.md",
+     "Keep `<ABS_HOME>/.claude/CLAUDE.md` only when `<ABS_OPENCODE_CONFIG>/AGENTS.md` does not "
+     "exist: OpenCode reads the Claude Code file only in that case."),
 }
 ROOT_REF = re.compile(r"\$\{OPENCODE_CONFIG_DIR:-\$\{XDG_CONFIG_HOME:-\$HOME/\.config\}/opencode\}/(devkit/)?([A-Za-z0-9_./*-]+)")
 TOOL_IDS = ("question", "subagent", "skill", "shell", "read", "edit", "write", "glob", "grep",
@@ -208,6 +216,15 @@ class OpenCodeGoldenTest(unittest.TestCase):
                        "the `question` tool", "`multiple`: false"):
             with self.subTest(sample=sample):
                 self.assertFalse(any(p.search(sample) for p in OPENCODE_BANNED))
+
+    def test_config_dir_env_in_learn_reader_and_ask_codex(self):
+        # External review (PR3): the feedback reader and the Codex preamble must honour
+        # OPENCODE_CONFIG_DIR, as the plugin, install.py and rules.py do.
+        self.assertIn('os.environ.get("OPENCODE_CONFIG_DIR") or',
+                      self.text("skills/devkit-learn/SKILL.md"))
+        ask = self.text("skills/devkit-ask-codex/SKILL.md")
+        self.assertIn('echo "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"', ask)
+        self.assertIn("<ABS_HOME>/.claude/CLAUDE.md", ask)
 
     def test_ask_and_todo_use_exact_opencode_text(self):
         text = self.text("skills/devkit-plan/SKILL.md")

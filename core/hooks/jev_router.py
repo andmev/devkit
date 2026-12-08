@@ -14,7 +14,8 @@ Ported from andmev/dev-kit v1 plugins/kit/hooks/jev_router.py; changes:
 
 The hook runs only when all of these are true:
 - tool Agent (alias Task);
-- subagent_type is in ALLOWLIST (no subagent_type means general-purpose);
+- subagent_type is in ALLOWLIST (no subagent_type means general-purpose; devkit-worker is
+  the exec worker of the Kiro and OpenCode builds);
 - the call does not set "model";
 - the project permissions.md does not answer "deny" or "ask" for Jev.
 
@@ -36,7 +37,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
 import harness_io  # noqa: E402
 
-ALLOWLIST = {"general-purpose", "Explore"}
+# devkit-worker: the exec worker of the Kiro and OpenCode builds (src/agents/worker.md);
+# Claude Code runs exec workers as general-purpose. Review agents keep their own model.
+ALLOWLIST = {"general-purpose", "Explore", "devkit-worker"}
 MODELS = ("haiku", "sonnet", "opus")
 THRESHOLD = 0.6
 MAX_CHARS = 3000

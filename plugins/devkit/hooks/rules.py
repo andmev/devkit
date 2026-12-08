@@ -1674,7 +1674,30 @@ def opencode_global_rules_file() -> str:
     file, it keeps it, so the lines never split."""
     own = os.path.join(opencode_home(), "devkit", "global-rules.md")
     agents = os.path.join(opencode_home(), "AGENTS.md")
-    return agents if os.path.isfile(agents) and not os.path.exists(own) else own
+    if not os.path.isfile(agents) or os.path.exists(own):
+        return own
+    if _is_claude_file(agents):
+        # A write would go through the link into a Claude file, which only an agent Edit may
+        # change (project rule). OpenCode reads the link anyway; the lines go to devkit's file.
+        sys.stderr.write("rules.py: %s resolves to the Claude file %s; devkit does not write "
+                         "it and uses %s (listed in `instructions`)\n"
+                         % (agents, os.path.realpath(agents), own))
+        return own
+    return agents
+
+
+def _is_claude_file(path: str) -> bool:
+    """True when path (after symlinks) is a Claude Code file: inside ~/.claude, or named
+    CLAUDE.md, CLAUDE.local.md, settings.json or settings.local.json in a .claude folder."""
+    real = os.path.realpath(path)
+    claude = os.path.realpath(os.path.join(home(), ".claude"))
+    if real == claude or real.startswith(claude + os.sep):
+        return True
+    name = os.path.basename(real)
+    if name in ("CLAUDE.md", "CLAUDE.local.md"):
+        return True
+    return (name in ("settings.json", "settings.local.json")
+            and os.path.basename(os.path.dirname(real)) == ".claude")
 
 
 def _oc_config_path() -> str:
@@ -1758,7 +1781,10 @@ def opencode_permission(rule: str):
 
 
 def _opencode_wanted(records: list, scope: str) -> list:
-    """The OpenCode items for the deny and ask records, in record order."""
+    """The OpenCode items for the deny and ask records: all ask items, then all deny items
+    (each group in record order). OpenCode uses the LAST matching rule
+    (https://opencode.ai/docs/permissions/), so a broad ask after a deny would make the
+    denied call approvable."""
     wanted = []
     for rec in records:
         if rec["kind"] not in ("deny", "ask"):
@@ -1774,7 +1800,7 @@ def _opencode_wanted(records: list, scope: str) -> list:
         if rec["kind"] == "deny" and rec["match"].strip().startswith("Read("):
             items += [dict(it, action="edit") for it in items]
         wanted += [it for it in items if it not in wanted]
-    return wanted
+    return sorted(wanted, key=lambda it: STRICTNESS[it["effect"]])   # stable
 
 
 def _oc_item_ok(item) -> bool:
@@ -1782,10 +1808,47 @@ def _oc_item_ok(item) -> bool:
             and isinstance(item.get("resource"), str) and item.get("effect") in STRICTNESS)
 
 
+def _oc_intersects(a: str, b: str) -> bool:
+    """True when some text matches both OpenCode wildcards a and b ("*" any text, "?" one
+    character, a trailing " *" also matches nothing; S/core/src/util/wildcard.ts). Overlap,
+    not inclusion: deny ".env*" and allow "*local" share ".env.local"."""
+    def forms(p):
+        p = p.replace("\\", "/")
+        return [p, p[:-2]] if p.endswith(" *") else [p]
+
+    def meet(x, y):
+        seen = {}
+
+        def f(i, j):
+            key = (i, j)
+            if key in seen:
+                return seen[key]
+            seen[key] = False
+            if i == len(x) and j == len(y):
+                r = True
+            elif i < len(x) and x[i] == "*":
+                r = f(i + 1, j) or (j < len(y) and f(i, j + 1))
+            elif j < len(y) and y[j] == "*":
+                r = f(i, j + 1) or (i < len(x) and f(i + 1, j))
+            else:
+                r = (i < len(x) and j < len(y)
+                     and (x[i] == y[j] or x[i] == "?" or y[j] == "?") and f(i + 1, j + 1))
+            seen[key] = r
+            return r
+        return f(0, 0)
+    return any(meet(x, y) for x in forms(a) for y in forms(b))
+
+
+def _oc_overlap(a: dict, b: dict) -> bool:
+    """True when items a and b can match the same call (action and resource overlap)."""
+    return (_oc_intersects(a.get("action", ""), b.get("action", ""))
+            and _oc_intersects(a.get("resource", ""), b.get("resource", "")))
+
+
 def _oc_covered(items: list, want: dict) -> bool:
     """True if the list already gives want (or something stricter) for its own resource: an
     item with the same action and resource and an equal or stricter effect, and no later
-    weaker item whose action and resource can match the same calls (last match wins)."""
+    weaker item that can match any of the same calls (last match wins)."""
     level = STRICTNESS[want["effect"]]
     last = None
     for i, it in enumerate(items):
@@ -1793,24 +1856,29 @@ def _oc_covered(items: list, want: dict) -> bool:
             last = i
     if last is None or STRICTNESS.get(items[last].get("effect"), 0) < level:
         return False
-    for it in items[last + 1:]:
-        if STRICTNESS.get(it.get("effect"), 0) >= level:
-            continue
-        action, resource = it.get("action", ""), it.get("resource", "")
-        if _oc_wildcard(want["action"], action) and (
-                _oc_wildcard(want["resource"], resource)
-                or _oc_wildcard(resource, want["resource"])):
-            return False
-    return True
+    return not any(STRICTNESS.get(it.get("effect"), 0) < level and _oc_overlap(it, want)
+                   for it in items[last + 1:])
 
 
 def _oc_add(items: list, wanted: list) -> list:
-    """Append each wanted item that the list does not cover. Return the appended items."""
+    """Append each wanted item that the list does not cover (wanted: asks, then denies). A
+    new ask that overlaps an earlier deny would weaken it (last match wins), so that deny is
+    appended again after the new items: every deny stays after the asks that could override
+    it. Items are only appended, never moved or removed. Return the appended items."""
+    start = len(items)
     added = []
     for want in wanted:
         if not _oc_covered(items, want):
             items.append(dict(want))
             added.append(want)
+    weaker = [it for it in added if it["effect"] != "deny"]
+    for old in list(items[:start]):
+        if (old.get("effect") == "deny" and _oc_item_ok(old)
+                and any(_oc_overlap(old, w) for w in weaker)
+                and not _oc_covered(items, old)):
+            again = {"action": old["action"], "resource": old["resource"], "effect": "deny"}
+            items.append(again)
+            added.append(again)
     return added
 
 
