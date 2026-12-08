@@ -9,13 +9,17 @@ wrangler outside a command position; line continuations, unresolved and empty ta
 keywords, repeated flags and `--` outside execution wrappers. Fail-safe design: comments,
 redirections before wrangler, prefix commands, unknown options before the subcommand, quoted
 operators and pipes into a shell are denied as unreadable; `delete` as an option value passes.
+Added PackageScriptTest (deploys behind npm/pnpm/yarn/bun scripts and local script files) and
+DynamicNameTest (a command name built at run time).
 
 Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HOOKS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -347,6 +351,181 @@ class RedListCfTest(unittest.TestCase):
                 self.assertNotIn('"allow"', json.dumps(out))
         with open(SCRIPT) as f:
             self.assertNotIn('"allow"', f.read().replace('never prints "allow"', ""))
+
+
+DEPLOY_MAIN_MJS = """import { execSync } from "node:child_process";
+execSync("npm run build", { stdio: "inherit" });
+execSync("npx wrangler deploy --env main", { stdio: "inherit" });
+"""
+
+
+class ProjectCase(unittest.TestCase):
+    """A temporary git project with a package.json."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        os.mkdir(os.path.join(self.root, ".git"))
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def scripts(self, scripts, rel="package.json"):
+        self.write(rel, json.dumps({"name": "app", "scripts": scripts}))
+
+    def run_in(self, command, cwd=None):
+        return red_list_cf.decide(event(command, cwd or self.root))
+
+    def assert_deny(self, cmd, cwd=None):
+        out = self.run_in(cmd, cwd)
+        reason = ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+        self.assertTrue(is_deny(out) or "cannot read this command" in reason, "expected deny: %s" % cmd)
+
+    def assert_allow(self, cmd, cwd=None):
+        self.assertEqual(self.run_in(cmd, cwd), {}, "expected allow: %s" % cmd)
+
+
+class PackageScriptTest(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.scripts({
+            "build": "vite build", "test": "vitest run", "dev": "wrangler dev",
+            "deploy:main": "node scripts/deploy-main.mjs",
+            "deploy:direct": "npm run build && wrangler deploy --env main",
+            "deploy:chain": "npm run deploy:direct",
+            "deploy:dev": "wrangler deploy --env dev",
+            "deploy:devfile": "node ./scripts/deploy-dev.mjs",
+            "deploy:args": "wrangler deploy",
+            "ship:sh": "bash scripts/deploy.sh",
+            "ship:spawn": "tsx scripts/spawn.ts",
+            "ship:tpl": "node scripts/tpl.mjs main",
+            "ship:secret": "wrangler secret put KEY",
+            "release": "echo release", "prerelease": "wrangler deploy",
+            "deploy:turbo": "turbo run deploy",
+            "loop:a": "npm run loop:b", "loop:b": "npm run loop:a",
+            "deep1": "npm run deep2", "deep2": "npm run deep3", "deep3": "npm run deep4",
+            "deep4": "npm run deep5", "deep5": "npm run deep6", "deep6": "vite build",
+            "check": "node scripts/check.mjs",
+            "deploy:helper": "node scripts/deploy-helper.mjs",
+        })
+        self.write("scripts/check.mjs", "/**\n * Secrets are set by hand (`wrangler secret put KEY`).\n */\n"
+                   "// then `npm run deploy:main` deploys\nconst cfg = '../wrangler.json';\n")
+        self.write("scripts/deploy-helper.mjs", "const deploy = env => runWrangler(['deploy', '--env', env]);\n"
+                   "deploy('main');\n")
+        self.write("scripts/deploy-main.mjs", DEPLOY_MAIN_MJS)
+        self.write("scripts/deploy-dev.mjs", 'execSync("npx wrangler deploy --env dev");\n')
+        self.write("scripts/deploy.sh", "#!/bin/sh\nset -e\nnpx wrangler deploy \\\n  --env production\n")
+        self.write("scripts/spawn.ts", "spawnSync('npx', [\n  'wrangler', 'deploy',\n  '--env', 'main',\n]);\n")
+        self.write("scripts/tpl.mjs", "const env = process.argv[2];\nexecSync(`wrangler deploy --env ${env}`);\n")
+
+    def test_package_managers_deny_prod_deploy_script(self):
+        for cmd in ["npm run deploy:main", "npm run-script deploy:main", "npm rum deploy:main",
+                    "npm urn deploy:main", "npm --silent run deploy:main", "pnpm deploy:main",
+                    "pnpm run deploy:main", "yarn deploy:main", "yarn run deploy:main",
+                    "bun run deploy:main", "bun deploy:main", "npm run build && npm run deploy:main",
+                    "CI=1 npm run deploy:main", "sh -c 'npm run deploy:main'"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_script_forms_deny(self):
+        for cmd in ["npm run deploy:direct", "npm run deploy:chain", "npm run ship:sh",
+                    "pnpm ship:spawn", "npm run ship:tpl", "npm run ship:secret",
+                    "npm run release", "npm run deploy:turbo", "npm run deploy:helper",
+                    "node scripts/deploy-main.mjs", "bash scripts/deploy.sh", "./scripts/deploy.sh",
+                    "bun scripts/spawn.ts", "bun run scripts/deploy-main.mjs"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_ordinary_scripts_pass(self):
+        for cmd in ["npm run build", "npm test", "npm run test", "pnpm test", "yarn build", "bun run test",
+                    "npm run dev", "pnpm dev", "wrangler dev", "npm run deploy:dev", "pnpm deploy:devfile",
+                    "npm run deploy:args -- --env dev", "yarn deploy:args --env dev",
+                    "pnpm install", "npm ci", "yarn", "node scripts/deploy-dev.mjs",
+                    "echo npm run deploy:main", "git commit -m 'npm run deploy:main'"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_cycles_and_depth(self):
+        self.assert_allow("npm run loop:a")   # a cycle adds nothing new
+        self.assert_deny("npm run deep1")     # deeper than MAX_DEPTH: fail toward blocking
+        self.assert_allow("npm run deep4")
+
+    def test_comments_in_script_files_ignored(self):
+        self.assert_allow("npm run check")
+        self.assert_allow("node scripts/check.mjs")
+
+    def test_args_reach_only_the_main_script(self):
+        self.assert_deny("npm run deploy:args")
+        self.assert_deny("npm run deploy:args -- --env main")
+
+    def test_script_resolved_from_subfolder_and_git_root(self):
+        os.makedirs(os.path.join(self.root, "src", "lib"))
+        self.assert_deny("npm run deploy:main", os.path.join(self.root, "src", "lib"))
+        self.assert_allow("npm run build", os.path.join(self.root, "src", "lib"))
+
+    def test_cd_and_dir_options(self):
+        self.scripts({"go": "wrangler deploy --env main"}, "apps/api/package.json")
+        self.assert_deny("cd apps/api && npm run go")
+        self.assert_deny("npm --prefix apps/api run go")
+        self.assert_deny("pnpm -C apps/api go")
+        self.assert_deny("pnpm --dir=apps/api run go")
+        self.assert_deny("bun --cwd apps/api run go")
+        self.assert_allow("cd apps/api && npm run build")
+
+    def test_workspace_selection_checks_every_package(self):
+        self.scripts({"go": "wrangler deploy --env main", "lint": "eslint ."}, "apps/api/package.json")
+        for cmd in ["pnpm --filter api go", "pnpm -F api run go", "pnpm -r go", "npm run go -w api",
+                    "npm run go --workspaces", "yarn workspace api go", "yarn workspace api run go",
+                    "yarn workspaces foreach -A run go"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("pnpm --filter api lint")
+
+    def test_reason_names_the_script(self):
+        out = self.run_in("npm run deploy:main")
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("production deploy", reason)
+        self.assertIn("deploy:main", reason)
+
+
+class UnreadablePackageTest(ProjectCase):
+    def test_no_package_json(self):
+        for cmd in ["npm run deploy:main", "pnpm deploy:prod", "yarn run publish:site", "bun run rollback"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        for cmd in ["npm run build", "npm test", "pnpm dev", "yarn lint"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_broken_package_json(self):
+        self.write("package.json", "{ not json")
+        self.assert_deny("npm run deploy:main")
+        self.assert_allow("npm run build")
+
+    def test_deploy_named_script_missing(self):
+        self.scripts({"build": "vite build"})
+        self.assert_deny("npm run deploy")
+        self.assert_allow("pnpm deploy out")   # pnpm's built-in `deploy` command, no script
+
+
+class DynamicNameTest(unittest.TestCase):
+    def test_dynamic_names_deny(self):
+        for cmd in ["W=wrangler; $W deploy", "$'\\167rangler' deploy", '"$W" deploy --env main',
+                    "${W} deploy", "$(printf wrangler) deploy", "`echo wrangler` deploy",
+                    "w$'\\x72'angler deploy", "sudo $W deploy", "bash -c '$W deploy'",
+                    "eval \"$W publish\"", "$PM run deploy:main", "$W d1 execute DB --remote",
+                    "$W rollback", "$W secret put X"]:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(red_list_cf.check_command(cmd), "expected deny: %s" % cmd)
+
+    def test_ordinary_dynamic_commands_pass(self):
+        for cmd in ["echo $HOME", "$EDITOR notes.txt", "cd $DIR && ls", "$PM run build",
+                    'echo "deploy $VERSION"', "export A=1; $CMD test"]:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(red_list_cf.check_command(cmd), "", cmd)
 
 
 class HooksFileTest(unittest.TestCase):

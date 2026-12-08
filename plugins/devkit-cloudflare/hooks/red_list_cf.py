@@ -19,6 +19,20 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
    that uses only read-only text tools (echo, printf, grep, cat, head, tail,
    git log|show|diff|commit) passes. Tools that can run a command from their arguments (sed `e`,
    rg --pre, less `!`) are not on that list. Anything else is denied: the hook cannot read it.
+3. Dynamic command name: a segment whose command name is built at run time (`$W`, `"$W"`,
+   `$(...)`, a backtick, `$'\167rangler'`), or a prefix command, shell or eval with such a word,
+   is denied when the command has a guarded word (the stage 1 list or d1).
+4. Package scripts and script files: `<pm> run <script>` and the shorthand forms of npm, pnpm,
+   yarn and bun (npm run|run-script|rum|urn, npm start|test|stop|restart, pnpm|yarn|bun
+   <script> unless it is a built-in) resolve the script from package.json (the nearest one
+   above the cwd, the git root, a --prefix/-C/--dir/--cwd folder, a `cd <dir>` before it, and
+   every package of the repository for a workspace selection), with its pre/post scripts and the
+   arguments after it. The script body is checked as a command, up to MAX_DEPTH levels. A local
+   file run by node, bun, tsx, sh, bash and similar is scanned: the string literals of each line
+   that names wrangler or a package manager are checked as a command (a shell file: the line).
+   Fail toward blocking: a script whose name has deploy, publish or rollback and that does not
+   resolve to a wrangler command (no readable package.json, no such script, a file that names
+   wrangler and a deploy in a form the hook cannot read) is denied as unreadable.
 
 Threat model: the guard stops mistakes of the agent in plain commands. It is not a sandbox
 against deliberate obfuscation; the hard limits are the permission rules and CI.
@@ -64,6 +78,57 @@ WORD = re.compile(r"[A-Za-z0-9_]+")
 UNSAFE = re.compile(r"[$`]")
 COMMENT = re.compile(r"(^|[\s;&|()<>])#")
 UNRESOLVED = re.compile(r"[*?\[\]{}()~\\]")   # a glob or other text the shell still expands
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# Commands that run their arguments as another command (stage 3).
+PREFIX_COMMANDS = {"sudo", "doas", "env", "exec", "command", "builtin", "nohup", "nice", "timeout",
+                   "xargs", "eval", "time", "stdbuf", "cross-env", "dotenv", "npx", "bunx"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+# Stage 4. Docs: https://docs.npmjs.com/cli/v11/commands/npm-run (aliases run-script, rum, urn;
+# pre/post scripts), https://pnpm.io/cli/run (`pnpm <script>` unless a built-in has the name;
+# enablePrePostScripts defaults to true), https://yarnpkg.com/cli/run (`yarn <name>` falls back
+# to `yarn run <name>` when no built-in matches), https://bun.com/docs/runtime (`bun <script>`
+# unless a built-in has the name; pre/post scripts).
+PMS = ("npm", "pnpm", "yarn", "bun")
+MAX_DEPTH = 4            # levels of script-to-script and script-to-file calls
+MAX_FILE = 512 * 1024    # bytes read from one script file
+MAX_WALK, MAX_WALK_DEPTH = 400, 4   # folders visited for a workspace selection
+DEPLOY_NAMES = {"deploy", "publish", "rollback"}
+RUN_WORDS = {"npm": ("run", "run-script", "rum", "urn"), "pnpm": ("run", "run-script"),
+             "yarn": ("run",), "bun": ("run",)}
+LIFECYCLE = {"npm": {"start": "start", "test": "test", "t": "test", "tst": "test",
+                     "stop": "stop", "restart": "restart"},
+             "pnpm": {"start": "start", "test": "test", "t": "test", "tst": "test"},
+             "yarn": {"start": "start", "test": "test"}, "bun": {}}
+PM_VALUE_OPTIONS = {
+    "npm": {"-w", "--workspace", "--prefix", "--loglevel", "--registry", "--userconfig"},
+    "pnpm": {"--filter", "-F", "-C", "--dir", "--loglevel", "--reporter"},
+    "yarn": {"--cwd", "--mutex", "--modules-folder"},
+    "bun": {"--cwd", "--filter", "-F", "--elide-lines", "--shell"},
+}
+DIR_OPTIONS = {"--prefix", "-C", "--dir", "--cwd"}
+WORKSPACE_OPTIONS = {"-w", "--workspace", "--filter", "-F", "--workspaces", "-ws", "-r", "--recursive"}
+# Built-in commands win over a same-named script in the shorthand form (npm has no shorthand).
+_BUILTINS = {"install", "i", "add", "a", "remove", "rm", "uninstall", "update", "up", "upgrade",
+             "link", "unlink", "publish", "pack", "init", "create", "exec", "dlx", "x", "why",
+             "outdated", "list", "ls", "audit", "config", "cache", "info", "version", "import",
+             "patch", "patch-commit", "rebuild", "prune", "login", "logout", "bin", "root", "help",
+             "env", "setup", "store", "pm", "set", "constraints", "dedupe", "explain", "node",
+             "plugin", "npm", "unplug", "workspace", "workspaces", "global", "licenses", "owner",
+             "tag", "team", "search", "stage", "sdks", "autoclean", "check", "policies"}
+BUILTINS = {"npm": set(),
+            "pnpm": _BUILTINS | {"deploy", "fetch", "server", "doctor", "approve-builds",
+                                 "self-update", "ci", "clean", "cat-file", "cat-index", "find-hash"},
+            "yarn": _BUILTINS,
+            "bun": _BUILTINS | {"build", "repl", "test", "feedback", "completions"}}
+INTERPRETERS = {"node", "bun", "tsx", "ts-node", "zx", "deno", "sh", "bash", "zsh", "dash", "ksh",
+                "babel-node", "esno", "vite-node", "jiti"}
+INTERPRETER_VALUE_OPTIONS = {"-r", "--require", "--import", "--loader", "--env-file", "--conditions",
+                             "-C", "--tsconfig"}
+SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".sh", ".bash", ".zsh")
+# Per hook run: the scripts and files being resolved (a cycle adds nothing new) and the count of
+# readable non-production deploys seen.
+STATE = {"active": set(), "clean_deploys": 0}
+LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
 
 ADVICE = (
     " This command is on the red list and needs the user's yes in chat."
@@ -291,8 +356,22 @@ def red_list_reason(pos: list, values: dict, remote: bool) -> str:
     return ""
 
 
-def check_command(command: str) -> str:
+def check_command(command: str, cwd: str = "", depth: int = 0) -> str:
     """Return the deny reason for a command, or ""."""
+    reason = check_wrangler(command)
+    if reason:
+        return reason
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    segs = loose_segments(text)
+    if segs is None:
+        return ""   # unclosed quotes: the shell does not run it
+    if dynamic_name(segs, words_of(text)):
+        return UNREADABLE + " (a command name built at run time)"
+    return indirect_reason(segs, cwd, depth)
+
+
+def check_wrangler(command: str) -> str:
+    """Stages 1 and 2: a wrangler command in the text."""
     text = command.replace("\\\r\n", "").replace("\\\n", "")
     words = words_of(text)
     if "wrangler" in words and has_escape(text):
@@ -311,7 +390,377 @@ def check_command(command: str) -> str:
     parsed = parse_args(args) if args is not None else None
     if parsed is None:
         return UNREADABLE
-    return red_list_reason(*parsed)
+    reason = red_list_reason(*parsed)
+    if not reason and set(parsed[0][:2]) & DEPLOY_NAMES:
+        STATE["clean_deploys"] += 1   # a readable non-production deploy (see script_reason)
+    return reason
+
+
+# ---- stage 3: dynamic command names ---------------------------------------
+
+def loose_segments(text: str):
+    """Segments as shell words (quotes removed, `$` kept), or None if a quote does not close."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return None
+    segs, cur = [], []
+    for t in tokens:
+        if is_op(t):
+            if cur:
+                segs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def is_dynamic(word: str) -> bool:
+    return "$" in word or "`" in word
+
+
+def command_index(seg: list) -> int:
+    """The index of the command word: after shell keywords and NAME=value assignments."""
+    i = 0
+    while i < len(seg) and (seg[i] in SHELL_KEYWORDS or seg[i] == "time" or ASSIGNMENT.match(seg[i])):
+        i += 1
+    return i
+
+
+def dynamic_name(segs: list, words: set) -> bool:
+    if not words & (GUARDED_WORDS | {"d1"}):
+        return False
+    for seg in segs:
+        i = command_index(seg)
+        if i >= len(seg):
+            continue
+        if is_dynamic(seg[i]):
+            return True
+        if prog(seg[i]) in PREFIX_COMMANDS | SHELLS and any(is_dynamic(t) for t in seg[i + 1:]):
+            return True
+    return False
+
+
+# ---- stage 4: package scripts and script files ------------------------------
+
+def read_json(path: str):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def read_text(path: str) -> str:
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(MAX_FILE)
+    except Exception:
+        return ""
+
+
+def git_root(cwd: str) -> str:
+    d = cwd
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return ""
+        d = parent
+
+
+def all_packages(top: str) -> list:
+    """Folders with a package.json under top (no node_modules or hidden folders; bounded)."""
+    found, seen = [], 0
+    for base, subdirs, files in os.walk(top):
+        seen += 1
+        if seen > MAX_WALK:
+            break
+        deep = base[len(top):].count(os.sep) >= MAX_WALK_DEPTH
+        subdirs[:] = [] if deep else [s for s in subdirs if s != "node_modules" and not s.startswith(".")]
+        if "package.json" in files:
+            found.append(base)
+    return found
+
+
+def package_dirs(cwd: str, extra: list, every: bool) -> list:
+    """Folders whose package.json can hold the script: option folders, the nearest package
+    above the cwd, the git root, and every package for a workspace selection."""
+    if not cwd or not os.path.isabs(cwd):
+        return []
+    root = git_root(cwd)
+    dirs = [os.path.normpath(os.path.join(cwd, d)) for d in extra if not is_dynamic(d)]
+    d = cwd
+    while True:
+        if os.path.isfile(os.path.join(d, "package.json")):
+            dirs.append(d)
+            break
+        parent = os.path.dirname(d)
+        if parent == d or d == root:
+            break
+        d = parent
+    if root:
+        dirs.append(root)
+    if every:
+        dirs.extend(all_packages(root or cwd))
+    out = []
+    for d in dirs:
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def looks_like_file(word: str) -> bool:
+    return "/" in word or word.endswith(SCRIPT_EXTS)
+
+
+def pm_options(words: list, j: int, value_opts: set, dirs: list):
+    """Skip the options at words[j:]; return (next index, workspace selection seen)."""
+    every = False
+    while j < len(words) and words[j].startswith("-") and words[j] != "--":
+        name, eq, val = words[j].partition("=")
+        if name in value_opts and not eq and j + 1 < len(words):
+            val = words[j + 1]
+            j += 1
+        if name in DIR_OPTIONS:
+            dirs.append(val)
+        every = every or name in WORKSPACE_OPTIONS
+        j += 1
+    return j, every
+
+
+def pm_call(words: list):
+    """(script, args, dirs, every) for a package-manager script run, or None."""
+    pm = prog(words[0])
+    value_opts = PM_VALUE_OPTIONS[pm]
+    dirs = []
+    i, every = pm_options(words, 1, value_opts, dirs)
+    if i >= len(words):
+        return None
+    first, after = words[i], words[i + 1:]
+    if pm == "yarn" and first == "workspace":
+        if len(after) < 2:
+            return None
+        every, first, after = True, after[1], after[2:]
+    elif pm == "yarn" and first == "workspaces":
+        if "run" not in after:
+            return None
+        every, first, after = True, "run", after[after.index("run") + 1:]
+    if first in RUN_WORDS[pm]:
+        j, more = pm_options(after, 0, value_opts, dirs)
+        every = every or more
+        if j >= len(after):
+            return None
+        script, args = after[j], after[j + 1:]
+    elif first in LIFECYCLE[pm]:
+        script, args = LIFECYCLE[pm][first], after
+    elif pm != "npm" and first not in BUILTINS[pm] and not first.startswith("-"):
+        script, args = first, after
+    else:
+        return None
+    if looks_like_file(script) and pm in ("bun", "yarn"):
+        return None   # bun runs a file; yarn changes folder
+    if pm == "npm":
+        # npm passes positional words and the words after `--`; options before `--` are npm's.
+        kept, k = [], 0
+        while k < len(args):
+            a = args[k]
+            if a == "--":
+                kept.extend(args[k + 1:])
+                break
+            if a.startswith("-"):
+                name, eq, _ = a.partition("=")
+                every = every or name in WORKSPACE_OPTIONS
+                if name in value_opts and not eq:
+                    k += 1
+            else:
+                kept.append(a)
+            k += 1
+        args = kept
+    elif args and args[0] == "--":
+        args = args[1:]
+    return script, args, dirs, every
+
+
+def script_names(script: str) -> list:
+    return ["pre" + script, script, "post" + script]
+
+
+def find_scripts(call, cwd: str):
+    """(folder, scripts dict) for each package.json that has the script."""
+    script, _, dirs, every = call
+    for d in package_dirs(cwd, dirs, every):
+        scripts = (read_json(os.path.join(d, "package.json")) or {}).get("scripts")
+        if isinstance(scripts, dict) and isinstance(scripts.get(script), str):
+            yield d, scripts
+
+
+def script_reason(pm: str, call, cwd: str, depth: int) -> str:
+    script, args = call[0], call[1]
+    label = "%s script `%s`" % (pm, script)
+    if depth >= MAX_DEPTH:
+        return UNREADABLE + " (%s: script calls nest deeper than %d levels)" % (label, MAX_DEPTH)
+    found, before = False, STATE["clean_deploys"]
+    for d, scripts in find_scripts(call, cwd):
+        found = True
+        key = ("script", d, script)
+        if key in STATE["active"]:
+            continue   # a cycle: this script is already being checked
+        STATE["active"].add(key)
+        try:
+            for name in script_names(script):
+                body = scripts.get(name)
+                if not isinstance(body, str):
+                    continue
+                if name == script and args:
+                    body += " " + " ".join(shlex.quote(a) for a in args)
+                reason = check_command(body, d, depth + 1)
+                if reason:
+                    return "%s via %s" % (reason, label)
+        finally:
+            STATE["active"].discard(key)
+    if deploy_named(script) and STATE["clean_deploys"] == before:
+        why = ("it does not run a non-production wrangler deploy that the guard can read" if found
+               else "no readable package.json has this script")
+        return UNREADABLE + " (%s: %s)" % (label, why)
+    return ""
+
+
+def deploy_named(name: str) -> bool:
+    return bool(set(re.split(r"[^a-z0-9]+", name.lower())) & DEPLOY_NAMES)
+
+
+def script_file(words: list, cwd: str) -> str:
+    """The local file that the command runs (node x.mjs, bash x.sh, ./x.sh), or ""."""
+    target = ""
+    if prog(words[0]) in INTERPRETERS:
+        rest = words[1:]
+        k = 0
+        while k < len(rest):
+            w = rest[k]
+            if w in ("run",) and prog(words[0]) in ("bun", "deno") and k == 0:
+                k += 1
+                continue
+            if w.startswith("-"):
+                if w in INTERPRETER_VALUE_OPTIONS:
+                    k += 1
+                k += 1
+                continue
+            target = w
+            break
+    elif words[0].endswith(SCRIPT_EXTS) or words[0].startswith(("./", "../")):
+        target = words[0]
+    if not target or not cwd or is_dynamic(target):
+        return ""
+    path = os.path.normpath(os.path.join(cwd, target))
+    if not os.path.isfile(path):
+        return ""
+    if prog(words[0]) not in INTERPRETERS and not path.endswith(SCRIPT_EXTS) and not os.access(path, os.X_OK):
+        return ""
+    return path
+
+
+def code_lines(text: str, shell: bool):
+    """The lines of a script file without comment lines."""
+    in_block = False
+    for line in text.splitlines():
+        s = line.strip()
+        if shell:
+            if not s.startswith("#"):
+                yield line
+            continue
+        if in_block:
+            if "*/" in s:
+                in_block = False
+            continue
+        if s.startswith("/*"):
+            in_block = "*/" not in s
+            continue
+        if not s.startswith(("//", "*", "#!")):
+            yield line
+
+
+def file_reason(path: str, cwd: str, depth: int) -> str:
+    """Check the commands that a local script file names (see stage 4). The commands run in
+    the cwd of the command that started the file."""
+    key = ("file", path)
+    if depth >= MAX_DEPTH or key in STATE["active"]:
+        return ""
+    text = read_text(path)
+    watch = {"wrangler"} | set(PMS)
+    if not words_of(text) & watch and not deploy_named(os.path.basename(path)):
+        return ""
+    first = text.split("\n", 1)[0]
+    shell = path.endswith((".sh", ".bash", ".zsh")) or (
+        first.startswith("#!") and re.search(r"\b(ba|z|da|k)?sh\b", first) is not None)
+    if shell:
+        text = text.replace("\\\r\n", " ").replace("\\\n", " ")
+    label = os.path.basename(path)
+    before = STATE["clean_deploys"]
+    STATE["active"].add(key)
+    try:
+        for line in code_lines(text, shell):
+            if not set(WORD.findall(line)) & watch:
+                continue
+            if shell:
+                cmd = line
+            else:
+                cmd = " ".join(next(g for g in m.groups() if g is not None) for m in LITERAL.finditer(line))
+            if not cmd.strip():
+                continue
+            reason = check_command(cmd, cwd, depth + 1)
+            if reason:
+                return "%s in %s" % (reason, label)
+    finally:
+        STATE["active"].discard(key)
+    if deploy_named(label) and STATE["clean_deploys"] == before:
+        return UNREADABLE + " (%s: it does not run a non-production wrangler deploy that the guard can read)" % label
+    return ""
+
+
+def indirect_reason(segs: list, cwd: str, depth: int) -> str:
+    """Package scripts, script files and shell -c / eval strings in the segments."""
+    for seg in segs:
+        if is_text_tool(seg):
+            continue
+        i = command_index(seg)
+        if i >= len(seg):
+            continue
+        words = seg[i:]
+        name = prog(words[0])
+        if name == "cd":
+            target = words[1] if len(words) > 1 else "~"
+            cwd = "" if is_dynamic(target) or not cwd else os.path.normpath(
+                os.path.join(cwd, os.path.expanduser(target)))
+            continue
+        if (name in SHELLS or name == "eval") and depth < MAX_DEPTH:
+            for w in words[1:]:
+                if " " in w or name == "eval":
+                    reason = check_command(w, cwd, depth + 1)
+                    if reason:
+                        return reason
+        j = next((k for k, w in enumerate(words) if prog(w) in PMS), None)
+        if j is not None:
+            words = words[j:]
+            call = pm_call(words)
+            if call:
+                reason = script_reason(prog(words[0]), call, cwd, depth)
+                if reason:
+                    return reason
+        path = script_file(words, cwd)
+        if path:
+            reason = file_reason(path, cwd, depth)
+            if reason:
+                return reason
+    return ""
 
 
 def decide(event: dict) -> dict:
@@ -319,10 +768,11 @@ def decide(event: dict) -> dict:
     if event.get("tool_name") != "Bash":
         return {}
     command = (event.get("tool_input") or {}).get("command") or ""
-    reason = check_command(command) if command.strip() else ""
+    cwd = event.get("cwd")
+    reason = check_command(command, cwd if isinstance(cwd, str) else "") if command.strip() else ""
     if not reason:
         return {}
-    advice = UNREADABLE_ADVICE if reason == UNREADABLE else ADVICE
+    advice = UNREADABLE_ADVICE if reason.startswith(UNREADABLE) else ADVICE
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
