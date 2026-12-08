@@ -387,6 +387,89 @@ class ProjectCase(unittest.TestCase):
     def assert_allow(self, cmd, cwd=None):
         self.assertEqual(self.run_in(cmd, cwd), {}, "expected allow: %s" % cmd)
 
+    def assert_ask(self, cmd, cwd=None):
+        out = self.run_in(cmd, cwd)
+        self.assertTrue(is_ask(out), "expected ask: %s -> %r" % (cmd, out))
+
+
+def is_ask(out):
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    return (hso.get("permissionDecision") == "ask"
+            and "cannot resolve" in hso.get("permissionDecisionReason", ""))
+
+
+HELPER_MJS = """import { spawnSync } from 'node:child_process';
+const wrangler = '../node_modules/wrangler/bin/wrangler.js';
+// `wrangler secret put` is set by hand
+export function runWrangler(args) {
+  return spawnSync(process.execPath, [wrangler, ...args]);
+}
+export const runDev = (args) =>
+  spawnSync('npx', ['wrangler', ...args, '--env', 'dev']);
+export function cloudflareGet(path) {
+  return fetch(path);
+}
+"""
+
+
+class HelperTest(ProjectCase):
+    """Deploy files that call a wrangler helper from a local module (one import level)."""
+
+    def setUp(self):
+        super().setUp()
+        self.scripts({
+            "build": "vite build", "test": "vitest run", "dev": "astro dev",
+            "deploy:dev": "node scripts/deploy-dev.mjs",
+            "deploy:preview": "node scripts/deploy-preview.mjs",
+            "deploy:preview:main": "npm run build && node scripts/deploy-preview.mjs --env main",
+            "deploy:main": "node scripts/deploy-main.mjs",
+            "deploy:staging": "node scripts/deploy-staging.mjs",
+            "deploy:hdev": "node scripts/deploy-hdev.mjs",
+            "deploy:x": "node scripts/deploy-x.mjs",
+            "deploy:ext": "node scripts/deploy-ext.mjs",
+            "deploy:turbo": "turbo run deploy",
+        })
+        self.write("scripts/cf.mjs", HELPER_MJS)
+        imp = "import { runWrangler, cloudflareGet } from './cf.mjs';\n"
+        self.write("scripts/deploy-dev.mjs", imp + "const v = cloudflareGet('/v');\n"
+                   "runWrangler(['versions', 'upload', '--config', cfg, '--tag', tag]);\n"
+                   "runWrangler(['versions', 'deploy', `${v}@100`, '--config', cfg, '--yes']);\n")
+        self.write("scripts/deploy-preview.mjs", imp + "const target = 'dev';\n"
+                   "runWrangler(['deploy', '--config', cfg, '--message', 'Preview']);\n")
+        self.write("scripts/deploy-main.mjs", imp + "runWrangler(['deploy', '--config', cfg]);\n")
+        self.write("scripts/deploy-staging.mjs", "import {\n  runWrangler as rw,\n} from './cf';\n"
+                   "rw(['deploy', '--env', 'staging']);\n")
+        self.write("scripts/deploy-hdev.mjs", "import { runDev } from './cf.mjs';\nrunDev(['deploy']);\n")
+        self.write("scripts/deploy-x.mjs", imp + "runWrangler(['deploy', '--env', 'production']);\n")
+        self.write("scripts/deploy-ext.mjs", "import { deploy } from '@acme/cf-tools';\ndeploy('dev');\n")
+
+    def test_unresolved_nonprod_deploys_ask(self):
+        for cmd in ["npm run deploy:dev", "npm run deploy:preview", "node scripts/deploy-dev.mjs",
+                    "pnpm deploy:preview", "npm run deploy:ext", "npm run deploy:turbo"]:
+            with self.subTest(cmd=cmd):
+                self.assert_ask(cmd)
+
+    def test_production_names_deny(self):
+        for cmd in ["npm run deploy:main", "npm run deploy:preview:main", "node scripts/deploy-main.mjs",
+                    "node scripts/deploy-preview.mjs --env main", "npm run deploy:x"]:
+            with self.subTest(cmd=cmd):
+                out = self.run_in(cmd)
+                self.assertEqual((out.get("hookSpecificOutput") or {}).get("permissionDecision"), "deny", cmd)
+
+    def test_resolved_nonprod_helper_allows(self):
+        for cmd in ["npm run deploy:staging", "npm run deploy:hdev", "npm run build", "npm test", "npm run dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_missing_deploy_script_asks_unless_production(self):
+        self.assert_ask("npm run deploy")
+        self.assert_ask("yarn run publish:site")
+        self.assert_deny("pnpm deploy:prod")
+
+    def test_ask_reason_names_the_script(self):
+        reason = self.run_in("npm run deploy:dev")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("deploy:dev", reason)
+
 
 class PackageScriptTest(ProjectCase):
     def setUp(self):
@@ -433,11 +516,14 @@ class PackageScriptTest(ProjectCase):
     def test_script_forms_deny(self):
         for cmd in ["npm run deploy:direct", "npm run deploy:chain", "npm run ship:sh",
                     "pnpm ship:spawn", "npm run ship:tpl", "npm run ship:secret",
-                    "npm run release", "npm run deploy:turbo", "npm run deploy:helper",
-                    "node scripts/deploy-main.mjs", "bash scripts/deploy.sh", "./scripts/deploy.sh",
+                    "npm run release", "node scripts/deploy-main.mjs", "bash scripts/deploy.sh", "./scripts/deploy.sh",
                     "bun scripts/spawn.ts", "bun run scripts/deploy-main.mjs"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
+        # Unresolved, and no production name: the user approves by hand.
+        for cmd in ["npm run deploy:turbo", "npm run deploy:helper"]:
+            with self.subTest(cmd=cmd):
+                self.assert_ask(cmd)
 
     def test_ordinary_scripts_pass(self):
         for cmd in ["npm run build", "npm test", "npm run test", "pnpm test", "yarn build", "bun run test",
@@ -450,7 +536,7 @@ class PackageScriptTest(ProjectCase):
 
     def test_cycles_and_depth(self):
         self.assert_allow("npm run loop:a")   # a cycle adds nothing new
-        self.assert_deny("npm run deep1")     # deeper than MAX_DEPTH: fail toward blocking
+        self.assert_ask("npm run deep1")      # deeper than MAX_DEPTH: unresolved, the user approves
         self.assert_allow("npm run deep4")
 
     def test_comments_in_script_files_ignored(self):
@@ -493,9 +579,12 @@ class PackageScriptTest(ProjectCase):
 
 class UnreadablePackageTest(ProjectCase):
     def test_no_package_json(self):
-        for cmd in ["npm run deploy:main", "pnpm deploy:prod", "yarn run publish:site", "bun run rollback"]:
+        for cmd in ["npm run deploy:main", "pnpm deploy:prod", "bun run rollback:production"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
+        for cmd in ["yarn run publish:site", "bun run rollback"]:
+            with self.subTest(cmd=cmd):
+                self.assert_ask(cmd)
         for cmd in ["npm run build", "npm test", "pnpm dev", "yarn lint"]:
             with self.subTest(cmd=cmd):
                 self.assert_allow(cmd)
@@ -507,7 +596,7 @@ class UnreadablePackageTest(ProjectCase):
 
     def test_deploy_named_script_missing(self):
         self.scripts({"build": "vite build"})
-        self.assert_deny("npm run deploy")
+        self.assert_ask("npm run deploy")
         self.assert_allow("pnpm deploy out")   # pnpm's built-in `deploy` command, no script
 
 

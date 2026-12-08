@@ -30,14 +30,21 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
    arguments after it. The script body is checked as a command, up to MAX_DEPTH levels. A local
    file run by node, bun, tsx, sh, bash and similar is scanned: the string literals of each line
    that names wrangler or a package manager are checked as a command (a shell file: the line).
-   Fail toward blocking: a script whose name has deploy, publish or rollback and that does not
-   resolve to a wrangler command (no readable package.json, no such script, a file that names
-   wrangler and a deploy in a form the hook cannot read) is denied as unreadable.
+   A JS/TS file that imports a function from a local module (one level) whose code names
+   wrangler (for example `runWrangler(args)`) is a wrangler helper: each call line is checked as
+   `wrangler <string literals of the call>`, plus a literal `--env X` that the helper adds itself.
+5. Unresolved: a script whose name has deploy, publish or rollback and that does not resolve to
+   a readable non-production wrangler deploy (no readable package.json, no such script, a
+   helper call without --env or with a run-time value, an unknown helper), and script calls
+   deeper than MAX_DEPTH. If the command chain (the package-manager or file command, the script
+   bodies) names a production env (PROD_ENVS), the hook denies. Otherwise it asks: the user
+   approves by hand. The guard reads no project config, so a project production env with another
+   name needs the ask rules that devkit setup writes.
 
 Threat model: the guard stops mistakes of the agent in plain commands. It is not a sandbox
 against deliberate obfuscation; the hard limits are the permission rules and CI.
 
-The hook prints a "deny" decision or nothing. It never prints "allow". If the hook fails, it
+The hook prints a "deny" or "ask" decision, or nothing. It never prints "allow". If the hook fails, it
 prints nothing (fail open) and exits 0. Python 3 standard library only; each plugin is
 installed on its own.
 """
@@ -127,7 +134,7 @@ INTERPRETER_VALUE_OPTIONS = {"-r", "--require", "--import", "--loader", "--env-f
 SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".sh", ".bash", ".zsh")
 # Per hook run: the scripts and files being resolved (a cycle adds nothing new) and the count of
 # readable non-production deploys seen.
-STATE = {"active": set(), "clean_deploys": 0}
+STATE = {"active": set(), "clean_deploys": 0, "ask": [], "context": []}
 LITERAL = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`((?:[^`\\]|\\.)*)`")
 
 ADVICE = (
@@ -136,6 +143,13 @@ ADVICE = (
     " and ask the user once at the end of the run."
 )
 UNREADABLE = "the guard cannot read this command; run it in a plain form"
+# Docs: https://code.claude.com/docs/en/hooks (PreToolUse decision control: "ask" prompts the
+# user; permissionDecisionReason is shown in the prompt).
+ASK_TEXT = (
+    "Red list check: the guard cannot resolve the target env of %s."
+    " Approve only if this is not a production deploy."
+)
+ENV_FLAG = re.compile(r"(^|\s)(--env|-e)(\s|=|$)")
 UNREADABLE_ADVICE = (
     " Use one `wrangler ...` command, directly or after npx, pnpm, yarn, bunx, bun x or npm exec,"
     " with no comment, `$`, backtick, backslash or redirection before it, and an explicit --env or --branch."
@@ -607,7 +621,7 @@ def script_reason(pm: str, call, cwd: str, depth: int) -> str:
     script, args = call[0], call[1]
     label = "%s script `%s`" % (pm, script)
     if depth >= MAX_DEPTH:
-        return UNREADABLE + " (%s: script calls nest deeper than %d levels)" % (label, MAX_DEPTH)
+        return unresolved("%s (script calls nest deeper than %d levels)" % (label, MAX_DEPTH))
     found, before = False, STATE["clean_deploys"]
     for d, scripts in find_scripts(call, cwd):
         found = True
@@ -630,7 +644,102 @@ def script_reason(pm: str, call, cwd: str, depth: int) -> str:
     if deploy_named(script) and STATE["clean_deploys"] == before:
         why = ("it does not run a non-production wrangler deploy that the guard can read" if found
                else "no readable package.json has this script")
-        return UNREADABLE + " (%s: %s)" % (label, why)
+        return unresolved("%s (%s)" % (label, why))
+    return ""
+
+
+def unresolved(why: str) -> str:
+    """A command the guard cannot resolve: deny if the command chain names a production env,
+    else record it for an "ask" decision and return ""."""
+    words = set()
+    for text in STATE["context"]:
+        words |= set(re.split(r"[^a-z0-9]+", text.lower()))
+    if words & PROD_ENVS:
+        return UNREADABLE + " (%s; the command names a production env)" % why
+    if why not in STATE["ask"]:
+        STATE["ask"].append(why)
+    return ""
+
+
+# ---- wrangler helpers in local modules (one import level) -------------------
+
+JS_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
+IMPORT_NAMED = re.compile(r"\bimport\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}\s*from\s*['\"](\.{1,2}/[^'\"]+)['\"]")
+REQUIRE_NAMED = re.compile(r"\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['\"](\.{1,2}/[^'\"]+)['\"]\s*\)")
+TOP_LEVEL = re.compile(r"^(export\s|function\s|async\s|const\s|let\s|var\s|class\s|import\s)")
+
+
+def module_path(base: str, spec: str) -> str:
+    """The file of a relative import, or ""."""
+    path = os.path.normpath(os.path.join(os.path.dirname(base), spec))
+    stem, ext = os.path.splitext(path)
+    cands = [path] + [path + e for e in JS_EXTS] + [os.path.join(path, "index" + e) for e in JS_EXTS]
+    if ext in JS_EXTS:
+        cands += [stem + e for e in JS_EXTS]   # TS: './x.js' is x.ts
+    return next((c for c in cands if os.path.isfile(c)), "")
+
+
+def helper_body(text: str, name: str) -> str:
+    """The code of a top-level function `name` (to the next top-level statement), or ""."""
+    lines = text.splitlines()
+    start = re.compile(r"^(export\s+)?(default\s+)?(async\s+)?(function\s*\*?\s*%s\s*\(|(const|let|var)\s+%s\s*=)"
+                       % (re.escape(name), re.escape(name)))
+    for i, line in enumerate(lines):
+        if start.match(line):
+            end = next((j for j in range(i + 1, len(lines)) if TOP_LEVEL.match(lines[j])), len(lines))
+            return "\n".join(code_lines("\n".join(lines[i:end]), False))
+    return ""
+
+
+def literals(text: str) -> list:
+    return [next(g for g in m.groups() if g is not None) for m in LITERAL.finditer(text)]
+
+
+def wrangler_helpers(path: str, text: str) -> dict:
+    """Local names of imported functions whose code names wrangler -> the env that the helper
+    adds itself ("" if none)."""
+    helpers = {}
+    code = "\n".join(code_lines(text, False))
+    for pattern in (IMPORT_NAMED, REQUIRE_NAMED):
+        for m in pattern.finditer(code):
+            target = module_path(path, m.group(2))
+            if not target or target == path:
+                continue
+            mod = read_text(target)
+            for item in m.group(1).split(","):
+                parts = re.split(r"\s+as\s+|\s*:\s*", item.strip())
+                orig, local = parts[0].strip(), parts[-1].strip()
+                if not re.fullmatch(r"[A-Za-z_$][\w$]*", orig or "-") or orig == "type":
+                    continue
+                body = helper_body(mod, orig)
+                if "wrangler" not in WORD.findall(body):
+                    continue
+                lits, env = literals(body), ""
+                for k, lit in enumerate(lits):
+                    if lit in ("--env", "-e") and k + 1 < len(lits):
+                        env = lits[k + 1]
+                    elif lit.startswith("--env="):
+                        env = lit[len("--env="):]
+                helpers[local] = env
+    return helpers
+
+
+def helper_reason(line: str, helpers: dict, label: str) -> str:
+    """Check each helper call on a line as `wrangler <string literals after the call>`."""
+    for name, env in helpers.items():
+        m = re.search(r"(?<![\w$.])%s\s*\(" % re.escape(name), line)
+        if not m:
+            continue
+        cmd = "wrangler " + " ".join(literals(line[m.end():]))
+        if env and not ENV_FLAG.search(cmd):
+            cmd += " --env " + shlex.quote(env)
+        reason = check_wrangler(cmd)
+        if not reason:
+            continue
+        if reason == UNREADABLE or not ENV_FLAG.search(cmd):
+            reason = unresolved("%s: %s(...) without a readable --env" % (label, name))
+        if reason:
+            return "%s in %s" % (reason, label)
     return ""
 
 
@@ -696,11 +805,12 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
         return ""
     text = read_text(path)
     watch = {"wrangler"} | set(PMS)
-    if not words_of(text) & watch and not deploy_named(os.path.basename(path)):
-        return ""
     first = text.split("\n", 1)[0]
     shell = path.endswith((".sh", ".bash", ".zsh")) or (
         first.startswith("#!") and re.search(r"\b(ba|z|da|k)?sh\b", first) is not None)
+    helpers = {} if shell else wrangler_helpers(path, text)
+    if not words_of(text) & watch and not helpers and not deploy_named(os.path.basename(path)):
+        return ""
     if shell:
         text = text.replace("\\\r\n", " ").replace("\\\n", " ")
     label = os.path.basename(path)
@@ -708,6 +818,10 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
     STATE["active"].add(key)
     try:
         for line in code_lines(text, shell):
+            if helpers:
+                reason = helper_reason(line, helpers, label)
+                if reason:
+                    return reason
             if not set(WORD.findall(line)) & watch:
                 continue
             if shell:
@@ -722,7 +836,7 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
     finally:
         STATE["active"].discard(key)
     if deploy_named(label) and STATE["clean_deploys"] == before:
-        return UNREADABLE + " (%s: it does not run a non-production wrangler deploy that the guard can read)" % label
+        return unresolved("%s (it does not run a non-production wrangler deploy that the guard can read)" % label)
     return ""
 
 
@@ -747,19 +861,29 @@ def indirect_reason(segs: list, cwd: str, depth: int) -> str:
                     reason = check_command(w, cwd, depth + 1)
                     if reason:
                         return reason
-        j = next((k for k, w in enumerate(words) if prog(w) in PMS), None)
-        if j is not None:
-            words = words[j:]
-            call = pm_call(words)
-            if call:
-                reason = script_reason(prog(words[0]), call, cwd, depth)
-                if reason:
-                    return reason
-        path = script_file(words, cwd)
-        if path:
-            reason = file_reason(path, cwd, depth)
+        STATE["context"].append(" ".join(words))
+        try:
+            reason = run_reason(words, cwd, depth)
+        finally:
+            STATE["context"].pop()
+        if reason:
+            return reason
+    return ""
+
+
+def run_reason(words: list, cwd: str, depth: int) -> str:
+    """A package-manager script run or a local script file in one segment."""
+    j = next((k for k, w in enumerate(words) if prog(w) in PMS), None)
+    if j is not None:
+        words = words[j:]
+        call = pm_call(words)
+        if call:
+            reason = script_reason(prog(words[0]), call, cwd, depth)
             if reason:
                 return reason
+    path = script_file(words, cwd)
+    if path:
+        return file_reason(path, cwd, depth)
     return ""
 
 
@@ -769,7 +893,16 @@ def decide(event: dict) -> dict:
         return {}
     command = (event.get("tool_input") or {}).get("command") or ""
     cwd = event.get("cwd")
+    STATE.update(active=set(), clean_deploys=0, ask=[], context=[])
     reason = check_command(command, cwd if isinstance(cwd, str) else "") if command.strip() else ""
+    if not reason and STATE["ask"]:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": ASK_TEXT % "; ".join(STATE["ask"]),
+            }
+        }
     if not reason:
         return {}
     advice = UNREADABLE_ADVICE if reason.startswith(UNREADABLE) else ADVICE
