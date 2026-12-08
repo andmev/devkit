@@ -27,7 +27,8 @@ Kept from jev_unhappy.py:
 
 Slash commands (prompts that start with "/") get no route line and no Jev call: they are a
 manual override. All errors are silent; the hook always exits 0.
-The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
+The API key comes from $TYPESAFE_API_KEY, from the file named by $TYPESAFE_API_KEY_FILE, or
+from the macOS Keychain item "typesafe-api-key".
 """
 import hashlib, json, os, subprocess, sys, threading, time, urllib.request
 
@@ -97,6 +98,15 @@ def api_key() -> str:
     key = os.environ.get("TYPESAFE_API_KEY", "")
     if key:
         return key
+    # A file that holds only the key (for example a 0600 file of the Kiro smoke test), so
+    # that the key is not in the env of the agent and its shell commands.
+    path = os.environ.get("TYPESAFE_API_KEY_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError:
+            return ""
     try:
         return subprocess.run(
             ["security", "find-generic-password", "-s", "typesafe-api-key", "-w"],

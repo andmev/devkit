@@ -299,6 +299,19 @@ class UnhappyTest(unittest.TestCase):
             self.assertEqual(jev_prompt.api_key(), KEY)
         self.assertIn("typesafe-api-key", run.call_args[0][0])
 
+    def test_key_file(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "key")
+        with open(path, "w") as handle:
+            handle.write(KEY + "\n")
+        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "", "TYPESAFE_API_KEY_FILE": path}), \
+                mock.patch.object(jev_prompt.subprocess, "run") as run:
+            self.assertEqual(jev_prompt.api_key(), KEY)
+            os.remove(path)
+            self.assertEqual(jev_prompt.api_key(), "")   # a missing file: no keychain read
+        run.assert_not_called()
+
     def test_network_error_gives_unknown(self):
         out = io.StringIO()
         with mock.patch.object(jev_prompt.urllib.request, "urlopen", side_effect=OSError("no net")):

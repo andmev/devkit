@@ -20,10 +20,10 @@ These values are fixed:
 - task retries: 1
 - external review iterations: 10
 - plans directory: `<store>/plans/` (see "Store")
-- subagent model: {{harness_name}} default. Do not pass `model` on Agent calls.
+- subagent model: {{harness_name}} default. Do not pass `model` on {{agent_calls}}.
 - external reviewer: codex CLI through `run-external-review.sh` (reasoning effort `high`)
 
-Subagents run in the permission mode of this session. Do not pass `mode` on Agent calls.
+Subagents run in the permission mode of this session. Do not pass `mode` on {{agent_calls}}.
 
 ## Store
 
@@ -101,7 +101,7 @@ Rules:
 - A line with an empty value (for example `- ci:`) is the same as no line.
 - Ask about a setting only when a step needs it and `project.md` does not have it. Ask once per
   project. Do not ask at the start of the run.
-- Write the answer as a new `- key: value` line in `<store>/project.md` with the Edit tool (or
+- Write the answer as a new `- key: value` line in `<store>/project.md` with the {{edit_tool}} (or
   replace the old line). Do not commit it. Never write it into `AGENTS.md`, `CLAUDE.md` or another
   repository file.
 - Task subagents never ask. The orchestrator gets the value and gives it to them in the prompt.
@@ -262,7 +262,7 @@ Run once (no loop):
 
 2. **Collect findings** — report to user with a compact list of findings (one line per finding). Log findings to progress file:
    `bash {{skill_dir:exec}}/scripts/append-progress.sh <progress-file> "review: findings"`
-   Then write the findings with the Write tool to `<store>/runs/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash {{skill_dir:exec}}/scripts/append-progress.sh <progress-file> < <store>/runs/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
+   Then write the findings with the {{write_tool}} to `<store>/runs/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash {{skill_dir:exec}}/scripts/append-progress.sh <progress-file> < <store>/runs/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
 
 3. **If the output has `NO ISSUES FOUND` and no `CRITICAL`, `MAJOR` or `MINOR` tag** → report "Review: clean" and proceed to step 7.
 
@@ -288,7 +288,7 @@ Loop up to 10 times:
 
 1. **Resolve the review prompt** — read `prompts/codex-review.md`. Replace `DIFF_COMMAND` with `git diff origin/DEFAULT_BRANCH...HEAD` on every iteration. Fixers commit their changes, so later reviews must include the committed branch diff. Also replace `PLAN_FILE_PATH` (so the reviewer can read the plan for intent) `PROGRESS_FILE_PATH` (so the reviewer can read prior review iterations and fixer responses and avoid re-reporting fixed issues), `RULES_FILE` and `PERMISSIONS_FILE`.
 
-2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the Write tool (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash {{skill_dir:exec}}/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with `run_in_background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the Write tool for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
+2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the {{write_tool}} (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash {{skill_dir:exec}}/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with `run_in_background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the {{write_tool}} for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
 
 3. **Check the output** — the `NO ISSUES FOUND` marker counts as clean only when item 4's severity scan also comes back empty, so run that scan first. Marker present and no `CRITICAL` or `MAJOR` found → phase is done, proceed to step 8. That marker is the only clean result — the contract makes it mandatory — so never infer "clean" from output that lacks it. But the marker alone does not make a review clean either: a reviewer that echoes the phrase while still reporting a blocking finding is treated like any other finding output, and the findings win. Non-empty output without the marker must carry at least one `CRITICAL`, `MAJOR` or `MINOR` tag somewhere in stdout — a tag is what makes the output a review rather than a message. Output with neither the marker nor any tag is a reviewer failure: report `External review: reviewer failed (no findings and no clean marker)`, quoting the reviewer's first output line, and proceed to step 8. This is a whole-output check, not a per-line one — do not require every line to be tagged, or wrapped descriptions and blank separators would fail a real review. Output that clears this gate falls through to item 4 for severity classification.
 
@@ -298,7 +298,7 @@ Loop up to 10 times:
 
 6. **Spawn a fixer agent** — with `{{subagent_param}}: "{{worker}}"` and `{{subagent_label}}: "Fixer - external review"` so the stats phase can group this run. Read `prompts/fixer.md`, pass the reviewer's stdout as FINDINGS_LIST. Fixer verifies, fixes, commits, reports FIXES.
 
-7. **Report fixer results to user** - show FIXES section. Log to progress file the same way as in Step 6 item 2 (Write tool to a temp file, then `append-progress.sh <progress-file> < <temp file>`). Check for uncommitted changes with `git status --porcelain`. If output is non-empty, show every reported path and warn that these uncommitted changes are absent from the committed branch diff used by the next review. This is report-only: do not retry, abort, or commit leftovers because of this check.
+7. **Report fixer results to user** - show FIXES section. Log to progress file the same way as in Step 6 item 2 ({{write_tool}} to a temp file, then `append-progress.sh <progress-file> < <temp file>`). Check for uncommitted changes with `git status --porcelain`. If output is non-empty, show every reported path and warn that these uncommitted changes are absent from the committed branch diff used by the next review. This is report-only: do not retry, abort, or commit leftovers because of this check.
 
 8. **Decide whether to loop**:
    - If `has_blocking` is false → report "External review: only minor findings — fixes applied, stopping loop" and proceed to step 8.
@@ -352,7 +352,7 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
 
 3. **Open the PR**:
    - If a PR for `<name>` exists (`gh pr view <name> --json number,url`), use it. Do not open a second one.
-   - Else write the PR body to `<store>/runs/pr-body-<plan-name>.md` with the Write tool, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<title>" --body-file <store>/runs/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
+   - Else write the PR body to `<store>/runs/pr-body-<plan-name>.md` with the {{write_tool}}, then run `gh pr create --base DEFAULT_BRANCH --head <name> --title "<title>" --body-file <store>/runs/pr-body-<plan-name>.md`. Remove backticks, `$` and double quotes from the title first: the shell runs or breaks them.
    - Write the title and the body in the user's language (see "Language").
    - **Personal rules** (see "Project profile"): the title is the plan title. The body has these sections:
      - **Summary** — the plan's goal in 2-5 lines (from its Overview).
@@ -367,7 +367,12 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
 
 4. **Watch CI** — first check the `ci:` value from item 0:
    - `ci: none` → do not watch. Report "CI: none (project setting)" and go to Step 11.
+{{if:claude}}
    - `ci: hetzner` → do not start a server. The user starts Hetzner runs only on their own demand, and a run costs money. Ask the user with {{ask}}: "CI for this project runs on Hetzner on-demand. Start a paid run for PR <url> now?" Without a clear yes, report "CI: not run (Hetzner run needs your yes)" and go to Step 11. With a yes, start the run in the way that the project documents (AGENTS.md, CLAUDE.md or `.github/workflows/`), reuse a running lease when there is one, and report its result. If the project documents no way, report "CI: Hetzner run not documented" and go to Step 11.
+{{end}}
+{{if:kiro}}
+   - `ci: hetzner` → do not start a server. The user starts Hetzner runs only on their own demand, and a run costs money. Ask the user this plain-text question with numbered options (`Yes`, `No`), then stop until the answer comes: "CI for this project runs on Hetzner on-demand. Start a paid run for PR <url> now?" Without a clear yes, report "CI: not run (Hetzner run needs your yes)" and go to Step 11. With a yes, start the run in the way that the project documents (AGENTS.md, CLAUDE.md or `.github/workflows/`), reuse a running lease when there is one, and report its result. If the project documents no way, report "CI: Hetzner run not documented" and go to Step 11.
+{{end}}
    - `ci: github` → continue below.
 
    Run `gh pr checks <pr> --watch --fail-fast` with `run_in_background: true`. You will be notified when done — do NOT poll. Then read the result:
@@ -409,10 +414,15 @@ With the work rules, this report is the only place for the decisions, deviations
 - A finding that blocks the task or stops a full implementation: fix it. A finding about unrelated code (not part of the task): do not fix it; record it in `<store>/backlog/` (one file per item, front matter `worth`/`where`/`added`; never in the repository, no commit) and list it in the final report
 - NEVER summarize or filter agent findings — pass the full output to the fixer agent verbatim
 - All `{{subagent_param}}` values must be `{{worker}}`
-- Agent calls pass neither `mode` nor `model` — subagents run in the session's permission mode on {{harness_name}}'s default model
+- {{agent_calls}} pass neither `mode` nor `model` — subagents run in the session's permission mode on {{harness_name}}'s default model
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
 - Ask about `ci:` and `dev site:` only when a step needs them and `<store>/project.md` does not have them with a value (see "Project settings")
 - Never write devkit files (plan, progress, backlog, notes, settings) into the repository or the worktree, and never commit them. The branch has only code commits. Commit messages follow the project's style and have no devkit notes
+{{if:claude}}
 - Subagents run with NO human available — they must NEVER ask the user a question (no {{ask}}, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, CLAUDE.md, and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
+{{end}}
+{{if:kiro}}
+- Subagents run with NO human available — they must NEVER ask the user a question (no question to the user, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, AGENTS.md, CLAUDE.md, steering files and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
+{{end}}
 - The main working directory is never touched — no branch is created or checked out there and no changes land there; all git operations run inside the worktree
 - Never merge the PR and never push to the default branch, unless the project permissions allow it

@@ -33,6 +33,20 @@ KIRO_BANNED = tuple(re.compile(p) for p in (
     r"\bsubagent_type\b",
     r"\bgeneral-purpose\b",
     r"/devkit:",
+    # Claude tool names (Kiro V3 IDs: read_file, fs_write, str_replace, execute_bash,
+    # invoke_sub_agent; Kiro has no Glob, Grep or Explore agent).
+    r"\b(Read|Write|Edit|Glob|Grep|Bash|Agent|Skill|Task) tool\b",
+    r"\bAgent calls?\b",
+    r"\bGlob\b",
+    r"\bGrep\b",
+    r"\bExplore agent\b",
+    r"\(Read, Glob, Grep\)",
+    # Claude as the agent that reads the text.
+    r"Claude Code's memory",
+    r"\bClaude (follows|and Codex)\b",
+    r"Read project's `CLAUDE\.md`",
+    # A whole-sentence {{ask}} value used as a noun.
+    r"(call|no|inside the `?) a plain-text question",
 ))
 # (file, line up to the first " @ ") that may keep a banned text. Only the copied-source
 # attribution lines: the project rule keeps them as they are (Source line, cut, not rewrite).
@@ -153,11 +167,19 @@ class KiroGoldenTest(unittest.TestCase):
         for sample in ("read ~/.claude/feedback/x", "cp .claude/settings.local.json x",
                        '  "questions": [{', '"multiSelect": false', "TaskCreate(subject=",
                        "TaskUpdate(", "call EnterWorktree", "subagent_type=x", "general-purpose",
-                       "run /devkit:plan", "<ABS_HOME>/.claude/CLAUDE.md", "$HOME/.claude/x"):
+                       "run /devkit:plan", "<ABS_HOME>/.claude/CLAUDE.md", "$HOME/.claude/x",
+                       "with the Write tool", "with the Edit tool", "on Agent calls",
+                       "1. Glob `<store>/backlog/*.md`", "(use Grep/Glob instead)",
+                       "NOT an Explore agent", "Claude Code's memory files",
+                       "context Claude follows", "Claude and Codex obey it.",
+                       "Read project's `CLAUDE.md` for conventions",
+                       "do NOT call a plain-text question", "(no a plain-text question"):
             with self.subTest(sample=sample):
                 self.assertTrue(any(p.search(sample) for p in KIRO_BANNED))
         for sample in ("run /devkit-plan", "~/.kiro/steering/devkit-rules.md",
-                       "$main_tree/.claude/worktrees/x", ".claude/rules/testing.md"):
+                       "$main_tree/.claude/worktrees/x", ".claude/rules/testing.md",
+                       "with the fs_write tool", "invoke_sub_agent calls", "read AGENTS.md, CLAUDE.md",
+                       "### Phase 2: Explore Approaches", "Kiro CLI and Codex obey it."):
             with self.subTest(sample=sample):
                 self.assertFalse(any(p.search(sample) for p in KIRO_BANNED))
 

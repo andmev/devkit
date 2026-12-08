@@ -362,6 +362,9 @@ def _write_backup(base: str, data: bytes) -> str:
 
 
 def _atomic_write(path: str, data: bytes, executable: bool) -> None:
+    # Write through a symlink (a dotfiles repository links settings.json, CLAUDE.md and the
+    # like): os.replace on the link itself would turn it into a regular file.
+    path = os.path.realpath(path)
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     try:
@@ -1017,11 +1020,12 @@ class KiroRenderer:
                 raise RulesError("%s differs from %s; nothing was changed. Compare them "
                                  "and make them the same by hand" % (dst, src))
             name = "devkit-guard-" + g["script"]
+            command = shlex.quote(dst)                 # KIRO_HOME may have spaces
             entry = {"name": name, "trigger": "PreToolUse", "matcher": kiro_matcher(g["match"]),
-                     "action": {"type": "command", "command": dst}, "timeout": 10}
+                     "action": {"type": "command", "command": command}, "timeout": 10}
             same = [h for h in hooks if h.get("name") == name]
             if same:
-                if same[0].get("action", {}).get("command") != dst:
+                if same[0].get("action", {}).get("command") not in (command, dst):
                     raise RulesError("%s has a hook %s with another command; nothing was "
                                      "changed" % (path, name))
                 continue

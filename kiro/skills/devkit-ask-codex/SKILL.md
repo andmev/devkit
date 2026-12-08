@@ -45,7 +45,7 @@ Gather context from the current conversation:
 3. **What we tried** — approaches attempted and why they failed (if applicable)
 4. **Specific question** — what exactly codex should analyze or answer
 
-Codex does NOT auto-load Claude Code's memory files — it only reads `AGENTS.md`. To give Codex the same project context Claude follows, prepend the memory-load preamble described in Step 3.
+Codex does NOT auto-load Kiro CLI's steering files — it only reads `AGENTS.md`. To give Codex the same project context Kiro follows, prepend the memory-load preamble described in Step 3.
 
 ### Step 3: Construct Prompt
 
@@ -172,7 +172,7 @@ Use "approve" only if you cannot support any substantive finding.
 
 ### Step 4: Execute Codex
 
-Write the prompt to a file with the Write tool (for example `/tmp/ask-codex-<slug>.txt`). Never put
+Write the prompt to a file with the fs_write tool (for example `/tmp/ask-codex-<slug>.txt`). Never put
 the prompt text in the shell command: backticks or `$(...)` in it would run in the host shell,
 outside the Codex sandbox. Then run codex in background (it takes 2-5 minutes for complex analysis):
 
@@ -260,7 +260,7 @@ Parse the JSON output and present findings sorted by severity, filtered by confi
 
 - Simple questions you already know the answer to
 - Tasks where the solution is clear and just needs implementation
-- File searches or codebase navigation (use Grep/Glob instead)
+- File searches or codebase navigation (use `read_file`, or `execute_bash` with `find` or `grep`, instead)
 
 ## Troubleshooting
 

@@ -78,7 +78,7 @@ before asking questions, understand what the user is working on:
    - "migrate to Z" / "upgrade W" → migration plan
    - generic request → explore current work
 
-2. **gather relevant context quickly** — use direct tool calls (Read, Glob, Grep), NOT an Explore agent. keep discovery under 30 seconds:
+2. **gather relevant context quickly** — use direct tool calls (`read_file`, and `execute_bash` with `ls`, `find` or `grep`), NOT a sub-agent. keep discovery under 30 seconds:
 
    **for feature development:**
    - glob for files matching the feature area (e.g., `**/*auth*`, `**/*cache*`)
@@ -100,7 +100,7 @@ before asking questions, understand what the user is working on:
    - read README.md or CLAUDE.md for project overview
    - `ls` the top-level directory structure
 
-   **CRITICAL: do NOT launch an Explore agent or read more than 5 files in this step. the goal is a quick scan, not exhaustive analysis. if more context is needed, ask the user in step 1.**
+   **CRITICAL: do NOT launch a sub-agent or read more than 5 files in this step. the goal is a quick scan, not exhaustive analysis. if more context is needed, ask the user in step 1.**
 
 3. **synthesize findings** into a brief context summary (3-5 bullet points):
    - what the project is and primary language/framework

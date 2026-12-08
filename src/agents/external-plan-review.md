@@ -16,7 +16,7 @@ The plan file path is in your prompt. If it is missing or the file does not exis
 
 Take the prompt below and replace `PLAN_FILE_PATH` with the plan path. Write the result to
 `/tmp/external-plan-review-<plan-name>.txt` (`<plan-name>` is the plan file name without `.md`) with the
-Write tool. Never write it with `echo` or an unquoted heredoc: the prompt contains backticks, which the
+{{write_tool}}. Never write it with `echo` or an unquoted heredoc: the prompt contains backticks, which the
 shell would run as command substitutions.
 
 ```

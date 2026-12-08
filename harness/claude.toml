@@ -10,6 +10,10 @@ agent_tool = "Agent tool"
 subagent_param = "subagent_type"
 worker = "general-purpose"
 harness_id = "claude"
+write_tool = "Write tool"
+edit_tool = "Edit tool"
+agent_calls = "Agent calls"
+list_files = "Glob"
 
 # --- text that is more than one tool name (Task 8) ---
 harness_name = "Claude Code"

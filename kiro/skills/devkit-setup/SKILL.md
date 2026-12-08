@@ -164,7 +164,7 @@ behavior").
 
    ```markdown
    # Permissions
-   Only the user changes this file. Claude and Codex obey it.
+   Only the user changes this file. Kiro CLI and Codex obey it.
 
    - push to develop: deny
    - merge a PR: deny

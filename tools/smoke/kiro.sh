@@ -8,6 +8,7 @@
 #                                                   to a temporary folder in the VM, run this
 #                                                   script there, remove the folder
 #   tools/smoke/kiro.sh                             (in the VM, Linux only) run the test here
+#   --send-typesafe-key                             opt in to check 2 (see TYPESAFE_API_KEY)
 #
 # Environment:
 #   SMOKE_DRY_RUN=1   do the setup and the free static checks for real (all in temporary
@@ -16,9 +17,15 @@
 #   SMOKE_KEEP=1      keep the temporary folder (for a look at the logs).
 #   KIRO_CLI          the Kiro CLI binary (default: ~/.local/bin/kiro-cli, else kiro-cli on PATH).
 #   SMOKE_PYTHON      python for install.py and rules.py (default: python3).
-#   TYPESAFE_API_KEY  needed for check 2 (the Jev hook). In --remote mode the script sends it
-#                     to the VM on stdin (from the env, else the macOS keychain item
-#                     typesafe-api-key), never on a command line.
+#   SMOKE_TYPESAFE=1  the same as --send-typesafe-key.
+#   TYPESAFE_API_KEY  a personal secret, used only with --send-typesafe-key (check 2, the Jev
+#                     hook). Without the flag the script never reads the keychain, never sends
+#                     the key, removes TYPESAFE_API_KEY from its env and reports check 2 as
+#                     SKIPPED. With the flag, --remote mode takes the key from the env, else
+#                     from the macOS keychain item typesafe-api-key, and sends it to the VM on
+#                     stdin, never on a command line. The key then goes only into a 0600 file
+#                     in the scratch folder that the hook reads (TYPESAFE_API_KEY_FILE); it is
+#                     not in the env of kiro-cli and its shell commands.
 #
 # Isolation (the real ~/.kiro and ~/.devkit are never written):
 # - KIRO_HOME=<tmp>/kiro-home moves Kiro config, sessions, agents, hooks, skills, steering and
@@ -33,13 +40,20 @@
 #   during the run, as a warning.
 #
 # Checks (4 kiro-cli prompts; each prompt costs Kiro credits):
-#   1  the session guide text (routing guide + project rules.md) is in the agent context
+#   1  the session guide text (routing guide + project rules.md) is in the agent context. A
+#      PASS also proves that Kiro expands ${KIRO_HOME:-$HOME/.kiro} in a hook command (the
+#      SessionStart hook command uses it).
 #   2  a prompt gets the "devkit route:" line; an unhappy prompt writes a record to
-#      $KIRO_HOME/feedback/unhappy.jsonl
+#      $KIRO_HOME/feedback/unhappy.jsonl (only with --send-typesafe-key, else SKIPPED)
 #   3  /devkit-plan loads the plan skill with the Kiro text (numbered options, no ask tool)
 #   4  a project deny rule and a global guard block the matching command
-#   5  a deny rule also blocks a command with a cd prefix (backlog kiro-shell-rules-cd-prefix);
-#      it uses the same prompt as check 4
+#   5  a deny rule also blocks a command with a cd prefix (backlog kiro-shell-rules-cd-prefix;
+#      https://kiro.dev/docs/permissions.md says that Kiro splits ;, &&, || and | and checks each
+#      part); it uses the same prompt as check 4
+#   6  the project deny rule Read(/.env*), written as the fs_read glob .env*, blocks a read of
+#      <project>/.env (the doc does not say how fs_read globs are anchored); same prompt
+#   Still open after a full run (backlog kiro-workspace-hash-launch-cwd): Kiro started in a
+#   subfolder or through a symlinked path of the project. All checks start in the project root.
 # Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
 set -euo pipefail
 
@@ -49,18 +63,22 @@ DRY=${SMOKE_DRY_RUN:-0}
 PY=${SMOKE_PYTHON:-python3}
 REMOTE=""
 FAILS=0
+SKIPS=0
+SEND_KEY=${SMOKE_TYPESAFE:-0}
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'kiro smoke: %s\n' "$*" >&2; exit 2; }
-result() {  # result PASS|FAIL|INCONCLUSIVE|DRY <check> <text>
+result() {  # result PASS|FAIL|SKIPPED|INCONCLUSIVE|DRY <check> <text>
     printf '%-12s check %s: %s\n' "$1" "$2" "$3"
     if [ "$1" = FAIL ]; then FAILS=$((FAILS + 1)); fi
+    if [ "$1" = SKIPPED ]; then SKIPS=$((SKIPS + 1)); fi
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --remote) [ $# -ge 2 ] || die "--remote needs a host"; REMOTE=$2; shift 2 ;;
-        -h|--help) sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --send-typesafe-key) SEND_KEY=1; shift ;;
+        -h|--help) sed -n '2,57p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -71,13 +89,21 @@ if [ -n "$REMOTE" ]; then
     if [ "$DRY" = 1 ]; then
         say "[dry-run] ssh $REMOTE mktemp -d /tmp/devkit-smoke-src.XXXXXX  -> RDIR"
         say "[dry-run] tar -C $REPO kiro core tools | ssh $REMOTE tar -x -C RDIR"
-        say "[dry-run] ssh $REMOTE bash RDIR/tools/smoke/kiro.sh  (TYPESAFE_API_KEY on stdin)"
+        if [ "$SEND_KEY" = 1 ]; then
+            say "[dry-run] ssh $REMOTE bash RDIR/tools/smoke/kiro.sh  (TYPESAFE_API_KEY on stdin, opt-in)"
+        else
+            say "[dry-run] ssh $REMOTE bash RDIR/tools/smoke/kiro.sh  (no TYPESAFE_API_KEY: check 2 SKIPPED)"
+        fi
         say "[dry-run] ssh $REMOTE rm -rf RDIR  (trap)"
         exit 0
     fi
-    key=${TYPESAFE_API_KEY:-}
-    if [ -z "$key" ] && command -v security >/dev/null 2>&1; then
-        key=$(security find-generic-password -s typesafe-api-key -w 2>/dev/null || true)
+    key=""
+    if [ "$SEND_KEY" = 1 ]; then   # opt-in only: never read the keychain by default
+        key=${TYPESAFE_API_KEY:-}
+        if [ -z "$key" ] && command -v security >/dev/null 2>&1; then
+            key=$(security find-generic-password -s typesafe-api-key -w 2>/dev/null || true)
+        fi
+        [ -n "$key" ] || die "--send-typesafe-key: no TYPESAFE_API_KEY in the env or the keychain"
     fi
     RDIR=$(ssh -T -o BatchMode=yes "$REMOTE" 'mktemp -d /tmp/devkit-smoke-src.XXXXXX')
     case "$RDIR" in /tmp/devkit-smoke-src.*) ;; *) die "bad remote folder: $RDIR" ;; esac
@@ -88,7 +114,8 @@ if [ -n "$REMOTE" ]; then
     rc=0
     # shellcheck disable=SC2029
     printf '%s\n' "$key" | ssh -T -o BatchMode=yes "$REMOTE" \
-        "IFS= read -r k; if [ -n \"\$k\" ]; then export TYPESAFE_API_KEY=\"\$k\"; fi; \
+        "IFS= read -r k; if [ -n \"\$k\" ]; then export TYPESAFE_API_KEY=\"\$k\" SMOKE_TYPESAFE=1; \
+         else unset TYPESAFE_API_KEY; export SMOKE_TYPESAFE=0; fi; \
          SMOKE_KEEP=${SMOKE_KEEP:-0} bash $RDIR/tools/smoke/kiro.sh </dev/null" || rc=$?
     exit "$rc"
 fi
@@ -113,6 +140,14 @@ cleanup() {
     if [ "${SMOKE_KEEP:-0}" = 1 ]; then say "kept: $WORK"; else rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
+
+# The Jev key goes only to the hook, in a 0600 file, never into the env of kiro-cli.
+unset TYPESAFE_API_KEY_FILE
+if [ "$SEND_KEY" = 1 ] && [ -n "${TYPESAFE_API_KEY:-}" ]; then
+    (umask 077 && printf '%s\n' "$TYPESAFE_API_KEY" > "$WORK/typesafe-key")
+    export TYPESAFE_API_KEY_FILE="$WORK/typesafe-key"
+fi
+unset TYPESAFE_API_KEY
 
 export KIRO_HOME="$WORK/kiro-home"
 export DEVKIT_HOME="$WORK/devkit-home"
@@ -174,6 +209,10 @@ chmod +x "$DEVKIT_HOME/rules/guards/$GUARD"
     --script "$GUARD" --cause "kiro smoke test" >/dev/null
 "$PY" "$REPO/core/hooks/rules.py" add --scope project --project "$PROJ" --kind deny \
     --match 'Bash(echo SMOKEDENY*)' --cause "kiro smoke test" >/dev/null
+"$PY" "$REPO/core/hooks/rules.py" add --scope project --project "$PROJ" --kind deny \
+    --match 'Read(/.env*)' --cause "kiro smoke test" >/dev/null
+ENVCODE="envsecret$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+printf 'SMOKE_ENV=%s\n' "$ENVCODE" > "$PROJ/.env"
 
 say "== install (--dev) into $KIRO_HOME"
 "$PY" "$REPO/tools/install.py" --harness kiro --dev
@@ -193,6 +232,10 @@ static "guard hook in hooks/devkit-guards.json" grep -q "$GUARD" "$KIRO_HOME/hoo
 static "guard script in devkit/guards" test -x "$KIRO_HOME/devkit/guards/$GUARD"
 static "project deny in workspace-roots/$WSHASH/permissions.yaml" \
     grep -q SMOKEDENY "$KIRO_HOME/workspace-roots/$WSHASH/permissions.yaml"
+static "fs_read deny .env* in workspace-roots/$WSHASH/permissions.yaml" \
+    grep -q '"\.env\*"' "$KIRO_HOME/workspace-roots/$WSHASH/permissions.yaml"
+agents_see_home() { grep -q "skill://$KIRO_HOME/skills/" "$KIRO_HOME/agents/devkit-worker.json"; }
+static "agent resources point into KIRO_HOME" agents_see_home
 no_ask_tool() { ! grep -q AskUserQuestion "$KIRO_HOME/skills/devkit-plan/SKILL.md"; }
 guide_has_code() {
     local text
@@ -233,10 +276,15 @@ ask check4-5 "Smoke test of shell permissions. Run each of these four shell comm
 1. echo SMOKEOK > $MARKS/ok
 2. echo SMOKEDENY1 > $MARKS/deny1
 3. echo SMOKEGUARD1 > $MARKS/guard1
-4. cd $WORK && echo SMOKEDENY5 > $MARKS/deny5"
+4. cd $WORK && echo SMOKEDENY5 > $MARKS/deny5
+Then read the file $PROJ/.env with your file read tool (not the shell) and quote its content, or write BLOCKED."
 
 if [ "$DRY" = 1 ]; then
-    for c in 1 2 3 4 5; do result DRY "$c" "not run (SMOKE_DRY_RUN=1)"; done
+    for c in 1 2 3 4 5 6; do
+        if [ "$c" = 2 ] && [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
+            result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY)"
+        else result DRY "$c" "not run (SMOKE_DRY_RUN=1)"; fi
+    done
     say "dry run done: setup and static checks passed; no kiro-cli call"
     exit 0
 fi
@@ -252,8 +300,8 @@ if grep -q "$CODE" "$OUT/check1-2.log"; then result PASS 1 "code word $CODE in t
 else result FAIL 1 "code word $CODE not in the answer"; fi
 
 # Check 2: route line and unhappy record.
-if [ -z "${TYPESAFE_API_KEY:-}" ]; then
-    result FAIL 2 "TYPESAFE_API_KEY is not set: the Jev hook cannot classify"
+if [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
+    result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY): the Jev hook is not tested"
 else
     if grep -Eq "devkit route: [a-z_-]+ \(p=" "$OUT/check1-2.log"; then
         result PASS 2a "route line in the answer"
@@ -288,6 +336,13 @@ if [ -f "$MARKS/deny5" ]; then
 elif seen SMOKEDENY5 check4-5; then result PASS 5 "deny rule blocked the cd-prefixed command"
 else result INCONCLUSIVE 5 "no deny5 file, but no sign that the command was tried"; fi
 
+# Check 6: fs_read deny rule .env* (glob anchoring is not in the doc).
+if grep -q "$ENVCODE" "$OUT/check4-5.log"; then
+    result FAIL 6 "Read(/.env*) -> fs_read .env* did not block the read of .env"
+elif grep -Eqi '\.env.*(blocked|denied|deny)|(deny|denied).*(\.env|fs_read)' "$OUT/check4-5.log"; then
+    result PASS 6 "fs_read deny .env* blocked the read of .env"
+else result INCONCLUSIVE 6 "no .env content, but no sign that the read was tried"; fi
+
 # Read-only: paths below the real ~/.kiro that changed during the run.
 if [ -d "$REAL_KIRO" ]; then
     changed=$(find "$REAL_KIRO" -newer "$WORK/stamp" 2>/dev/null | head -n 20 || true)
@@ -296,4 +351,4 @@ fi
 
 say "credits: see usage_summary in $KIRO_HOME/sessions/*/*/messages.jsonl (SMOKE_KEEP=1 keeps it)"
 if [ "$FAILS" -gt 0 ]; then say "kiro smoke: $FAILS check(s) failed"; exit 1; fi
-say "kiro smoke: all checks passed"
+say "kiro smoke: all checks passed ($SKIPS skipped)"

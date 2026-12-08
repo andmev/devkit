@@ -15,7 +15,12 @@ FINDINGS:
 FINDINGS_LIST
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
+{{if:claude}}
 You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call {{ask}}, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, CLAUDE.md, and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
+{{end}}
+{{if:kiro}}
+You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT ask a question, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, CLAUDE.md, and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
+{{end}}
 
 STEP 1 - VERIFY:
 For each finding, read the actual code at the specified file:line. Check 20-30 lines of context. Classify as:
@@ -40,7 +45,7 @@ STEP 4 - COMMIT (only after STEP 3 passes with zero errors):
 - Never commit the plan file or backlog files: they are outside the repository. Never write devkit files into the repository.
 
 STEP 5 - LOG PROGRESS (after commit):
-Write the log text with the Write tool to the file PROGRESS_FILE_PATH.fixer.txt (overwrite it), then append that file:
+Write the log text with the {{write_tool}} to the file PROGRESS_FILE_PATH.fixer.txt (overwrite it), then append that file:
 bash {{skill_dir:exec}}/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.fixer.txt
 The file holds these lines:
 - confirmed: <list>

@@ -11,7 +11,9 @@ Kiro CLI (KIRO = $KIRO_HOME, else ~/.kiro):
   that the hook commands and skill text name)
 
 The default copies the files. --dev makes symlinks into this checkout's kiro/ folder, so a
-rebuild takes effect at once. The owned paths are listed in KIRO/devkit/install-manifest.json.
+rebuild takes effect at once. The agents name their skills as skill://~/.kiro/skills/...; with a
+KIRO_HOME that is not ~/.kiro, the installer writes each agent file (also with --dev) with that
+path changed to KIRO_HOME, so the agents see the installed skills. The owned paths are listed in KIRO/devkit/install-manifest.json.
 A path that exists and is not in the manifest is foreign: the install stops before any write.
 --uninstall removes only the paths in the manifest (rule files and guard scripts that
 rules.py wrote stay). After an install, when ~/.devkit/rules/global.md exists
@@ -21,6 +23,7 @@ Python 3.9+, standard library only.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +32,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESSES = ("kiro",)
 MANIFEST = "devkit/install-manifest.json"
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+# The only path shapes that devkit owns below KIRO_HOME (a manifest entry must match one).
+OWNED = re.compile(r"^(devkit/hooks|devkit/references|hooks/devkit\.json"
+                   r"|skills/devkit-[A-Za-z0-9_.-]+|agents/devkit-[A-Za-z0-9_.-]+\.json)$")
+DEFAULT_SKILL_URI = "skill://~/.kiro/"
 
 
 class InstallError(Exception):
@@ -70,6 +77,9 @@ def _safe(root: str, rel: str) -> str:
     norm = os.path.normpath(rel)
     if norm == "." or norm.startswith(".." + os.sep) or norm == "..":
         raise InstallError("manifest entry %r is outside %s; nothing was changed" % (rel, root))
+    if norm != rel or not OWNED.match(rel):
+        raise InstallError("manifest entry %r is not a devkit-owned path; nothing was changed"
+                           % rel)
     return os.path.join(root, norm)
 
 
@@ -118,6 +128,27 @@ def place(src: str, dst: str, dev: bool) -> None:
         shutil.copy2(src, dst)
 
 
+def default_home() -> str:
+    return os.path.abspath(os.path.join(os.path.expanduser("~"), ".kiro"))
+
+
+def agent_for_home(src: str, root: str):
+    """Agent JSON text with skill://~/.kiro/ changed to root, or None when no change is needed
+    (root is ~/.kiro, or the agent has no such resource)."""
+    if root == default_home():
+        return None
+    with open(src, encoding="utf-8") as f:
+        data = json.load(f)
+    res = data.get("resources")
+    if not isinstance(res, list) or not any(
+            isinstance(x, str) and x.startswith(DEFAULT_SKILL_URI) for x in res):
+        return None
+    data["resources"] = ["skill://" + root + "/" + x[len(DEFAULT_SKILL_URI):]
+                         if isinstance(x, str) and x.startswith(DEFAULT_SKILL_URI) else x
+                         for x in res]
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
 def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     root = kiro_home()
     targets = kiro_targets(src)
@@ -142,7 +173,13 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     for rel, path in targets:
         dst = os.path.join(root, rel)
         remove(dst)
-        place(os.path.abspath(path), dst, dev)
+        text = agent_for_home(path, root) if rel.startswith("agents/") else None
+        if text is None:
+            place(os.path.abspath(path), dst, dev)
+        else:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write(text)
     write_manifest(root, "dev" if dev else "copy", src, new)
     return new
 

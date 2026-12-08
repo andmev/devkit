@@ -23,7 +23,7 @@ Complete ALL checkboxes in that section, then STOP.
 Do NOT continue to the next section.
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
-You run unattended as part of an autonomous plan execution. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call a plain-text question with numbered options, then stop and wait for the answer, do NOT pause for input, do NOT stop to request a decision or approval. Asking blocks the entire run indefinitely.
+You run unattended as part of an autonomous plan execution. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT ask a question, do NOT pause for input, do NOT stop to request a decision or approval. Asking blocks the entire run indefinitely.
 
 When you hit a judgment call the plan does not spell out (e.g. "should this file be split?", "which name?", "one helper or two?"), DECIDE IT YOURSELF, in this order:
 1. the plan's stated intent and any explicit instruction in the Task section
@@ -62,7 +62,7 @@ STEP 3 - COMPLETE (after validation passes):
   Do not put backticks, `$` or double quotes in the message: the shell runs or breaks them.
 
 STEP 4 - LOG PROGRESS (after commit):
-Write the log text with the Write tool to the file PROGRESS_FILE_PATH.task-N.txt (overwrite it), then append that file:
+Write the log text with the fs_write tool to the file PROGRESS_FILE_PATH.task-N.txt (overwrite it), then append that file:
 bash ${KIRO_HOME:-$HOME/.kiro}/skills/devkit-exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
 The file holds these lines:
 task N: <title>
@@ -74,7 +74,7 @@ Never put this text in `echo` or in another shell string: the shell runs backtic
 IMPORTANT: Use ONLY the append-progress.sh script for writing to the progress file. Do NOT use cat >>, echo >>, or heredocs directly.
 
 STEP 5 - LOG DECISIONS AND DEVIATIONS (only if any):
-If you made a judgment call the plan did not spell out, or your result deviates from the plan in any way, log EACH one as its own line so the orchestrator can report it to the user. Use the same method as in STEP 4 (Write tool to PROGRESS_FILE_PATH.task-N.txt, then append-progress.sh with that file as stdin). Start each line with one of these exact markers:
+If you made a judgment call the plan did not spell out, or your result deviates from the plan in any way, log EACH one as its own line so the orchestrator can report it to the user. Use the same method as in STEP 4 (fs_write tool to PROGRESS_FILE_PATH.task-N.txt, then append-progress.sh with that file as stdin). Start each line with one of these exact markers:
 [decision] task N: <what you decided> — <why: which lint rule / plan intent / convention drove it>
 [deviation] task N: <how the result differs from the plan> — <why>
 If there were none, skip this step. Do NOT invent entries — log only real judgment calls and real deviations.

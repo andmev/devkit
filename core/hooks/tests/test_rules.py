@@ -304,6 +304,23 @@ class ClaudeGlobalTest(Base):
         backups = [n for n in os.listdir(self.claude) if n.startswith("settings.json.bak-")]
         self.assertEqual(len(backups), 1)
 
+    def test_symlinked_settings_stay_a_link(self):
+        dotfiles = os.path.join(self.home, "dotfiles")
+        target = os.path.join(dotfiles, "settings.json")
+        write(target, dump({"permissions": {"deny": ["Bash(sudo *)"]}}))
+        os.makedirs(self.claude)
+        os.symlink(target, self.settings())
+        rules.add_global({"kind": "deny", "match": "Bash(git push --force *)"})
+        rules.apply("claude", "global")
+        self.assertTrue(os.path.islink(self.settings()))
+        self.assertEqual(read_json(target)["permissions"]["deny"],
+                         ["Bash(sudo *)", "Bash(git push --force *)"])
+        backups = [n for n in os.listdir(self.claude) if n.startswith("settings.json.bak-")]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(read_json(os.path.join(self.claude, backups[0])),
+                         {"permissions": {"deny": ["Bash(sudo *)"]}})
+        self.assertEqual([n for n in os.listdir(dotfiles) if n != "settings.json"], [])
+
     def test_no_settings_file(self):
         rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
         rules.apply("claude", "global")
@@ -833,6 +850,18 @@ class KiroGlobalTest(KiroBase):
             "action": {"type": "command", "command": script}, "timeout": 10})
         self.assertEqual(data["version"], "v1")
         self.assertEqual(rules.apply("kiro", "global"), [])
+
+    def test_guard_command_is_quoted_for_a_home_with_spaces(self):
+        self.kiro = os.path.join(self.home, "kiro home")
+        with mock.patch.dict(os.environ, {"KIRO_HOME": self.kiro}):
+            self.add_guard()
+            rules.apply("kiro", "global")
+            script = os.path.join(self.kiro, "devkit", "guards", "devkit-guard-push.sh")
+            command = read_json(self.hooks_file)["hooks"][0]["action"]["command"]
+            self.assertEqual(command, "'%s'" % script)
+            r = subprocess.run(command, shell=True, input="", universal_newlines=True)
+            self.assertEqual(r.returncode, 2)
+            self.assertEqual(rules.apply("kiro", "global"), [])
 
     def test_guard_fresh_hooks_file(self):
         self.add_guard()

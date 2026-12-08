@@ -85,8 +85,14 @@ not. Dropping an item decided against is the same operation with a different rea
 ## Briefing an item
 
 Both argument forms below put the same four things on screen before asking anything about an item, as
+{{if:claude}}
 ordinary output rather than inside the `{{ask}}`. The widget covers roughly five lines above
 itself, so the question text still names the item and carries the one-line reason for its recommendation.
+{{end}}
+{{if:kiro}}
+ordinary output rather than inside the question. The question text still names the item and carries
+the one-line reason for its recommendation.
+{{end}}
 
 - **Summary** — what the item is and why it was filed, in your own words, one or two sentences. Not the
   H1 restated and not the body pasted back.
@@ -109,7 +115,7 @@ the item's own account: the reasoning in a file goes stale the same way its `whe
 An argument that starts with `-` is option syntax, so a file whose name begins with `-` cannot be reached
 as a slug; `all.md` is still an ordinary slug and unaffected.
 
-1. Glob `<store>/backlog/*.md` and read every file in full. Keep `worth: no` items in the
+1. {{list_files}} `<store>/backlog/*.md` and read every file in full. Keep `worth: no` items in the
    walk: worth informs the recommendation, it does not filter the list.
 2. Before asking anything, verify every `where` and analyze each item's value, complexity, and blockers.
    Identify explicit blockers and relationships between items, ask about real prerequisites before their
@@ -144,7 +150,7 @@ instead of guessing at the nearest name.
 
 ## Reading and working the list
 
-1. Glob `<store>/backlog/*.md` and read each file's frontmatter and H1. If the directory
+1. {{list_files}} `<store>/backlog/*.md` and read each file's frontmatter and H1. If the directory
    does not exist, say so plainly and offer to start one — do not create it empty.
 2. **Verify before reporting.** `where` goes stale when a file is renamed or a line moves. For each item
    that has one, check the location still exists and still says what the item claims; report a stale item

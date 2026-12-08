@@ -204,7 +204,12 @@ behavior").
 
    ```markdown
    # Permissions
+{{if:claude}}
    Only the user changes this file. Claude and Codex obey it.
+{{end}}
+{{if:kiro}}
+   Only the user changes this file. Kiro CLI and Codex obey it.
+{{end}}
 
    - push to develop: deny
    - merge a PR: deny

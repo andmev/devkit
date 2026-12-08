@@ -131,7 +131,7 @@ class InstallTest(unittest.TestCase):
 
     def test_dev_makes_symlinks_into_checkout(self):
         self.ok("--dev")
-        cases = [("skills", SKILLS[0]), ("agents", AGENTS[0])]
+        cases = [("skills", SKILLS[0])]
         for folder, name in cases:
             p = self.k(folder, name)
             self.assertTrue(os.path.islink(p), p)
@@ -143,6 +143,31 @@ class InstallTest(unittest.TestCase):
                          os.path.realpath(os.path.join(KIRO_SRC, "hooks", "devkit.json")))
         with open(self.k("devkit", "install-manifest.json")) as f:
             self.assertEqual(json.load(f)["mode"], "dev")
+
+    def test_dev_links_agents_for_the_default_kiro_home(self):
+        env = dict(self.env)
+        env.pop("KIRO_HOME")
+        self.ok("--dev", env=env)
+        p = os.path.join(self.home, ".kiro", "agents", AGENTS[0])
+        self.assertTrue(os.path.islink(p), p)
+        self.assertEqual(os.path.realpath(p),
+                         os.path.realpath(os.path.join(KIRO_SRC, "agents", AGENTS[0])))
+
+    def test_agent_resources_follow_kiro_home(self):
+        for args in ((), ("--dev",)):
+            with self.subTest(args=args):
+                self.ok(*args)
+                for name in AGENTS:
+                    p = self.k("agents", name)
+                    self.assertFalse(os.path.islink(p), p)
+                    with open(p) as f:
+                        res = json.load(f)["resources"]
+                    with open(os.path.join(KIRO_SRC, "agents", name)) as f:
+                        src = json.load(f)
+                    self.assertIn("skill://" + os.path.abspath(self.kiro)
+                                  + "/skills/devkit-*/SKILL.md", res)
+                    self.assertFalse(any("~/.kiro" in x for x in res), res)
+                    self.assertEqual(len(res), len(src["resources"]))
 
     def test_switch_between_copy_and_dev(self):
         self.ok("--dev")
@@ -223,6 +248,26 @@ class InstallTest(unittest.TestCase):
         r = self.ok("--uninstall")
         self.assertIn("nothing", r.stdout)
         self.assertTrue(os.path.isdir(self.k("skills", "devkit-plan")))
+
+    def test_uninstall_refuses_entries_that_are_not_devkit_shapes(self):
+        self.ok()
+        os.makedirs(self.k("settings"), exist_ok=True)
+        with open(self.k("settings", "permissions.yaml"), "w") as f:
+            f.write("rules: []\n")
+        man = self.k("devkit", "install-manifest.json")
+        with open(man) as f:
+            good = json.load(f)
+        for bad in ("settings", "devkit", "hooks", "skills", "skills/other",
+                    "agents/devkit-x.md", "skills/devkit-plan/../../settings", "./settings"):
+            with self.subTest(entry=bad):
+                m = dict(good, paths=good["paths"] + [bad])
+                with open(man, "w") as f:
+                    json.dump(m, f)
+                r = self.run_install("--uninstall")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("not a devkit-owned path", r.stderr)
+                self.assertTrue(os.path.isfile(self.k("settings", "permissions.yaml")))
+                self.assertTrue(os.path.isfile(self.k("hooks", "devkit.json")))
 
     def test_uninstall_ignores_paths_outside_kiro_home(self):
         self.ok()
