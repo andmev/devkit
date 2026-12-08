@@ -12,13 +12,13 @@ Logs that it reads (read only; it never writes):
   project's sessions are the bucket of `--cwd` plus every session whose `session.json`
   `workspacePaths` is inside the project (a subfolder or any worktree); subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
-  Usage: credits from `usage_summary` (Kiro has no token counts). Kiro 3.9.0 writes a turn's
-  `usage_summary` only at the turn end: when the last `turn_start` of a main log has no
-  `usage_summary` yet (the run is live), usage is the credits of the completed turns plus
-  `completed_turns` and `pending` (KIRO_PENDING). When that turn already has `creditSplit`
-  records (`session_metadata`, live), it gets `current_turn_credits` (main + delegated, see
-  _kiro_split) and `current_turn_source: "creditSplit"` in place of `pending`. A sub-execution log has no usage_summary
-  (`usage: null`) and never gets `pending`. A subagent log is matched
+  Usage: credits from `usage_summary` (Kiro has no token counts), plus `usage.lines`: labelled
+  values that Kiro wrote, one per turn ("turn N: usage_summary ..."), for the stats report to
+  print verbatim. Kiro 3.9.0 writes a turn's `usage_summary` only at the turn end: when the
+  last `turn_start` of a main log has no `usage_summary` yet (the run is live), `lines` ends
+  with a "current turn" line: the `creditSplit` values of that turn (`session_metadata`, see
+  _kiro_split_text), else the KIRO_PENDING note. A sub-execution log has no live line, and
+  gives `usage: null` when it has no usage_summary. A subagent log is matched
   to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
   `subAgentName`, `explanation`) or an `invoke_sub_agent` tool call (`toolCallId`,
   `{name, prompt, explanation}`) - by that ID or else by the same first prompt: `agent_type` is the
@@ -42,9 +42,8 @@ Common record (a harness or a log without usage data gives `"usage": null`, not 
      "usage": null
               | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                  "output_tokens", "total_tokens"}          (claude)
-              | {"credits", "unit": "credit"}               (kiro; a live turn adds
-                 "completed_turns" and "pending", or "current_turn_credits" and
-                 "current_turn_source")
+              | {"credits", "unit": "credit"}               (kiro; "lines": labelled strings,
+                 one per turn, and a "current turn" line while a turn is live)
               | {"input_tokens", "output_tokens", "reasoning_tokens",
                  "cache_read_input_tokens", "cache_creation_input_tokens", "total_tokens",
                  "cost" (USD, when OpenCode stored it)}      (opencode)}

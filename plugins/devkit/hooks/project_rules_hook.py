@@ -418,11 +418,16 @@ def decide(event: dict, cwd: str) -> str:
         if not wide:
             return note
         m = rules._TOOL_RULE.match(rec["match"].strip())
+        op_text = op if isinstance(op, str) and op else "(none)"
+        if m and m.group(1) == "Read" and rec["kind"] != "deny":
+            return (" (the code operation %s matches this path Read %s rule by its file_path; "
+                    "use fs_write or str_replace for a file outside the rule)"
+                    % (op_text, rec["kind"]))
         kind = ("path Read deny rule (a Read deny also blocks writes)"
                 if m and m.group(1) == "Read" else "Edit/Write path rule")
         return (" (the code operation %s can change files beyond its file_path, so every %s "
                 "of the project applies; use fs_write or str_replace for a file outside the "
-                "rule)" % (op if isinstance(op, str) and op else "(none)", kind))
+                "rule)" % (op_text, kind))
     for rec in hits:
         if rec["kind"] == "deny":
             return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (

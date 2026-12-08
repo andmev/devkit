@@ -192,6 +192,17 @@ class DenyTest(Base):
                                  "Edit(/secret/**)", "Edit/Write path rule")
         self.assertNotIn("Read deny", err)
 
+    def test_code_write_message_names_a_read_ask_rule(self):
+        # a Read ask rule is named as an ask rule, not as a Read deny rule
+        self.set_rules("- setup rules: `Read(/src/**)` (ask)\n")
+        err = self.assertBlocked(self.repo, "code", {"operation": "rename_symbol",
+                                                     "file_path": "src/app.py"},
+                                 "Read(/src/**)", "(ask)", "path Read ask rule",
+                                 "by its file_path")
+        self.assertNotIn("Read deny", err)
+        self.assertNotIn("every path Read", err)
+        self.assertNotIn("Edit/Write path rule", err)
+
     def test_code_write_ignores_a_read_ask_rule_elsewhere(self):
         self.set_rules("- setup rules: `Read(/docs/**)` (ask)\n")
         self.assertAllowed(self.repo, "code", {"operation": "rename_symbol",
