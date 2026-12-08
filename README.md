@@ -106,7 +106,8 @@ not loaded by default. The agent reads the matching file when a task needs it.
 
 ```bash
 claude plugin validate . && claude plugin validate plugins/devkit
-python3 -m unittest discover -s plugins/devkit/hooks/tests
+python3 tools/build.py --harness claude   # the hook tests read the generated plugins/devkit
+python3 -m unittest discover -s core/hooks/tests
 shellcheck $(find . -name '*.sh' -not -path './.git/*')
 uv run --with pyyaml python3 .github/scripts/check-frontmatter.py .
 ```

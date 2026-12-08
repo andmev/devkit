@@ -42,7 +42,8 @@ jobs:
 
   hooks-py39:
     # Users run the hooks with the system python3, which is 3.9 on macOS.
-    runs-on: ubuntu-latest
+    # ubuntu-latest is 26.04 now, and setup-python has no CPython 3.9 build for it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 

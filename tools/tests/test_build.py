@@ -93,6 +93,16 @@ class HeaderTests(BuildCase):
         self.assertEqual(lines[0], "#!/bin/bash")
         self.assertTrue(lines[1].startswith("# GENERATED"))
 
+    def test_js_with_shebang_gets_slash_header(self):
+        text = build.add_header("#!/usr/bin/env node\nconsole.log(1)\n", "x/run.js", "src/x/run.js")
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "#!/usr/bin/env node")
+        self.assertTrue(lines[1].startswith("// GENERATED"))
+
+    def test_routing_guide_has_no_header(self):
+        text = "# devkit routing guide\n"
+        self.assertEqual(build.add_header(text, "references/routing.md", "src/references/routing.md"), text)
+
     def test_json_has_no_header(self):
         build.build(self.root, ["claude"])
         self.assertEqual(self.read("skills/demo/data.json"), '{"tool": "AskUserQuestion"}\n')
