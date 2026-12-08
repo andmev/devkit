@@ -790,10 +790,18 @@ _TOOL_RULE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$", re.S)
 # matcher does not choose. IDs: https://kiro.dev/docs/tools/ and the V3 write matcher
 # ^(fs_write|fs_append|str_replace|delete_file)$ (https://kiro.dev/docs/cli/v3/migration-guide.md).
 # fs_append and delete_file change a file too: an Edit or a Write guard covers them (fail
-# toward blocking). Other IDs (and MCP tools) pass to the guard as they are.
+# toward blocking). `code` (CLI; https://kiro.dev/docs/tools/code-intelligence/) reads code
+# and also changes files (AST pattern rewrite, LSP rename/format): it is in both the `read`
+# and the `write` tool tags (https://kiro.dev/docs/tools/), so it gets the write names and
+# Read. createHook writes a hook file: Write. control_bash_process / control_pwsh_process
+# (IDE) start processes: Bash. Other IDs (and MCP tools) pass to the guard as they are.
+# KIRO_WRITING_TOOLS in core/hooks/tests/test_rules.py lists every documented ID that can
+# change files or run commands; a missing one fails that test.
 KIRO_TOOLS = (
     ("execute_bash", ("Bash",)),
     ("execute_pwsh", ("Bash",)),
+    ("control_bash_process", ("Bash",)),
+    ("control_pwsh_process", ("Bash",)),
     ("read_file", ("Read",)),
     ("list_directory", ("Read",)),
     ("file_search", ("Glob",)),
@@ -802,6 +810,8 @@ KIRO_TOOLS = (
     ("fs_append", ("Write", "Edit", "MultiEdit")),
     ("str_replace", ("Edit", "MultiEdit")),
     ("delete_file", ("Write", "Edit", "MultiEdit")),
+    ("code", ("Edit", "Write", "MultiEdit", "Read")),
+    ("createHook", ("Write",)),
     ("web_fetch", ("WebFetch",)),
     ("remote_web_search", ("WebSearch",)),
     ("invoke_sub_agent", ("Agent", "Task")),
