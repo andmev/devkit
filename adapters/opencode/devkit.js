@@ -281,12 +281,25 @@ function gitRoot(dir, stop) {
 
 const GIT_TIMEOUT_MS = 5000
 
+/** The git dir that the .git file of a worktree root names (absolute), or undefined (a .git
+ * folder, no .git entry, no gitdir line). */
+function gitdirOf(top) {
+  try {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(join(top, ".git"), "utf8"))
+    return m ? (isAbsolute(m[1]) ? m[1] : join(top, m[1])) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The roots of the git worktree that holds `dir`: {top, main} (realpaths; main is the main
  * checkout, the parent of --git-common-dir, as devkitlib.main_worktree_root), or undefined when
  * `dir` is not in a git worktree. Throws when git cannot answer. */
 export function gitWorktreeRoots(dir, git = "git") {
-  if (!gitRoot(dir, sep)) return undefined // no .git entry at or above: not in git
-  const r = spawnSync(git, ["-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
+  const near = gitRoot(dir, sep)
+  if (!near) return undefined // no .git entry at or above: not in git
+  // git runs in the folder of that .git entry: `dir` may be a file or a path that does not exist.
+  const r = spawnSync(git, ["-C", near, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
     encoding: "utf8",
     timeout: GIT_TIMEOUT_MS,
     stdio: ["ignore", "pipe", "pipe"],
@@ -299,17 +312,28 @@ export function gitWorktreeRoots(dir, git = "git") {
 }
 
 /** The project rules with the keys of linked git worktrees outside their main checkout. A
- * folder in `dirs` that no key contains is mapped to its main checkout (roots(dir): {top, main}
- * or undefined); when that checkout is a key, its rules also apply under the worktree root, so
- * rule paths are relative to the worktree root (as project_rules_hook.py does for Kiro). A
- * git error throws only while some key has rules (fail toward blocking). */
+ * folder or file path in `dirs` is mapped to its main checkout (roots(dir): {top, main} or
+ * undefined); when that checkout is a key, its rules also apply under the worktree root, so
+ * rule paths are relative to the worktree root (as project_rules_hook.py does for Kiro). A path
+ * inside a key is skipped unless its nearest .git entry is strictly inside that key (a worktree
+ * of another project in that checkout). A git error throws only while some key has rules (fail
+ * toward blocking). */
 export function worktreeProjects(projects, dirs, roots) {
   const keys = Object.keys(projects ?? {}).filter((k) => projects[k]?.permissions?.length)
   if (!keys.length) return projects
   let out = projects
   for (const dir of dirs) {
     const realDir = realish(dir)
-    if (keys.some((k) => inside(realDir, k))) continue
+    if (keys.some((k) => inside(realDir, k))) {
+      // A nested worktree whose git dir is in <key>/.git is the key's own (exec Case B): the
+      // key's rules already apply there. Any other nested .git entry is asked to git.
+      const near = gitRoot(realDir, sep)
+      const own = (k) => {
+        const gd = gitdirOf(near)
+        return gd !== undefined && inside(realish(gd), join(k, ".git"))
+      }
+      if (!near || !keys.some((k) => near !== k && inside(near, k) && !own(k))) continue
+    }
     let found
     try {
       found = roots(realDir)
@@ -319,8 +343,9 @@ export function worktreeProjects(projects, dirs, roots) {
       )
     }
     if (!found || found.top === found.main || !projects[found.main]?.permissions?.length) continue
+    if (out[found.top]?.permissions?.length) continue // the worktree root has its own rules
     if (out === projects) out = { ...projects }
-    out[found.top] ??= projects[found.main]
+    out[found.top] = projects[found.main]
   }
   return out
 }
@@ -1326,15 +1351,35 @@ export function createPlugin(options = {}) {
       const hook = (script) => [join(root, "hooks", script), "--harness", "opencode"]
       const gitProgram = options.git ?? "git"
 
-      // The worktree roots of each folder, cached per folder (a git call blocks the event loop
-      // briefly; a failed call is not cached and is tried again).
+      // The worktree roots of each path, cached by the folder of its nearest .git entry (a git
+      // call blocks the event loop briefly). Only a linked worktree is cached, with the text of
+      // its .git file; a cached entry is used only while that file is unchanged and the git dir
+      // that it names exists (git worktree remove or add changes it). "Not a linked worktree"
+      // and a failed call are never cached, so a folder that becomes a worktree later is seen.
       const worktreeRoots = new Map()
+      const dotGit = (top) => {
+        try {
+          const gd = gitdirOf(top)
+          if (gd === undefined) return undefined
+          statSync(gd)
+          return readFileSync(join(top, ".git"), "utf8")
+        } catch {
+          return undefined // a .git folder (main checkout), no entry or a missing git dir
+        }
+      }
       const rootsOf = (dir) => {
-        if (!worktreeRoots.has(dir)) {
-          worktreeRoots.set(dir, gitWorktreeRoots(dir, gitProgram))
+        const near = gitRoot(dir, sep)
+        if (!near) return undefined
+        const hit = worktreeRoots.get(near)
+        if (hit && dotGit(near) === hit.text) return hit.roots
+        worktreeRoots.delete(near)
+        const roots = gitWorktreeRoots(near, gitProgram)
+        const text = roots && roots.top !== roots.main && roots.top === near ? dotGit(near) : undefined
+        if (text !== undefined) {
+          worktreeRoots.set(near, { roots, text })
           while (worktreeRoots.size > SESSION_CACHE_MAX) worktreeRoots.delete(worktreeRoots.keys().next().value)
         }
-        return worktreeRoots.get(dir)
+        return roots
       }
       /** The project rules for these folders, with linked worktrees outside the root mapped. */
       const projectsFor = (rules, dirs) => worktreeProjects(rules.projects, dirs, rootsOf)
@@ -1450,7 +1495,12 @@ export function createPlugin(options = {}) {
         if (!COVERED_TOOLS.has(e.tool)) return
         const places = toolPlaces(e)
         const dirs = [directory, ...places.dirs.filter((d) => d !== directory)]
-        const projects = projectsFor(rules, dirs)
+        // The target files and search folders map worktrees too: /wt/.env from a session
+        // elsewhere must meet the rules of the main checkout of /wt.
+        const targets = dirs.flatMap((d) =>
+          permissionTargets(e.tool, e.input, d).flatMap((t) => (t.path ?? t.search?.dir) ?? []),
+        )
+        const projects = projectsFor(rules, [...new Set([...dirs, ...targets])])
         let decision
         let scope = "project"
         if (places.machine) decision = machineShellDecision(projects, rules.global, places.machine, directory)
@@ -1543,7 +1593,11 @@ export function createPlugin(options = {}) {
       const readEvaluation = (e) => {
         try {
           const rules = loadRules(rulesPath)
-          const projects = projectsFor(rules, [directory])
+          const paths = (e.resources ?? [])
+            .map(String)
+            .filter((t) => !t.startsWith("skill://"))
+            .flatMap((t) => pathForms(t, directory).abs)
+          const projects = projectsFor(rules, [directory, ...paths])
           let ask
           for (const resource of e.resources ?? []) {
             const text = String(resource)

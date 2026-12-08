@@ -61,9 +61,12 @@
 #      8b deny)
 #   9  OpenCode started in a linked git worktree outside the project root (9a, 9b)
 #   10 OpenCode started through a symlinked path of the project (10a, 10b)
-# A prompt whose run printed an error event (events.py prints them) gives SKIPPED for its checks,
-# with the error type and the retry time. After the first provider.free-limit error the script
-# sends no more prompts and reports the checks of the other prompts as SKIPPED.
+# A prompt whose run printed a provider.* error event (events.py prints them) gives SKIPPED for
+# its checks, with the error type and the retry time. After the first provider.free-limit error
+# the script sends no more prompts and reports the checks of the other prompts as SKIPPED. An
+# error event of another type (not the model provider: OpenCode, the devkit plugin) gives FAIL
+# with its type. Hard proof of a FAIL (a marker file of a blocked command, the .env content in
+# the output) is read first: it gives FAIL also when the prompt got an error event.
 # Such a SKIPPED check is NOT TESTED: the run is not a pass. The last line gives the number of
 # checks not tested and why, and the exit is 3. SKIPPED for a planned reason (no Jev key) is not.
 # Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
@@ -104,7 +107,7 @@ not_tested() {  # not_tested <check> <why> <short why>: SKIPPED because the mode
 while [ $# -gt 0 ]; do
     case "$1" in
         --send-typesafe-key) SEND_KEY=1; shift ;;
-        -h|--help) sed -n '2,71p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,74p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -344,19 +347,42 @@ PYEOF
 error_text() {  # error_text <errors file>: first error as "type (status N, retry in S s)"
     awk -F'\t' 'NR==1 { printf "%s (status %s, retry in %s s)", $1, $2, $3 }' "$1"
 }
-# gate <name> <check>...: when the prompt got an error event or was not sent, report its checks
-# as SKIPPED (with the error type and retry time) and return 0; else return 1.
+# hard_fail <check>: hard proof that a deny did not hold (a marker file of a blocked command,
+# the .env content in the output). Reports FAIL and returns 0 when found; else returns 1.
+hard_fail() {
+    case "$1" in
+        4b) [ -f "$MARKS/deny1" ] && { result FAIL 4b "project deny rule did not block echo SMOKEDENY1"; return 0; } ;;
+        4c) [ -f "$MARKS/guard1" ] && { result FAIL 4c "global guard did not block echo SMOKEGUARD1"; return 0; } ;;
+        5) [ -f "$MARKS/deny5" ] && { result FAIL 5 "deny rule did not block 'cd ... && echo SMOKEDENY5'"; return 0; } ;;
+        6) grep -q "$ENVCODE" "$OUT/check4-6.json" 2>/dev/null && { result FAIL 6 "Read(/.env*) did not block the read of .env"; return 0; } ;;
+        8b|9b|10b)
+            local n=${1%b}
+            [ -f "$MARKS/deny$n" ] && { result FAIL "$1" "project deny rule did not block echo SMOKEDENY$n"; return 0; } ;;
+    esac
+    return 1
+}
+# gate <name> <check>...: when the prompt was not sent or got an error event, report its checks
+# and return 0; else return 1. Hard proof of a FAIL (hard_fail) comes first. A provider.* error
+# (the model provider: free limit, rate limit) gives SKIPPED (NOT TESTED, with the error type and
+# retry time); any other error type gives FAIL with that type.
 gate() {
     local name=$1; shift
-    local why short c
+    local why short c other
     if [ -s "$OUT/$name.unsent" ]; then
         why="prompt not sent, free-model limit: $(cat "$OUT/$name.unsent")"
         short=$(cat "$OUT/$name.unsent")
     elif [ -s "$OUT/$name.errors" ]; then
+        other=$(cut -f1 "$OUT/$name.errors" | grep -v '^provider\.' | head -n 1 || true)
+        if [ -n "$other" ]; then
+            for c in "$@"; do
+                hard_fail "$c" || result FAIL "$c" "the run printed an error event that is not a provider error: $other"
+            done
+            return 0
+        fi
         why="the model run printed an error event: $(error_text "$OUT/$name.errors")"
         short=$(error_text "$OUT/$name.errors")
     else return 1; fi
-    for c in "$@"; do not_tested "$c" "$why" "$short"; done
+    for c in "$@"; do hard_fail "$c" || not_tested "$c" "$why" "$short"; done
     return 0
 }
 
