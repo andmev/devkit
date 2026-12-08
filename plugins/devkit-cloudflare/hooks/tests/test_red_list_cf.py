@@ -836,6 +836,72 @@ class SharedAnalyzerTest(ProjectCase):
         self.assert_ask("eval " * 12 + "'npm run deploy:dev'")
 
 
+class ReviewFindings3Test(ProjectCase):
+    """External review ext-findings-klf-3: eval and shell options, shell files with cd, pnpm
+    scripts that win over a built-in, pre/post scripts per package manager."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "release": "vite build"}}))
+        self.write("app/package.json", json.dumps({"name": "app", "scripts": {
+            "release": "wrangler deploy --env production"}}))
+
+    def test_eval_and_shell_options(self):
+        self.assert_deny('eval "cd app"; npm run release')
+        self.assert_deny("eval -- 'cd app'; npm run release")
+        self.assert_deny("bash --rcfile /dev/null -c 'cd app && npm run release'")
+        self.assert_deny("bash --norc -eo pipefail -c 'npm --prefix app run release'")
+        self.assert_allow("bash -c 'cd app'; npm run release")   # a child shell: cd stays there
+
+    def test_shell_file_keeps_cd(self):
+        self.write("check.sh", "#!/bin/sh\nset -e\ncd app\nnpm run release\n")
+        self.assert_deny("sh check.sh")
+        self.write("check.sh", "#!/bin/sh\n(cd app && npm test)\nnpm run release\n")
+        self.assert_allow("sh check.sh")
+        self.write("check.sh", "#!/bin/sh\ncd app\ncd ..\nnpm run release\n")
+        self.assert_allow("sh check.sh")
+
+    def test_pnpm_script_wins_over_builtin(self):
+        # https://pnpm.io/scripts#built-in-command-and-script-name-conflicts
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "deploy": "wrangler deploy --env production", "clean": "wrangler delete"}}))
+        self.assert_deny("pnpm deploy")
+        self.assert_deny("pnpm run deploy")
+        self.assert_deny("pnpm clean")
+        self.write("package.json", json.dumps({"name": "root", "scripts": {"build": "vite"}}))
+        self.assert_allow("pnpm deploy --filter app out")   # the built-in: no script of that name
+        self.assert_allow("pnpm rebuild")
+
+    def test_pre_post_scripts_per_package_manager(self):
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "build": "vite build", "prebuild": "wrangler deploy --env production"}}))
+        self.assert_deny("npm run build")
+        self.assert_deny("pnpm build")
+        self.assert_deny("bun run build")
+        self.assert_deny("yarn build")                 # no Yarn version found: Yarn 1 runs them
+        self.write(".yarnrc.yml", "nodeLinker: node-modules\n")
+        self.assert_allow("yarn build")                # Yarn Berry has no pre/post scripts
+        self.assert_allow("yarn run build")
+        os.remove(os.path.join(self.root, ".yarnrc.yml"))
+        self.write("package.json", json.dumps({"name": "root", "packageManager": "yarn@4.5.0",
+                                               "scripts": {"build": "vite build",
+                                                           "prebuild": "wrangler deploy --env production"}}))
+        self.assert_allow("yarn build")
+        self.write("package.json", json.dumps({"name": "root", "packageManager": "yarn@1.22.22",
+                                               "scripts": {"build": "vite build",
+                                                           "prebuild": "wrangler deploy --env production"}}))
+        self.assert_deny("yarn build")
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "build": "vite build", "prebuild": "wrangler deploy --env production"}}))
+        self.write(".npmrc", "enable-pre-post-scripts=false\n")
+        self.assert_allow("pnpm build")
+        self.assert_deny("npm run build")              # npm always runs them
+        os.remove(os.path.join(self.root, ".npmrc"))
+        self.write("pnpm-workspace.yaml", "packages:\n  - app\nenablePrePostScripts: false\n")
+        self.assert_allow("pnpm build")
+
+
 class UnreadablePackageTest(ProjectCase):
     def test_no_package_json(self):
         for cmd in ["npm run deploy:main", "pnpm deploy:prod", "bun run rollback:production"]:

@@ -32,7 +32,11 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    levels matches every Bash rule with a pattern too. Read/Edit/Write path rules against the file path: `/x` is
    relative to the git top level of the event cwd and to the main checkout, `//x` is absolute,
    `~/x` is below HOME, any other pattern matches at any depth below those roots. A path-scoped
-   Read deny also blocks writes (as the Kiro renderer does). WebFetch(domain:x), bare tool
+   Read deny also blocks writes (as the Kiro renderer does). A path-scoped Read rule tests
+   every path input of a read-class tool (read_file, list_directory, file_search,
+   grep_search, code: folders, files, operations[].path, include globs and the Glob pattern;
+   a folder also stands for the files below it, a glob blocks when it can select a file of
+   the rule); a read-class call without any path input matches (devkit cannot see the reads). WebFetch(domain:x), bare tool
    names and mcp__ names are supported; other forms are skipped, as the Kiro renderer reports
    them.
 5. A deny match: exit 2. An ask match: Kiro hooks cannot ask, so exit 2 with a message that
@@ -47,6 +51,7 @@ Exit 0: allowed. Exit 2: blocked, the reason on stderr.
 
 Python 3.9, standard library only.
 """
+import fnmatch
 import json
 import os
 import re
@@ -181,6 +186,103 @@ def path_matches(pattern: str, path: str, roots: list) -> bool:
     return any(_glob_regex(g).fullmatch(p) for g in globs for p in paths)
 
 
+# Path inputs of the read-class tools (read_file, list_directory, file_search, grep_search,
+# code; KIRO_TOOLS in rules.py). Kiro does not publish their input schemas
+# (https://kiro.dev/docs/tools/), so devkit reads every common key: folders and files, and
+# glob patterns relative to them (grep include patterns; the pattern of a Glob tool).
+_PATH_KEYS = ("file_path", "path", "paths", "filePath", "file", "files", "filename", "dir",
+              "dir_path", "dirPath", "directory", "folder", "cwd", "root", "target_directory",
+              "targetDirectory", "targetFile", "uri")
+_GLOB_KEYS = ("include", "includes", "include_pattern", "includePattern", "glob", "globPattern",
+              "file_pattern", "filePattern")
+_GLOB_TOOL_KEYS = ("pattern", "patterns", "query")    # a path glob for Glob (file_search) only
+_WILD = re.compile(r"[*?\[{]")
+_PROBE = "\x01devkit-probe"
+
+
+def _strings(value) -> list:
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, str) and v]
+    return []
+
+
+def read_targets(names: list, tool_input: dict, cwd: str):
+    """[(absolute path or glob, is_glob)] that a read-class call reads, or None when it has
+    no path input (it reads below a folder that devkit cannot see)."""
+    bases, globs = [], []
+    items = [tool_input] + [op for op in (tool_input.get("operations") or [])
+                            if isinstance(op, dict)] if isinstance(
+        tool_input.get("operations"), list) else [tool_input]
+    for item in items:
+        for key in _PATH_KEYS:
+            bases += _strings(item.get(key))
+        for key in _GLOB_KEYS + (_GLOB_TOOL_KEYS if "Glob" in names else ()):
+            globs += _strings(item.get(key))
+    if not bases and not globs:
+        return None
+    base = cwd if os.path.isabs(cwd or "") else os.getcwd()
+
+    def absolute(p, root):
+        p = os.path.expanduser(p[7:] if p.startswith("file://") else p)
+        return os.path.normpath(os.path.join(root, p))
+
+    bases = [absolute(b, base) for b in bases]
+    out = []
+    for b in bases:
+        wild = bool(_WILD.search(b))
+        # a folder: the files below it (the probe name matches only a pattern that covers
+        # every name below the folder, such as /secret/**)
+        out += [(b, wild), (os.path.join(b, _PROBE), wild)]
+    for g in globs:
+        out += [(absolute(g, b), True) for b in (bases or [base])]
+    return out
+
+
+def _segment_overlap(a: str, b: str) -> bool:
+    wa, wb = bool(_WILD.search(a)), bool(_WILD.search(b))
+    if not wa and not wb:
+        return a == b
+    if wa and wb:
+        return True                          # two patterns: assume they meet
+    return fnmatch.fnmatchcase(b, a) if wa else fnmatch.fnmatchcase(a, b)
+
+
+def _overlap(deny: tuple, glob: tuple, memo: dict) -> bool:
+    """True if a path can match the glob and lie at or below a match of the deny glob."""
+    key = (len(deny), len(glob))
+    if key in memo:
+        return memo[key]
+    memo[key] = False
+    if not deny:
+        result = True                        # the denied folder covers everything below it
+    elif deny[0] == "**":
+        result = _overlap(deny[1:], glob, memo) or (bool(glob) and _overlap(deny, glob[1:], memo))
+    elif not glob:
+        result = False
+    elif glob[0] == "**":
+        result = _overlap(deny, glob[1:], memo) or _overlap(deny[1:], glob, memo)
+    else:
+        result = _segment_overlap(deny[0], glob[0]) and _overlap(deny[1:], glob[1:], memo)
+    memo[key] = result
+    return result
+
+
+def glob_overlaps(pattern: str, glob: str, roots: list) -> bool:
+    """True if a file that the path glob selects can match the path rule pattern."""
+    rule = rules._kiro_path(pattern.strip())
+    if rule.startswith("/"):
+        denies = [rule]
+    elif rule.startswith("~"):
+        denies = [os.path.expanduser(rule)]
+    else:
+        denies = [os.path.join(r, rule) for r in roots]
+    globs = {os.path.normpath(glob), os.path.realpath(glob)}
+    return any(_overlap(tuple(d.strip("/").split("/")), tuple(g.strip("/").split("/")), {})
+               for d in denies for g in globs)
+
+
 # ---- one rule -------------------------------------------------------------------------
 
 _READ_NAMES = {"Read", "Glob", "Grep"}
@@ -192,7 +294,7 @@ def _host(url: str) -> str:
     return m.group(1).lower() if m else ""
 
 
-def rule_matches(rec: dict, names: list, tool_input: dict, roots: list) -> bool:
+def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str = "") -> bool:
     match = rec["match"].strip()
     if "(" not in match and (match.startswith("mcp__") or "*" in match):
         # a tool name glob (deny and ask rules): it matches the full tool name; an MCP server
@@ -220,6 +322,13 @@ def rule_matches(rec: dict, names: list, tool_input: dict, roots: list) -> bool:
             return False
         if arg is None:
             return True
+        if tool == "Read" and covered & _READ_NAMES & set(names):
+            # a read-class tool: every path input; none at all = devkit cannot see the reads
+            targets = read_targets(names, tool_input, cwd)
+            if targets is None:
+                return True
+            return any(glob_overlaps(arg, t, roots) if is_glob else path_matches(arg, t, roots)
+                       for t, is_glob in targets)
         path = tool_input.get("file_path")
         return isinstance(path, str) and os.path.isabs(path) and path_matches(arg, path, roots)
     if tool == "WebFetch":
@@ -280,7 +389,7 @@ def decide(event: dict, cwd: str) -> str:
     main_root = devkitlib.main_worktree_root(cwd)
     roots = [r for r in dict.fromkeys((devkitlib.git_toplevel(cwd), main_root)) if r]
     source = os.path.join(folder, "project.md")
-    hits = [r for r in records if rule_matches(r, names, tool_input, roots)]
+    hits = [r for r in records if rule_matches(r, names, tool_input, roots, cwd)]
     command = tool_input.get("command")
     note = ""
     why = opaque_reason(command) if "Bash" in names and isinstance(command, str) else ""

@@ -107,6 +107,35 @@ class DenyTest(Base):
         self.assertAllowed(self.sub, "read_file", {"path": os.path.join(self.repo, "app.py")})
         self.assertAllowed(self.sub, "read_file", {"path": os.path.join(self.tmp, ".env")})
 
+    def test_read_deny_covers_search_tools(self):
+        # ext-findings-klf-3: grep_search / file_search over a denied folder
+        with open(os.path.join(self.folder, "project.md"), "a") as f:
+            f.write("- learn rules: `Read(/secret/**)` (deny)\n")
+        secret = os.path.join(self.repo, "secret")
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "key", "path": "secret"})
+        self.assertBlocked(self.sub, "grep_search", {"pattern": "key", "path": secret})
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "key", "include": "secret/**"})
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "k", "path": ".",
+                                                      "include": "secre?/**/*.txt"})
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "k", "include": "**/*.env*"})
+        self.assertBlocked(self.repo, "file_search", {"pattern": "secret/**"})
+        self.assertBlocked(self.repo, "file_search", {"pattern": "**/*", "path": "secret"})
+        self.assertBlocked(self.repo, "list_directory", {"path": "secret"})
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "k", "paths": ["src", secret]})
+        self.assertBlocked(self.repo, "read_file",
+                           {"operations": [{"mode": "Line", "path": "secret/a.txt"}]})
+        self.assertBlocked(self.repo, "code", {"operation": "search_symbols",
+                                               "path": "secret/a.py"})
+        # a read-class tool without any path input: devkit cannot see what it reads
+        self.assertBlocked(self.repo, "grep_search", {"pattern": "key"}, "(deny)")
+        self.assertBlocked(self.repo, "list_directory", {})
+        # searches that cannot reach a denied file
+        self.assertAllowed(self.repo, "grep_search", {"pattern": "secret", "path": "src"})
+        self.assertAllowed(self.repo, "grep_search", {"pattern": "k", "path": "src",
+                                                      "include": "*.py"})
+        self.assertAllowed(self.repo, "file_search", {"pattern": "src/**/*.py"})
+        self.assertAllowed(self.repo, "list_directory", {"path": "src"})
+
     def test_edit_deny_covers_writes_only(self):
         self.assertBlocked(self.sub, "fs_write", {"path": "../secret/a.txt", "text": "x"})
         self.assertBlocked(self.sub, "delete_file", {"targetFile": "../secret/a.txt"})

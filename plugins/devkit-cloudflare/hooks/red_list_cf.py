@@ -161,6 +161,9 @@ _BUILTINS = {"install", "i", "add", "a", "remove", "rm", "uninstall", "update", 
              "env", "setup", "store", "pm", "set", "constraints", "dedupe", "explain", "node",
              "plugin", "npm", "unplug", "workspace", "workspaces", "global", "licenses", "owner",
              "tag", "team", "search", "stage", "sdks", "autoclean", "check", "policies"}
+# pnpm runs a same-named script instead of these built-ins (https://pnpm.io/scripts,
+# "Built-in command and script name conflicts"); with no such script the built-in runs.
+PNPM_SCRIPT_FIRST = {"clean", "purge", "setup", "deploy", "rebuild", "rb", "tasks"}
 BUILTINS = {"npm": set(),
             "pnpm": _BUILTINS | {"deploy", "fetch", "server", "doctor", "approve-builds",
                                  "self-update", "ci", "clean", "cat-file", "cat-index", "find-hash"},
@@ -474,8 +477,10 @@ def red_list_reason(pos: list, values: dict, remote: bool) -> str:
     return ""
 
 
-def check_command(command: str, cwd: str = "", depth: int = 0, skip_wrangler: bool = False) -> str:
-    """Return the deny reason for a command, or "". skip_wrangler: stages 1 and 2 were done."""
+def check_command(command: str, cwd: str = "", depth: int = 0, skip_wrangler: bool = False,
+                  indirect: bool = True) -> str:
+    """Return the deny reason for a command, or "". skip_wrangler: stages 1 and 2 were done.
+    indirect False: no stage 4 (the caller checks scripts and files of a larger text)."""
     reason = "" if skip_wrangler else check_wrangler(command)
     if reason:
         return reason
@@ -487,7 +492,7 @@ def check_command(command: str, cwd: str = "", depth: int = 0, skip_wrangler: bo
     if reason:
         return reason
     reason = unresolved_parts(an, text)
-    if reason:
+    if reason or not indirect:
         return reason
     return indirect_reason(an, cwd, depth)
 
@@ -686,7 +691,7 @@ def package_dirs(cwd: str, call) -> list:
     --cwd folder, a workspace selector that names packages) gives only those packages. Else:
     the nearest package above the cwd and the git root, plus every package for a selection of
     all workspaces or a selector that the guard cannot resolve."""
-    _, _, extra, selectors, every = call
+    _, _, extra, selectors, every = call[:5]
     if not cwd or not os.path.isabs(cwd):
         return []
     root = git_root(cwd)
@@ -756,7 +761,7 @@ def pm_call(words: list):
     run <script> [script flags]"; https://yarnpkg.com/cli/run)."""
     pm = prog(words[0])
     value_opts = PM_VALUE_OPTIONS[pm]
-    dirs, selectors = [], []
+    dirs, selectors, builtin = [], [], False
     i, every = pm_options(words, 1, value_opts, dirs, selectors)
     if i >= len(words):
         return None
@@ -778,6 +783,8 @@ def pm_call(words: list):
         script, args = after[j], after[j + 1:]
     elif first in LIFECYCLE[pm]:
         script, args = LIFECYCLE[pm][first], after
+    elif pm == "pnpm" and first in PNPM_SCRIPT_FIRST:
+        script, args, builtin = first, after, True
     elif pm != "npm" and first not in BUILTINS[pm] and not first.startswith("-"):
         script, args = first, after
     else:
@@ -801,11 +808,60 @@ def pm_call(words: list):
         args = kept
     elif args and args[0] == "--":
         args = args[1:]
-    return script, args, dirs, selectors, every
+    return script, args, dirs, selectors, every, builtin
 
 
-def script_names(script: str) -> list:
-    return ["pre" + script, script, "post" + script]
+def _nearest(d: str, find):
+    """The first non-None find(folder) from d up to its git root (or the file system root)."""
+    root = git_root(d)
+    while True:
+        found = find(d)
+        if found is not None:
+            return found
+        parent = os.path.dirname(d)
+        if parent == d or d == root:
+            return None
+        d = parent
+
+
+PNPM_PRE_POST_NPMRC = re.compile(r"^\s*enable-pre-post-scripts\s*=\s*(\S+)", re.M)
+PNPM_PRE_POST_YAML = re.compile(r"^enablePrePostScripts\s*:\s*(\S+)", re.M)
+
+
+def runs_pre_post(pm: str, d: str) -> bool:
+    """True if the package manager runs pre<script> and post<script> for a script in d.
+    npm: yes (https://docs.npmjs.com/cli/v11/using-npm/scripts#pre--post-scripts). bun: yes
+    (https://bun.com/docs/cli/run, "bun run clean runs preclean and postclean"). pnpm: yes
+    unless enablePrePostScripts is false (default true, https://pnpm.io/settings/other#
+    enableprepostscripts; .npmrc enable-pre-post-scripts or pnpm-workspace.yaml). Yarn 2+
+    (Berry): no (https://yarnpkg.com/advanced/lifecycle-scripts); Yarn 1: yes
+    (https://classic.yarnpkg.com/lang/en/docs/cli/run/). Yarn is Berry when packageManager
+    names yarn@2 or later or a .yarnrc.yml exists; an unknown version counts as Yarn 1
+    (fail toward blocking)."""
+    if pm == "pnpm":
+        def setting(folder):
+            for name, rx in ((".npmrc", PNPM_PRE_POST_NPMRC), ("pnpm-workspace.yaml", PNPM_PRE_POST_YAML)):
+                m = rx.search(read_text(os.path.join(folder, name)))
+                if m:
+                    return m.group(1).strip("'\"").lower() not in FALSE_VALUES
+            return None
+        found = _nearest(d, setting)
+        return True if found is None else found
+    if pm == "yarn":
+        def berry(folder):
+            manager = (read_json(os.path.join(folder, "package.json")) or {}).get("packageManager")
+            m = re.match(r"yarn@(\d+)", manager) if isinstance(manager, str) else None
+            if m:
+                return int(m.group(1)) >= 2
+            return True if os.path.isfile(os.path.join(folder, ".yarnrc.yml")) else None
+        return not _nearest(d, berry)
+    return True
+
+
+def script_names(pm: str, script: str, d: str) -> list:
+    if runs_pre_post(pm, d):
+        return ["pre" + script, script, "post" + script]
+    return [script]
 
 
 def find_scripts(call, cwd: str):
@@ -830,7 +886,7 @@ def script_reason(pm: str, call, cwd: str, depth: int) -> str:
             continue   # a cycle: this script is already being checked
         STATE["active"].add(key)
         try:
-            for name in script_names(script):
+            for name in script_names(pm, script, d):
                 body = scripts.get(name)
                 if not isinstance(body, str):
                     continue
@@ -851,6 +907,8 @@ def script_reason(pm: str, call, cwd: str, depth: int) -> str:
                     return "%s via %s" % (reason, label)
         finally:
             STATE["active"].discard(key)
+    if not found and call[5]:
+        return ""     # pnpm: no script of this name, so the built-in command runs
     if deploy_named(script) and STATE["clean_deploys"] == before:
         why = ("it does not run a non-production wrangler deploy that the guard can read" if found
                else "no readable package.json has this script")
@@ -1154,10 +1212,15 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
                 cmd = " ".join(next(g for g in m.groups() if g is not None) for m in LITERAL.finditer(line))
             if not cmd.strip():
                 continue
-            reason = check_command(cmd, cwd, depth + 1)
+            reason = check_command(cmd, cwd, depth + 1, indirect=not shell)
             if reason and not shell and ENV_NO_VALUE.search(cmd):
                 # `--env` without a literal value: the code sets the env at run time
                 reason = unresolved("%s: a wrangler call whose --env is set at run time" % label)
+            if reason:
+                return "%s in %s" % (reason, label)
+        if shell:
+            # package scripts and files of the whole file: a `cd` changes later lines
+            reason = indirect_reason(analysis(code), cwd, depth + 1)
             if reason:
                 return "%s in %s" % (reason, label)
     finally:

@@ -5,7 +5,8 @@ One analyzer for the devkit hooks that read shell commands (core/hooks/project_r
 and a generated copy in plugins/devkit-cloudflare/hooks/ for red_list_cf.py). It is a port of
 the tokenizer of adapters/opencode/devkit.js (tokenizeShell, commandForms), with these
 additions: heredoc bodies are read (an unquoted body is scanned for substitutions), `sh -c`,
-`bash -c` and `eval` bodies are analyzed as commands, env -S strings are split with env's own
+`bash -c` and `eval` bodies are analyzed as commands (shell invocation options are read; an
+option devkit does not know makes the call unresolved), env -S strings are split with env's own
 rules, wrapper options that take a value are known, and arithmetic is unresolved only when it
 holds a command.
 
@@ -30,8 +31,9 @@ Command:
   chdir      folders from `env -C dir` / `sudo -D dir` of the wrappers, outermost first; None
              for a folder built at run time. `cd` is left to the caller (a Command "cd ...").
   scope      a tuple that names the subshell of the command: () is the main shell; a command
-             in (...), $(...), a backtick or an `sh -c` body has a longer tuple. A `cd` changes
-             the folder of later commands whose scope starts with its own scope.
+             in (...), $(...), a backtick or an `sh -c` body has a longer tuple; an `eval`
+             body runs in the scope of the eval. A `cd` changes the folder of later commands
+             whose scope starts with its own scope.
   primary    True for the command as the shell runs it. After a precommand, each later word
              is also given as a command (primary False), because an unknown option of the
              precommand may take a value: such guesses only add checks.
@@ -88,7 +90,6 @@ _HEREDOC = ("<<", "<<-")
 _REDIRECT_OPS = ("&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">>", ">|", ">&", "<", ">")
 _ANSI_SIMPLE = {"a": "\x07", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
                 "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
-_SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 UNTERMINATED = "unterminated"   # the start of each open-quote reason
 
 
@@ -364,6 +365,14 @@ class _Tokenizer:
                 end = self.n if j < 0 else j
                 line = self.src[self.i:end]
                 self.i = self.n if j < 0 else j + 1
+                # An unquoted delimiter: bash removes each backslash-newline pair of the body
+                # before it compares a line with the delimiter (Here Documents).
+                while not quoted and j >= 0 and self.i < self.n and \
+                        (len(line) - len(line.rstrip("\\"))) % 2 == 1:
+                    j = self.src.find("\n", self.i)
+                    end = self.n if j < 0 else j
+                    line = line[:-1] + self.src[self.i:end]
+                    self.i = self.n if j < 0 else j + 1
                 if (line.lstrip("\t") if strip else line) == delim:
                     break
                 lines.append(line)
@@ -722,6 +731,150 @@ def _forms(an, raw, words, level, chdir, assigns):
     return [f for f in forms if f[0]]
 
 
+# Shell invocation options (bash: https://www.gnu.org/software/bash/manual/html_node/
+# Invoking-Bash.html and shell.c parse_long_options: a long option is read with one or two
+# dashes and only before the single-letter options; zsh: zshoptions(1) "--name" options and
+# --emulate; fish: fish(1)). Letters that take the next word as a value, per shell.
+_BASH_LONG = {"debug", "debugger", "dump-po-strings", "dump-strings", "help", "login",
+              "noediting", "noprofile", "norc", "posix", "pretty-print", "restricted", "verbose",
+              "version", "wordexp"}
+_BASH_LONG_VALUE = {"rcfile", "init-file"}
+_BASH_LETTERS = set("abefhkmnptuvxBCEHPTcsilrDoO")
+_VALUE_LETTERS = {"bash": "oO", "sh": "oO", "zsh": "o", "dash": "o", "ksh": "oR"}
+_FISH_SHORT_VALUE = "cCdfop"
+_FISH_SHORT = "hilnNPv"
+_FISH_LONG_VALUE = {"command", "init-command", "debug", "debug-output", "features", "profile",
+                    "profile-startup", "debug-stack-frames"}
+_FISH_LONG = {"interactive", "login", "no-execute", "no-config", "private", "print-rusage-self",
+              "print-debug-categories", "version", "help"}
+
+
+def _fish_bodies(an, words, primary):
+    """The -c and -C (--command, --init-command) values of a fish call."""
+    bodies, idx = [], 1
+    while idx < len(words):
+        w = words[idx]
+        v = w.val
+        if w.dynamic and v.startswith("-"):
+            an.reason("fish options built at run time")
+            return []
+        if v == "--":
+            idx += 1
+            break
+        if not v.startswith("-") or v == "-":
+            break
+        idx += 1
+        if v.startswith("--"):
+            name, eq, val = v[2:].partition("=")
+            if name in _FISH_LONG and not eq:
+                continue
+            if name not in _FISH_LONG_VALUE:
+                an.reason("fish option %s is not known" % v)
+                return []
+            vword = w
+            if not eq:
+                if idx >= len(words):
+                    return []
+                vword, val = words[idx], words[idx].val
+                idx += 1
+            if name in ("command", "init-command"):
+                bodies.append((vword, val))
+            continue
+        letters = v[1:]
+        for pos, ch in enumerate(letters):
+            if ch in _FISH_SHORT:
+                continue
+            if ch not in _FISH_SHORT_VALUE:
+                an.reason("fish option -%s is not known" % ch)
+                return []
+            vword, val = w, letters[pos + 1:]
+            if not val:
+                if idx >= len(words):
+                    return []
+                vword, val = words[idx], words[idx].val
+                idx += 1
+            if ch in "cC":
+                bodies.append((vword, val))
+            break
+    out = []
+    for vword, val in bodies:
+        if vword.dynamic:
+            an.reason("fish -c with a command built at run time")
+        else:
+            out.append((val, None))
+    if not bodies and primary and idx >= len(words):
+        an.reason("fish reads its commands from stdin")
+    return out
+
+
+def _shell_bodies(an, name, words, primary):
+    """[(body, None)]: the -c command of a shell call. Options that devkit cannot read make
+    the call unresolved (fail toward blocking)."""
+    if name == "fish":
+        return _fish_bodies(an, words, primary)
+    idx, saw_c, stdin = 1, False, False
+    # 1. long options: bash and sh with one or two dashes, zsh --name, others none
+    while idx < len(words):
+        w = words[idx]
+        v = w.val
+        if not v.startswith("-") or v in ("-", "--"):
+            break
+        if w.dynamic:
+            an.reason("%s options built at run time" % name)
+            return []
+        longarg = v.startswith("--")
+        opt = v[2:] if longarg else v[1:]
+        if name in ("bash", "sh") and opt in _BASH_LONG:
+            idx += 1
+        elif name in ("bash", "sh") and opt in _BASH_LONG_VALUE:
+            idx += 2
+        elif name == "zsh" and longarg and opt == "emulate":
+            idx += 2
+        elif name == "zsh" and longarg and re.fullmatch(r"[A-Za-z0-9_-]+", opt):
+            idx += 1
+        elif longarg:
+            an.reason("%s option %s is not known" % (name, v))
+            return []
+        else:
+            break
+    # 2. single-letter options: -abc / +abc, a value letter takes the next word
+    values = _VALUE_LETTERS.get(name, "o")
+    while idx < len(words):
+        w = words[idx]
+        v = w.val
+        if v in ("-", "--"):
+            idx += 1
+            break
+        if v[:1] not in ("-", "+") or len(v) < 2:
+            break
+        if w.dynamic:
+            an.reason("%s options built at run time" % name)
+            return []
+        letters, take = v[1:], 0
+        for ch in letters:
+            known = ch in _BASH_LETTERS if name in ("bash", "sh") else ch.isalnum()
+            if not known:
+                an.reason("%s option %s%s is not known" % (name, v[0], ch))
+                return []
+            if v[0] == "-" and ch == "c":
+                saw_c = True
+            if v[0] == "-" and ch in "si":
+                stdin = True
+            if ch in values:
+                take += 1
+        idx += 1 + take
+    if not saw_c:
+        if primary and (idx >= len(words) or stdin):
+            an.reason("%s reads its commands from stdin" % name)
+        return []
+    if idx >= len(words):
+        return []                             # -c without a command: the shell fails
+    if words[idx].dynamic:
+        an.reason("%s -c with a command built at run time" % name)
+        return []
+    return [(words[idx].val, None)]
+
+
 def _resolve(an, raw):
     seen = set()
     for words, chdir, assigns, primary, xargs in _forms(an, raw, raw.words, raw.level,
@@ -736,38 +889,25 @@ def _resolve(an, raw):
         seen.add(id(head))
         name = os.path.basename(head.val)
         body = None
+        bodies = []
         if name in SHELLS:
-            idx, saw_c = 1, False
-            while idx < len(words):
-                v = words[idx].val
-                if v == "--":
-                    idx += 1
-                    break
-                if v[:1] in ("-", "+") and len(v) > 1:
-                    saw_c = saw_c or bool(_SHELL_C.match(v))
-                    idx += 2 if v in ("-o", "+o", "-O", "+O") else 1
-                    continue
-                break
-            if not saw_c and primary and (idx >= len(words) or any(
-                    words[i].val in ("-s", "-i") for i in range(1, idx))):
-                an.reason("%s reads its commands from stdin" % name)
-            if saw_c and idx < len(words):
-                if words[idx].dynamic:
-                    an.reason("%s -c with a command built at run time" % name)
-                else:
-                    body = words[idx].val
+            bodies = _shell_bodies(an, name, words, primary)
         elif name == "eval" and len(words) > 1:
-            if any(w.dynamic for w in words[1:]):
+            args = words[1:]
+            if args[0].val == "--" and not args[0].dynamic:
+                args = args[1:]               # eval, like other builtins, skips a leading --
+            if any(w.dynamic for w in args):
                 an.reason("eval of a command built at run time")
-            else:
-                body = " ".join(w.val for w in words[1:])
-        if body is None:
-            continue
-        if raw.level >= MAX_NESTING:
-            an.reason(_too_deep())
-            continue
-        sub = _Tokenizer(body, an, chdir)
-        sub.parse_list(None, an.new_scope(raw.scope), raw.level + 1)
+            elif args:
+                # eval runs its body in the current shell: a cd in it changes later commands
+                bodies = [(" ".join(w.val for w in args), raw.scope)]
+        for body, scope in bodies:
+            if raw.level >= MAX_NESTING:
+                an.reason(_too_deep())
+                break
+            sub = _Tokenizer(body, an, chdir)
+            sub.parse_list(None, an.new_scope(raw.scope) if scope is None else scope,
+                           raw.level + 1)
 
 
 def analyze(text) -> Analysis:

@@ -159,6 +159,67 @@ class ReviewFindingsTest(unittest.TestCase):
                          [["git", "status", "--", "npm", "run", "deploy:main"]])
 
 
+class ReviewFindings3Test(unittest.TestCase):
+    """The analyzer findings of the external review ext-findings-klf-3."""
+
+    # (command, a command that must be found, or None: the call must be unresolved)
+    FOUND = [
+        ("eval -- 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("eval -- -- x", ["--", "x"]),
+        ("bash --rcfile /dev/null -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -rcfile /dev/null -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash --init-file x --norc -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash --norc --noprofile -e -o pipefail -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -eo pipefail -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -O extglob +O nullglob -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash +o posix -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -c -e 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -c - 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("bash -c -- 'echo SMOKEDENY1' arg0", ["echo", "SMOKEDENY1"]),
+        ("zsh --emulate sh -o errexit -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("zsh --no-rcs -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("fish --no-config -c 'echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("fish --command='echo SMOKEDENY1'", ["echo", "SMOKEDENY1"]),
+        ("fish -C 'echo SMOKEDENY1' -c true", ["echo", "SMOKEDENY1"]),
+        ("cat <<EOF\nhi\nEO\\\nF\necho SMOKEDENY1", ["echo", "SMOKEDENY1"]),
+        ("cat <<EO\\\nF\nhi\nEOF\necho SMOKEDENY1", ["echo", "SMOKEDENY1"]),
+        ("cat <<\"E\"'O'F\nhi\nEOF\necho SMOKEDENY1", ["echo", "SMOKEDENY1"]),
+        ("cat <<E\\OF\nhi\nEOF\necho SMOKEDENY1", ["echo", "SMOKEDENY1"]),
+    ]
+    UNRESOLVED = [
+        "bash --weird x -c 'echo SMOKEDENY1'", "bash -Q -c 'echo SMOKEDENY1'",
+        "bash -e$X -c 'echo SMOKEDENY1'", "dash --rcfile x -c 'echo SMOKEDENY1'",
+        "fish --weird -c 'echo SMOKEDENY1'", "bash --rcfile=x -c 'echo SMOKEDENY1'",
+    ]
+
+    def test_bodies_are_found(self):
+        for command, want in self.FOUND:
+            with self.subTest(command=command):
+                an = sa.analyze(command)
+                self.assertIn(want, [c.argv for c in an.commands], (an.commands, an.unresolved))
+
+    def test_unreadable_options_are_unresolved(self):
+        for command in self.UNRESOLVED:
+            with self.subTest(command=command):
+                self.assertTrue(sa.opaque(sa.analyze(command)), command)
+
+    def test_quoted_heredoc_keeps_continuations(self):
+        # a quoted delimiter: the body is literal, `EO\` + `F` does not end it
+        self.assertNotIn(["echo", "SMOKEDENY1"],
+                         primary("cat <<'EOF'\nEO\\\nF\necho SMOKEDENY1\nEOF"))
+        # an escaped backslash before the newline does not join the lines
+        self.assertNotIn(["echo", "SMOKEDENY1"],
+                         primary("cat <<EOF\nEO\\\\\nF\necho SMOKEDENY1\nEOF"))
+
+    def test_eval_runs_in_the_current_shell(self):
+        an = sa.analyze('eval "cd app"; npm run release')
+        by = {" ".join(c.argv): c.scope for c in an.commands}
+        self.assertEqual(by["cd app"], ())
+        self.assertEqual(by["npm run release"], ())
+        an = sa.analyze("bash -c 'cd app'; npm run release")
+        self.assertNotEqual({" ".join(c.argv): c.scope for c in an.commands}["cd app"], ())
+
+
 class LimitTest(unittest.TestCase):
     def test_depth(self):
         self.assertEqual(sa.opaque(sa.analyze("eval " * 7 + "ls")), "")
