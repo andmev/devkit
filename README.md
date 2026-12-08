@@ -46,6 +46,19 @@ claude plugin marketplace add andmev/devkit
 claude plugin install devkit@devkit
 ```
 
+### Kiro CLI
+
+```bash
+python3.12 tools/build.py --harness kiro         # only if kiro/ is not built yet
+python3 tools/install.py --harness kiro          # copies into ~/.kiro ($KIRO_HOME)
+python3 tools/install.py --harness kiro --dev    # symlinks into this checkout
+python3 tools/install.py --harness kiro --uninstall
+```
+
+`--dev` links skills, agents and references to this checkout, so a rebuild shows at once. Kiro
+does not load a symlinked hook file, so the hook file is always a copy: run the install again
+after you change it. Call a skill with `/devkit-plan`.
+
 ### OpenCode (v2.4.5)
 
 OpenCode has a native install for a plugin alone (`opencode plugin add <npm or git spec>`). It
@@ -66,7 +79,28 @@ the plugin directory by itself, so `opencode.json` needs no entry. When `~/.devk
 exists, the install also applies the global rules (comments in `opencode.jsonc` stay). The model
 router uses `devkit/models.json`, built from `opencode models`; set a tier by hand with
 `--model haiku=provider/model` or `DEVKIT_OPENCODE_MODELS`. A tier with no model stays unchanged.
-Call a skill with `@devkit-plan` (OpenCode skills are not slash commands).
+Call a skill with `@devkit-plan` (OpenCode skills are not slash commands). `--dev` symlinks as
+for Kiro.
+
+### Edit the source
+
+`src/` (skills, agents, references) and `core/` (hooks, rules) are the source. `plugins/devkit`,
+`kiro/` and `opencode/` are generated. Change the source, then run
+`python3.12 tools/build.py` (`--check --harness all` verifies that the output is current). The
+Mac `python3` is 3.9; the build needs 3.12.
+
+### Rules in each harness
+
+The rules live in one place: `~/.devkit/rules/global.md` (permissions, guards, rule lines) and the
+`setup rules` and `learn rules` lines in the project's `project.md`. `core/hooks/rules.py` renders
+them. For Claude Code it prints a plan; the agent applies it with the Edit tool, so a deny rule
+guards the settings files too. For Kiro and OpenCode, `rules.py` writes the native files itself.
+It only adds or makes rules stricter.
+
+### Smoke tests
+
+`tools/smoke/opencode.sh` runs OpenCode on the Mac. Kiro CLI runs in a Linux VM, so
+`tools/smoke/kiro.sh --remote <host>` copies the build there and runs the test.
 
 ## Flow
 
