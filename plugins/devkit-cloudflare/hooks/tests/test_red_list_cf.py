@@ -6,7 +6,9 @@ HooksFilesTest (read the Codex files); added cases for rollback, secrets, Pages 
 added tests of this plugin's own hooks.json and of the rule that the hook never prints "allow".
 Added cases for --profile, the Pages deploy aliases, Pages production branches, wrappers and
 wrangler outside a command position; line continuations, unresolved and empty targets, shell
-keywords, repeated flags and `--` outside execution wrappers.
+keywords, repeated flags and `--` outside execution wrappers. Fail-safe design: comments,
+redirections before wrangler, prefix commands, unknown options before the subcommand, quoted
+operators and pipes into a shell are denied as unreadable; `delete` as an option value passes.
 
 Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
 """
@@ -114,7 +116,8 @@ class RedListCfTest(unittest.TestCase):
                     "bash -l -c 'wrangler deploy'"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
-        self.assert_allow("bash -lc 'wrangler deploy --env dev'")
+        # Fail-safe: the guard does not read into `sh -c`; it denies the unreadable form.
+        self.assert_deny("bash -lc 'wrangler deploy --env dev'")
 
     def test_deny_global_options_before_subcommand(self):
         for cmd in ["wrangler --config infra/main/wrangler.json deploy",
@@ -239,10 +242,13 @@ class RedListCfTest(unittest.TestCase):
         self.assert_allow("wrangler deploy --env dev -e staging")
 
     def test_double_dash_only_for_exec_wrappers(self):
-        for cmd in ["printf -- wrangler deploy", "pnpm exec echo -- wrangler deploy",
-                    "echo -- wrangler deploy", "npx cowsay -- wrangler deploy", "grep -- 'wrangler deploy' x"]:
+        for cmd in ["printf -- wrangler deploy", "echo -- wrangler deploy", "grep -- 'wrangler deploy' x"]:
             with self.subTest(cmd=cmd):
                 self.assert_allow(cmd)
+        # Fail-safe: a runner that starts another program before wrangler is unreadable.
+        for cmd in ["pnpm exec echo -- wrangler deploy", "npx cowsay -- wrangler deploy"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
         for cmd in ["dotenv -e .env -- wrangler deploy", "doppler run -- npx wrangler deploy",
                     "op run --env-file .env -- wrangler deploy", "infisical run -- wrangler deploy",
                     "npm exec -- wrangler deploy", "npx -- wrangler deploy"]:
@@ -257,6 +263,49 @@ class RedListCfTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
         self.assert_allow("wrangler d1 time-travel info DB --env dev")
+
+    def test_review3_bypasses_denied(self):
+        for cmd in ["wrangler deploy # --env dev", "wrangler deploy --env dev #x",
+                    "wrangler pages --branch main deploy dist", "wrangler pages --foo main deploy dist",
+                    "command -- wrangler deploy", "command wrangler deploy --env dev",
+                    "env -u NO_COLOR wrangler deploy", "env -u NO_COLOR wrangler deploy --env dev",
+                    "2>/dev/null wrangler deploy", "2>/dev/null wrangler deploy --env dev",
+                    "> log wrangler deploy --env dev", "npx 2>/dev/null wrangler deploy --env dev",
+                    "CI=1 wrangler deploy --env dev", "npx wr''angler deploy", "npx w\\rangler deploy",
+                    "echo 'wrangler deploy' | sh", "echo wrangler deploy > d.sh",
+                    "echo $(wrangler deploy)", "wrangler deploy --env dev && wrangler deploy --env staging",
+                    "wrangler d1 execute DB ';' --remote", "wrangler d1 execute DB \\; --remote",
+                    "wrangler deploy --env dev -- --env prod", "npx --package x wrangler deploy --env dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_plain_forms_pass(self):
+        for cmd in ["wrangler deploy --name delete --env dev", "npx wrangler deploy --env dev",
+                    "pnpm wrangler d1 migrations apply DB --env dev --remote",
+                    "wrangler pages --branch preview deploy dist", "wrangler --env dev deploy",
+                    "wrangler deploy --env dev 2>&1 | tee deploy.log", "npm run build && npx wrangler deploy --env dev",
+                    "bun x wrangler deploy --env dev", "npm exec -- wrangler deploy --env dev",
+                    "wrangler d1 execute DB --remote --env dev --command 'select 1; select 2'",
+                    "wrangler d1 execute DB --remote --env dev --command 'select 1' && echo 'done'",
+                    "cat wrangler.toml | grep deploy", "git show HEAD -- wrangler.toml | grep pages"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_delete_only_for_deletion_commands(self):
+        for cmd in ["wrangler queues delete q", "wrangler pages project delete app",
+                    "wrangler versions secret delete X", "wrangler kv key delete k --namespace-id abc",
+                    "wrangler r2 object delete bucket/key", "wrangler hyperdrive delete id",
+                    "wrangler r2 bucket cors delete b", "wrangler pages deployment delete id"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        for cmd in ["wrangler deploy --name delete --env dev", "wrangler secret delete X --env dev",
+                    "wrangler d1 execute delete --remote --env dev", "wrangler pages deploy delete --branch feat"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_unreadable_reason(self):
+        hso = self.run_hook("wrangler deploy # --env dev")["hookSpecificOutput"]
+        self.assertIn("cannot read this command; run it in a plain form", hso["permissionDecisionReason"])
 
     def test_other_tool_ignored(self):
         self.assertEqual(red_list_cf.decide({"tool_name": "Read", "tool_input": {"command": "wrangler deploy"}}), {})

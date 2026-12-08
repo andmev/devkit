@@ -121,8 +121,9 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
    `master`, `production`, `prod`, `prd` or `live`. A Pages project can name another production
    branch; the hook does not know it, so `setup` adds `ask` rules for it.
 3. `wrangler d1 ... --remote` without a non-production `--env`.
-4. A wrangler delete of a cloud resource: `wrangler delete`, `wrangler d1 delete`,
-   `wrangler r2 bucket delete`, `wrangler kv namespace delete`.
+4. A wrangler delete of a cloud resource: a `delete` word in the command path
+   (`wrangler delete`, `wrangler d1 delete`, `wrangler kv key delete`,
+   `wrangler pages project delete`). `delete` as an option value (`--name delete`) passes.
 5. `wrangler rollback` without a non-production `--env` / `-e`.
 6. `wrangler secret put|delete|bulk` and `wrangler versions secret put|delete|bulk` without a
    non-production `--env` / `-e`. With a non-production env they pass.
@@ -130,17 +131,20 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
    the default, and `preview`).
 7. `wrangler d1 time-travel restore` (always).
 
-The hook checks wrangler only where it runs as a program: the first word, after `env`, `sudo`
-or `VAR=value`, after a shell keyword (`if`, `then`, `do`, `{`, `!`), after a package runner
-(`npx`, `pnpm`, `pnpm exec`, `yarn`, `bunx`, `bun x`, `npm exec`), after `--` of an execution
-wrapper (`dotenv`, `doppler run`, `op run`), and inside `sh -c` or `eval`.
-`echo wrangler deploy` and `printf -- wrangler deploy` pass. Global options before the command
-(`--config`, `--cwd`, `--env-file`, `--profile`) do not hide it.
+The hook works in two stages. Stage 1: a command that names `wrangler` and a guarded word
+(`deploy`, `publish`, `rollback`, `secret`, `delete`, `versions`, `pages`, `restore`, or `d1`
+with `remote`) is checked; all other commands pass. Stage 2: a checked command passes only in a
+plain form: one `wrangler ...` command, directly or after `npx`, `pnpm`, `pnpm exec`,
+`pnpm dlx`, `yarn`, `bunx`, `bun x` or `npm exec` (options `-y`, `--yes`, `--` only); no
+comment, `$`, backtick, quoted operator or redirection before it; known options before the
+subcommand; and an explicit non-production target. Commands that only use read-only text tools
+(`echo`, `printf`, `grep`, `rg`, `cat`, `less`, `head`, `tail`, `sed -n`, `git log|show|diff|commit`)
+pass. Every other form (`sh -c`, `eval`, `env`, `sudo`, `VAR=value`, `dotenv --`, two wrangler
+commands) is denied: "the guard cannot read this command; run it in a plain form".
 
-When the hook cannot be sure, it denies. An `--env` or `--branch` value that is empty
-(`--env ""` selects the production top level) or that the shell still expands (`"$TARGET_ENV"`,
-`$(...)`, a glob) counts as production. A repeated `--env` or `--branch` must be safe in every
-value. For `--remote`, the last value wins. Backslash-newline continuations are joined first.
+An `--env` or `--branch` value that is empty (`--env ""` selects the production top level) or
+a glob counts as production. A repeated `--env` or `--branch` must be safe in every value. For
+`--remote`, the last value wins. Backslash-newline continuations are joined first.
 
 The hook denies. It does not read the store. For a production env name that the hook does not
 know, the project adds `ask` rules to `.claude/settings.local.json` (the `setup` skill does this).

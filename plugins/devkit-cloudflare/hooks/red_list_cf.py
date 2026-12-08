@@ -2,29 +2,24 @@
 """PreToolUse hook on Bash: deny Cloudflare red-list commands.
 
 Source: plugins/cloudflare-stack/hooks/red_list_cf.py in andmev/dev-kit @ 74e6faf (local repo).
-Changed: devkit reason text; added wrangler rollback, wrangler secret put|delete|bulk and
-wrangler versions secret without a non-production env, and wrangler pages secret
-put|delete|bulk without --env preview; the docstring names no other hook; the `--profile`
-global option; the Pages deploy aliases `pages publish` and `pages deployment create`;
-wrangler is found only in a command position (directly, after a prefix such as env or sudo,
-after a shell keyword such as `then` or `do`, after a package-runner wrapper, or after `--` of
-an execution wrapper such as dotenv or doppler), so `echo wrangler deploy` and
-`printf -- wrangler deploy` pass. Backslash-newline continuations are joined first. An env,
-branch or remote value that is empty or holds unresolved shell text (`$`, a backtick, a glob)
-counts as production; a repeated string option (an array in yargs) must be safe in every value;
-for `--remote` the last value wins (yargs boolean).
+Changed: devkit reason text; added wrangler rollback, secret and versions secret changes without
+a non-production env, Pages secret changes without --env preview, the Pages deploy aliases and
+D1 time-travel restore; the docstring names no other hook. The shell parsing was replaced by a
+two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
 
-The hook is a guard, not a full shell parser: when it cannot be sure, it denies.
+1. Trigger (text level, after joining backslash-newlines and removing quotes): the command
+   names `wrangler` and a guarded word (deploy, publish, rollback, secret, delete, versions,
+   pages, restore, or d1 together with remote). Other commands: print nothing.
+2. Safe shape (strict): a triggered command passes only if it has no `$`, backtick, comment or
+   quoted operator; exactly one segment runs wrangler, directly or after a plain runner (npx,
+   pnpm [exec|dlx], yarn, bunx, bun x, npm exec; options -y, --yes, --); the wrangler options
+   before the subcommand are known; and the target is explicitly non-production. A command
+   that uses only read-only text tools (echo, grep, git log, ...) passes. Anything else is
+   denied: the hook cannot read it.
 
-Red list of this plugin: a wrangler production deploy, a Pages deploy without a
-preview branch, a remote D1 command without a non-production env, a wrangler
-delete of a cloud resource, a wrangler rollback and a wrangler secret change
-without a non-production env, and a Pages secret change without --env preview.
-
-For a red-list command, the hook prints a "deny" decision. For all other commands,
-it prints nothing. It never prints "allow". If the hook fails, it prints nothing
-(fail open) and exits 0. Python 3 standard library only; each plugin is installed
-on its own.
+The hook prints a "deny" decision or nothing. It never prints "allow". If the hook fails, it
+prints nothing (fail open) and exits 0. Python 3 standard library only; each plugin is
+installed on its own.
 """
 import json
 import os
@@ -34,286 +29,256 @@ import sys
 
 PROTECTED_BRANCHES = {"main", "master"}
 PROD_ENVS = {"production", "prod", "prd", "live", "main", "master"}  # some projects name prod "main"
-SEPARATORS = {";", "&", "&&", "|", "||", "|&", "\n", "(", ")", ";;"}
-PREFIX_WORDS = {"command", "exec", "time", "nohup", "builtin", "noglob", "cross-env"}
-# Shell reserved words after which the next word is a command (if true; then wrangler deploy; fi).
-SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "}", "!",
-                  "fi", "done", "esac", "coproc"}
-# Programs that run the command after their `--` (dotenv -e .env -- wrangler deploy).
-# Package runners (npx, pnpm, ...) are handled in wrangler_args; `printf -- x` is not here.
-EXEC_WRAPPERS = {"dotenv", "dotenvx", "doppler", "op", "infisical", "env-cmd", "with-env",
-                 "sops", "chamber", "aws-vault", "direnv", "nice", "xargs", "flock", "caffeinate"}
-# Text that the shell still expands: the hook cannot know the value.
-UNRESOLVED = re.compile(r"[$`*?\[\]{}()~\\]")
-# sudo options that take a value (sudo -u deploy wrangler deploy).
-SUDO_VALUE_OPTIONS = {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}
-# Package runners that start wrangler: npx wrangler, pnpm exec wrangler, yarn wrangler,
-# bunx wrangler, bun x wrangler, npm exec wrangler, pnpm dlx wrangler@4.
-WRAPPERS = {"npx", "pnpx", "pnpm", "yarn", "bunx", "bun", "npm"}
-WRAPPER_SUBCOMMANDS = {"exec", "dlx", "x", "run", "--"}
-# Wrapper options whose value names a package, not the program (npx -p wrangler@4 wrangler).
-PACKAGE_OPTIONS = {"-p", "--package"}
-SHELLS = {"sh", "bash", "zsh", "dash"}
+GUARDED_WORDS = {"deploy", "publish", "rollback", "secret", "delete", "versions", "pages", "restore"}
+OPS = "();<>|&\n"
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "!"}
+# Plain package runners: runner -> accepted subcommands. bun and npm need theirs.
+RUNNERS = {"npx": (), "pnpm": ("exec", "dlx"), "yarn": (), "bunx": (), "bun": ("x",), "npm": ("exec",)}
+RUNNER_OPTIONS = {"-y", "--yes", "--"}
+TEXT_TOOLS = {"echo", "printf", "grep", "rg", "cat", "less", "head", "tail"}
+GIT_READ = {"log", "show", "diff", "commit"}
+# Wrangler options that take a value. Other options are boolean; an unknown option followed by
+# a word is unclear (value or subcommand?), so the hook cannot read the command.
+ALIASES = {"-e": "--env", "-c": "--config"}
+VALUE_OPTIONS = {"--env", "--config", "--branch", "--profile", "--name", "--cwd", "--env-file",
+                 "--project-name", "--command", "--file", "--binding", "--namespace-id",
+                 "--message", "--tag", "--var", "--define", "--route", "--compatibility-date",
+                 "--commit-hash", "--commit-message", "--database", "--bookmark", "--timestamp",
+                 "--version-id", "--persist-to", "--account-id", "--outdir", "--assets"}
+SECRET_ACTIONS = {"put", "delete", "bulk"}
+# Deletion commands exist at many depths (kv key delete, r2 bucket cors delete, ...), so any
+# `delete` word in the command path denies, except as the value after these paths.
+FREE_PATHS = {("deploy",), ("publish",), ("versions", "upload"), ("pages", "deploy"),
+              ("pages", "publish"), ("d1", "execute"), ("d1", "export"),
+              ("d1", "migrations", "apply"), ("d1", "migrations", "create")}
+FALSE_VALUES = {"false", "0", "no", "off"}
+WORD = re.compile(r"[A-Za-z0-9_]+")
+UNSAFE = re.compile(r"[$`]")
+COMMENT = re.compile(r"(^|[\s;&|()<>])#")
+UNRESOLVED = re.compile(r"[*?\[\]{}()~\\]")   # a glob or other text the shell still expands
 
 ADVICE = (
     " This command is on the red list and needs the user's yes in chat."
     " Do not run it in another way. Continue with the independent work,"
     " and ask the user once at the end of the run."
 )
+UNREADABLE = "the guard cannot read this command; run it in a plain form"
+UNREADABLE_ADVICE = (
+    " Use one `wrangler ...` command, directly or after npx, pnpm, yarn, bunx, bun x or npm exec,"
+    " with no comment, `$`, backtick or redirection before it, and an explicit --env or --branch."
+    " A red-list command needs the user's yes in chat; ask once at the end of the run."
+)
 
 
-# ---- parsing -------------------------------
+# ---- stage 1: trigger ----------------------------------------------------
 
-def tokenize(command: str) -> list:
-    # Bash removes backslash-newline before it splits words (line continuation).
-    command = command.replace("\\\r\n", "").replace("\\\n", "")
-    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+def is_guarded(text: str) -> bool:
+    words = set(WORD.findall(re.sub(r"['\"\\]", "", text)))
+    return "wrangler" in words and bool(
+        words & GUARDED_WORDS or {"d1", "remote"} <= words)
+
+
+# ---- stage 2: safe shape -------------------------------------------------
+
+def mask(text: str) -> str:
+    """The text with quoted and escaped characters replaced by `x`."""
+    out, quote, esc = [], "", False
+    for ch in text:
+        if esc:
+            esc = False
+        elif quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                esc = True
+        elif ch == "\\":
+            esc = True
+        elif ch in "'\"":
+            quote = ch
+        else:
+            out.append(ch)
+            continue
+        out.append("x")
+    return "".join(out)
+
+
+def is_op(tok: str) -> bool:
+    return bool(tok) and set(tok) <= set(OPS)
+
+
+def is_redirect(tok: str) -> bool:
+    return is_op(tok) and bool(set(tok) & set("<>"))
+
+
+def split_segments(text: str):
+    """Simple commands (lists of words, redirections kept), or None if unreadable."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
     try:
-        return list(lex)
+        tokens = list(lex)
     except ValueError:
-        return [w for w in command.replace("\n", " \n ").split(" ") if w]
-
-
-def segments(command: str) -> list:
-    """Split a shell command into simple commands (lists of words)."""
-    result, cur, skip_next = [], [], False
-    for tok in tokenize(command):
-        if skip_next:
-            skip_next = False
-            continue
-        if tok in SEPARATORS or (tok and set(tok) <= set(";&|\n()")):
+        return None
+    masked = mask(text)
+    if sum(len(t) for t in tokens if is_op(t)) != sum(masked.count(c) for c in OPS):
+        return None   # a quoted or escaped operator: the words do not show the shell's split
+    segs, cur = [], []
+    for t in tokens:
+        if is_redirect(t) and set(t) & set(";()\n"):
+            return None
+        if is_op(t) and not is_redirect(t):
             if cur:
-                result.append(cur)
+                segs.append(cur)
             cur = []
-            continue
-        if tok and set(tok) <= set("<>&"):
-            skip_next = True   # redirection: drop the target word
-            continue
-        cur.append(tok)   # keep empty words: `--env ""` selects the top-level config
-    if cur:
-        result.append(cur)
-    return result
-
-
-def strip_prefix(words: list) -> list:
-    i = 0
-    while i < len(words):
-        w = words[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in SHELL_KEYWORDS:
-            i += 1
-        elif w in PREFIX_WORDS:
-            i += 1
-            while w == "time" and i < len(words) and words[i].startswith("-"):
-                i += 1             # time -p wrangler deploy
-        elif w == "sudo":
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 2 if words[i] in SUDO_VALUE_OPTIONS else 1
-        elif w == "env":
-            i += 1
-            while i < len(words) and (words[i].startswith("-") or "=" in words[i]):
-                i += 1
-        elif w == "timeout":
-            i += 1
-            while i < len(words) and words[i].startswith("-"):
-                i += 1
-            i += 1  # the duration
         else:
-            break
-    return words[i:]
+            cur.append(t)
+    if cur:
+        segs.append(cur)
+    return segs
 
 
 def prog(word: str) -> str:
     return os.path.basename(word)
 
 
-def option_values(args: list, names: tuple) -> list:
-    """Every value of the option, in order. yargs makes an array of a repeated string option."""
-    result = []
-    for k, a in enumerate(args):
-        for n in names:
-            if a == n:
-                nxt = args[k + 1] if k + 1 < len(args) else ""
-                result.append("" if nxt.startswith("-") else nxt)   # --env --name x: no value
-            elif a.startswith(n + "="):
-                result.append(a.split("=", 1)[1])
-    return result
+def mentions_wrangler(seg: list) -> bool:
+    return any("wrangler" in WORD.findall(t) for t in seg)
 
 
-def option_value(args: list, names: tuple) -> str:
-    """The last value of the option, or "" when it is not given."""
-    values = option_values(args, names)
-    return values[-1] if values else ""
+def is_text_tool(seg: list) -> bool:
+    if any(is_redirect(t) for t in seg):
+        return False
+    name, nxt = prog(seg[0]), (seg[1] if len(seg) > 1 else "")
+    return name in TEXT_TOOLS or (name == "git" and nxt in GIT_READ) or (name == "sed" and nxt == "-n")
 
 
-def is_unresolved(value: str) -> bool:
-    """True if the shell still expands the value ($VAR, $(cmd), a backtick, a glob)."""
-    return UNRESOLVED.search(value) is not None
+def is_wrangler(word: str) -> bool:
+    """`wrangler`, a path to it, or `wrangler@<version>`."""
+    return re.fullmatch(r"wrangler(@\S*)?", prog(word)) is not None
 
 
-def env_is_nonprod(args: list) -> bool:
-    """True only if --env/-e is given and every value is a resolved non-production name."""
-    values = option_values(args, ("--env", "-e"))
-    return bool(values) and all(is_nonprod_env(v) for v in values)
+def wrangler_args(words: list):
+    """The wrangler arguments (redirections removed), or None if the shape is not plain."""
+    while words and words[0] in SHELL_KEYWORDS:
+        words = words[1:]
+    i = 0
+    name = prog(words[0]) if words else ""
+    if name in RUNNERS:
+        i = 1
+        if i < len(words) and words[i] in RUNNERS[name]:
+            i += 1
+        elif RUNNERS[name] and name in ("bun", "npm"):
+            return None
+        while i < len(words) and words[i] in RUNNER_OPTIONS:
+            i += 1
+    if i >= len(words) or not is_wrangler(words[i]):
+        return None
+    args, rest, k = [], words[i + 1:], 0
+    while k < len(rest):
+        if is_redirect(rest[k]):
+            k += 2   # the operator and its target
+        elif rest[k].isdigit() and k + 1 < len(rest) and is_redirect(rest[k + 1]):
+            k += 1   # the descriptor of 2>&1
+        else:
+            args.append(rest[k])
+            k += 1
+    return args
+
+
+def parse_args(args: list):
+    """(positionals, option values, remote), or None if an option is unclear.
+    A repeated string option is an array in yargs: keep every value. --remote: last wins."""
+    pos, values, remote, k = [], {}, False, 0
+    while k < len(args):
+        a = args[k]
+        nxt = args[k + 1] if k + 1 < len(args) else None
+        if a == "-" or not a.startswith("-"):
+            pos.append(a)
+        elif a == "--":
+            return None
+        else:
+            name, eq, val = a.partition("=")
+            name = ALIASES.get(name, name)
+            if name in VALUE_OPTIONS:
+                if not eq:
+                    val = ""   # --env "" or --env --name x: no value
+                    if nxt is not None and not nxt.startswith("-"):
+                        val, k = nxt, k + 1
+                values.setdefault(name, []).append(val)
+            else:
+                if not eq and nxt in ("true", "false"):
+                    val, eq, k = nxt, "=", k + 1   # yargs takes true/false after a boolean
+                elif not eq and nxt is not None and not nxt.startswith("-"):
+                    return None
+                if name == "--remote":
+                    remote = not eq or val.lower() not in FALSE_VALUES
+                elif name == "--no-remote":
+                    remote = False
+        k += 1
+    return pos, values, remote
 
 
 def is_nonprod_env(env: str) -> bool:
-    """An env is production if its name or any part of it (split on - _ .) is a prod name,
-    for example `prod`, `main`, `shop-prod`, `prod-eu`. An empty env (top-level config) or an
-    unresolved one ($TARGET_ENV) counts as production."""
-    if not env or is_unresolved(env):
+    """An env is production if its name or a part of it (split on - _ .) is a prod name.
+    An empty env (top-level config) or an unresolved one counts as production."""
+    if not env or UNRESOLVED.search(env):
         return False
     parts = set(re.split(r"[-_.]", env.lower())) | {env.lower()}
     return not (parts & PROD_ENVS)
 
 
-# ---- checks -------------------------------------------------------------
-
-# Wrangler global options that take a value. `--experimental-*` flags are
-# mostly boolean; they take the next word only if it is not a known command.
-VALUE_OPTIONS = {"--config", "-c", "--env", "-e", "--cwd", "--env-file", "--profile"}
-KNOWN_COMMANDS = {"deploy", "publish", "versions", "pages", "d1", "delete", "kv", "r2",
-                  "dev", "tail", "secret", "deployments", "rollback", "triggers"}
-SECRET_ACTIONS = {"put", "delete", "bulk"}
-FALSE_VALUES = {"false", "0", "no", "off"}
-
-
-def is_wrangler(word: str) -> bool:
-    """`wrangler`, a path to it, or `wrangler@<version>` (npx, pnpm dlx, bunx)."""
-    return re.fullmatch(r"wrangler(@\S*)?", prog(word)) is not None
-
-
-def wrangler_args(words: list):
-    """The arguments of wrangler when `words` starts wrangler, else None.
-
-    wrangler counts only in a command position: the first word, the program after a package
-    runner (npx, pnpm [exec|dlx], yarn, bunx, bun x, npm exec) and its options, or the first
-    word after `--` (dotenv -- wrangler, doppler run -- wrangler)."""
-    if not words:
-        return None
-    if is_wrangler(words[0]):
-        return words[1:]
-    if prog(words[0]) in WRAPPERS:
-        prev = ""
-        for k in range(1, len(words)):
-            w = words[k]
-            if prev in PACKAGE_OPTIONS or prev == "workspace":
-                pass                       # the value of -p (a package) or of yarn workspace
-            elif is_wrangler(w):
-                return words[k + 1:]
-            elif w.startswith("-") or w in WRAPPER_SUBCOMMANDS or w == "workspace":
-                pass
-            elif not (prev.startswith("-") and "=" not in prev):
-                break                      # a word that is not an option value: another program
-            prev = w
-    if prog(words[0]) in EXEC_WRAPPERS and "--" in words:
-        k = words.index("--")
-        return wrangler_args(strip_prefix(words[k + 1:]))
-    return None
-
-
-def positionals(args: list) -> list:
-    """The words that are not options and not values of known value options."""
-    result, k = [], 0
-    while k < len(args):
-        a = args[k]
-        if a.startswith("-"):
-            takes_value = a in VALUE_OPTIONS or (
-                a.startswith("--experimental-") and "=" not in a
-                and k + 1 < len(args) and args[k + 1] not in KNOWN_COMMANDS)
-            if takes_value and k + 1 < len(args) and not args[k + 1].startswith("-"):
-                k += 1
-        else:
-            result.append(a)
-        k += 1
-    return result
-
-
-def is_remote(args: list) -> bool:
-    """yargs boolean: the last --remote / --remote=<v> / --remote <true|false> / --no-remote wins.
-    An unresolved value ($X) counts as true."""
-    remote = False
-    for k, a in enumerate(args):
-        if a == "--remote":
-            nxt = args[k + 1] if k + 1 < len(args) else ""
-            remote = nxt != "false"
-        elif a.startswith("--remote="):
-            v = a.split("=", 1)[1].strip().lower()
-            remote = is_unresolved(v) or v not in FALSE_VALUES
-        elif a == "--no-remote":
-            remote = False
-    return remote
-
-
-def check_wrangler(words: list) -> str:
-    args = wrangler_args(words)
-    if args is None:
-        return ""
-    sub = positionals(args)
-    nonprod = env_is_nonprod(args)
-    pages_envs = option_values(args, ("--env", "-e"))
-    first = sub[0] if sub else ""
-    second = sub[1] if len(sub) > 1 else ""
-    third = sub[2] if len(sub) > 2 else ""
-    is_secret = (first == "secret" and second in SECRET_ACTIONS) or (
-        first == "versions" and second == "secret" and third in SECRET_ACTIONS)
-    if is_secret:
-        if not nonprod:
-            return "wrangler secret change without a non-production --env"
-        return ""
+def red_list_reason(pos: list, values: dict, remote: bool) -> str:
+    first, second, third = (pos + ["", "", ""])[:3]
+    envs = values.get("--env", [])
+    nonprod = bool(envs) and all(is_nonprod_env(v) for v in envs)
+    if (first == "secret" and second in SECRET_ACTIONS) or (
+            first == "versions" and second == "secret" and third in SECRET_ACTIONS):
+        return "" if nonprod else "wrangler secret change without a non-production --env"
     # Pages has only the envs "production" (the default) and "preview".
     if first == "pages" and second == "secret" and third in SECRET_ACTIONS:
-        if not pages_envs or any(v.lower() != "preview" for v in pages_envs):
-            return "wrangler pages secret change without --env preview"
-        return ""
+        if envs and all(v.lower() == "preview" for v in envs):
+            return ""
+        return "wrangler pages secret change without --env preview"
     if first == "rollback" and not nonprod:
         return "wrangler rollback without a non-production --env"
-    if "delete" in [a for a in args if not a.startswith("-")]:
+    if "delete" in pos and not any(tuple(pos[:len(p)]) == p for p in FREE_PATHS):
         return "wrangler delete of a cloud resource"
     is_deploy = first in ("deploy", "publish") or (first == "versions" and second == "deploy")
     if is_deploy and not nonprod:
         return "production deploy (wrangler %s without a non-production --env)" % first
     # `pages publish` and `pages deployment create` are aliases of `pages deploy`.
-    is_pages_deploy = first == "pages" and (second in ("deploy", "publish") or (
-        second == "deployment" and third == "create"))
-    if is_pages_deploy:
-        branches = option_values(args, ("--branch",))
-        if not branches or any(not b or is_unresolved(b) or b in PROTECTED_BRANCHES
+    if first == "pages" and (second in ("deploy", "publish") or (
+            second == "deployment" and third == "create")):
+        branches = values.get("--branch", [])
+        if not branches or any(not b or UNRESOLVED.search(b) or b in PROTECTED_BRANCHES
                                or b.lower() in PROD_ENVS for b in branches):
             return "production Pages deploy (no preview --branch)"
     if first == "d1" and second == "time-travel" and third == "restore":
         return "D1 time-travel restore (overwrites the live database)"
-    if first == "d1" and is_remote(args) and not nonprod:
+    if first == "d1" and remote and not nonprod:
         return "remote D1 command without a non-production --env"
     return ""
 
 
-def check_command(command: str, depth: int = 0) -> str:
+def check_command(command: str) -> str:
     """Return the deny reason for a command, or ""."""
-    for seg in segments(command):
-        words = strip_prefix(seg)
-        if not words:
-            continue
-        name = prog(words[0])
-        reason = ""
-        # `-c`, or a short flag group with c in it (`-lc`, `-ec`, `-xc`).
-        k = next((j for j, w in enumerate(words[1:], 1)
-                  if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w)), -1) if name in SHELLS else -1
-        if k > 0 and depth < 3:
-            rest = [w for w in words[k + 1:] if not w.startswith("-")]
-            if rest:
-                reason = check_command(rest[0], depth + 1)
-        elif name == "eval" and depth < 3:
-            reason = check_command(" ".join(words[1:]), depth + 1)
-        elif name not in ("git", "rm", "cd"):
-            call = option_value(words, ("-c", "--call")) if name in ("npx", "npm") else ""
-            reason = check_command(call, depth + 1) if call and depth < 3 else check_wrangler(words)
-        if reason:
-            return reason
-    return ""
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    if not is_guarded(text):
+        return ""
+    if UNSAFE.search(text) or COMMENT.search(mask(text)):
+        return UNREADABLE
+    segs = split_segments(text)
+    if segs is None:
+        return UNREADABLE
+    if all(is_text_tool(s) for s in segs):
+        return ""
+    runs = [s for s in segs if mentions_wrangler(s)]
+    args = wrangler_args(runs[0]) if len(runs) == 1 else None
+    parsed = parse_args(args) if args is not None else None
+    if parsed is None:
+        return UNREADABLE
+    return red_list_reason(*parsed)
 
 
 def decide(event: dict) -> dict:
@@ -321,16 +286,15 @@ def decide(event: dict) -> dict:
     if event.get("tool_name") != "Bash":
         return {}
     command = (event.get("tool_input") or {}).get("command") or ""
-    if not command.strip():
-        return {}
-    reason = check_command(command)
+    reason = check_command(command) if command.strip() else ""
     if not reason:
         return {}
+    advice = UNREADABLE_ADVICE if reason == UNREADABLE else ADVICE
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": "Red list: " + reason + "." + ADVICE,
+            "permissionDecisionReason": "Red list: " + reason + "." + advice,
         }
     }
 

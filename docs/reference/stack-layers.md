@@ -39,7 +39,8 @@ Not allowed:
 Rules:
 - Each skill has a "Project facts" block. It names the `project.md` keys the skill reads. If a key
   is missing, the skill asks the user once or reads the stack config files.
-- A skill never writes a repository file.
+- A skill never writes project facts to a repository file: facts go to `project.md` in the
+  store. Code, configuration and migration edits are normal task work.
 - A guard hook does not read the store. A project adds extra protection only through `ask` or
   `deny` rules that `setup` writes to `.claude/settings.local.json`.
 

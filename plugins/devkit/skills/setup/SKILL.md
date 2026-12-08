@@ -92,8 +92,11 @@ Do not ask about CI or a dev site: exec asks when it first needs them.
 Use AskUserQuestion: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
 When step 2.6 found a signal and step 2.7 found the matching stack plugin, ask a second
 question in the same AskUserQuestion call: "Which stack layers do you want to enable for this
-project?" (multi-select; one option per stack plugin; the detected one is the default and is
-marked Recommended). No signal: do not ask, and enable no layer.
+project?" (multi-select). Options: each detected stack plugin (marked Recommended), then
+`No stack layer`. AskUserQuestion needs 2 to 4 options, so `No stack layer` is always there;
+more than three detected layers: offer the first three and name the others in the report.
+`No stack layer`, alone or with others, means no layer. No signal: do not ask, and enable no
+layer.
 Apply the preset; use the base branch name in item 1. A project rule from step 2.5 that is
 stricter than the preset wins.
 
@@ -220,13 +223,14 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    ```
 
    Stack keys. Write `stacks:` with the layers the user picked in section 3 (no layer: no
-   `stacks:` line and no stack keys). For `devkit-cloudflare` also write `envs:`,
+   `stacks:` line; a rerun removes the old `stacks:` line and the stack keys of each layer
+   that the user did not pick). For `devkit-cloudflare` also write `envs:`,
    `deploy dev:`, `deploy prod:`, `rollback:`, `databases:` and `migrations:` (the keys that the
    stack skills read). Detect the values from the wrangler config (`env` blocks, `d1_databases`,
    `migrations_dir`) and the CI workflows (deploy steps). Write only what you found. Do not
    guess: if a value is not in the files, ask once in the final questions of the report (not
-   now) and write `unknown` until the user answers. Keep stack keys that this run does not set
-   (for example `dev site:` stays as it is).
+   now) and write `unknown` until the user answers. Keep the stack keys of a picked layer that
+   this run does not set (for example `dev site:` stays as it is).
 
    Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 
@@ -251,7 +255,9 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    there only after the user's yes. Then read the JSON (no file: `{}`). Remove the old setup
    rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, and for
    each picked stack layer set `enabledPlugins["devkit-cloudflare@devkit"]` to `true` (use the
-   plugin name from step 2.7). Keep every other key and rule, no duplicates. Write the whole file in ONE Write call: after it the
+   plugin name from step 2.7). For each layer in the old `stacks:` line that the user did not
+   pick this time, set its `enabledPlugins` entry to `false`. Keep every other key and rule, no
+   duplicates. Write the whole file in ONE Write call: after it the
    self-protect deny rule is active. Validate it with `python3 -m json.tool`.
 
 Rerun. Find the old setup rules on the old `setup rules` line of project.md (no line: make them
@@ -279,7 +285,8 @@ section 3. Setup never changes the scope of `devkit` itself or of any other plug
    nothing was committed or pushed.
 4. The rules live in this checkout only. Another checkout or worktree of the same project gets
    them when setup runs there, or when the project's `.worktreeinclude` copies the file.
-5. Name the enabled stack layers (or "none"). When a layer plugin is not installed (check with
+5. Name the enabled stack layers (or "none") and each layer that this rerun turned off
+   (`enabledPlugins` set to `false`, removed from `stacks:`). When a layer plugin is not installed (check with
    `claude plugin list`), give the command: `claude plugin install devkit-cloudflare@devkit
    --scope local`. The `enabledPlugins` entry only turns an installed plugin on. Also list any
    stack key set to `unknown` and the default you used.
