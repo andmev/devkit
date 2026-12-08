@@ -182,16 +182,20 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    It adds the rules to `permissions.deny` and `permissions.ask`, keeps every other key and
    rule, adds no duplicates and never makes a rule weaker. It writes atomically and puts a
    backup of the old file into `<store>/backups/`. After it the self-protect deny rule is
-   active. Exit 1: a file is not valid JSON; nothing changed. Show the error and stop. Validate
-   the file with `python3 -m json.tool`.
+   active. Exit 1: a file is not valid JSON; nothing changed. Show the error and stop. Exit 3:
+   the file already has the self-protect deny rule `Edit(/.claude/settings.local.json)` and a
+   change is necessary; nothing changed. The renderer never changes a protected file: it prints
+   the exact rules to add and to remove. Do not try other write paths: run the same command
+   again with `--dry-run`, show the full new JSON and the printed rules, and tell the user to
+   paste it. Validate the file with `python3 -m json.tool`.
 
 Rerun. Before step 5.2 overwrites project.md, copy the value of the old `setup rules` line (no
 line: make the value from the old values with the table in step 4, same format). Add it to the
 apply command in single quotes: `--previous-setup-rules '<old value>'`. The renderer then
-removes only the old setup rules that the new line does not have, and an old
+computes the removal of only the old setup rules that the new line does not have, and of an old
 `Write(/.claude/settings.local.json)` rule. It keeps the self-protect rules and all other rules.
-If the command is blocked, do not try other write paths: run it again with `--dry-run`, show the
-full new JSON and tell the user to paste it.
+After the first run the file has the self-protect rule, so a rerun that changes rules ends with
+exit 3 (see above). If the command is blocked, do the same: do not try other write paths.
 
 ## 6. Activation
 

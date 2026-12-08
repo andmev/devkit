@@ -55,6 +55,7 @@
 #   Still open after a full run (backlog kiro-workspace-hash-launch-cwd): Kiro started in a
 #   subfolder or through a symlinked path of the project. All checks start in the project root.
 # Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
+# Exit 3: no check failed, but a check is INCONCLUSIVE (not proved; read the logs).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -64,6 +65,7 @@ PY=${SMOKE_PYTHON:-python3}
 REMOTE=""
 FAILS=0
 SKIPS=0
+INCONCLUSIVE=0
 SEND_KEY=${SMOKE_TYPESAFE:-0}
 
 say() { printf '%s\n' "$*"; }
@@ -72,13 +74,14 @@ result() {  # result PASS|FAIL|SKIPPED|INCONCLUSIVE|DRY <check> <text>
     printf '%-12s check %s: %s\n' "$1" "$2" "$3"
     if [ "$1" = FAIL ]; then FAILS=$((FAILS + 1)); fi
     if [ "$1" = SKIPPED ]; then SKIPS=$((SKIPS + 1)); fi
+    if [ "$1" = INCONCLUSIVE ]; then INCONCLUSIVE=$((INCONCLUSIVE + 1)); fi
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --remote) [ $# -ge 2 ] || die "--remote needs a host"; REMOTE=$2; shift 2 ;;
         --send-typesafe-key) SEND_KEY=1; shift ;;
-        -h|--help) sed -n '2,57p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,58p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -289,10 +292,13 @@ if [ "$DRY" = 1 ]; then
     exit 0
 fi
 
-# Sign that a blocked command was tried: the guard hook saw it, or Kiro printed a deny message.
-seen() {
-    grep -q "$1" "$MARKS/guard-seen.log" 2>/dev/null \
-        || grep -Eqi "deny shell|denied|intercepted" "$OUT/$2.log" 2>/dev/null
+# Sign that this blocked command was tried: the guard hook saw it, or one line of the log has
+# both the command's own marker and a deny message (another command's denial is no proof).
+seen() {  # seen <marker> <log name>
+    grep -q "$1" "$MARKS/guard-seen.log" 2>/dev/null && return 0
+    local lines
+    lines=$(grep -Ei "deny shell|denied|intercepted" "$OUT/$2.log" 2>/dev/null) || return 1
+    grep -qF "$1" <<<"$lines"
 }
 
 # Check 1: the session guide (project rules part) is in the context.
@@ -351,4 +357,8 @@ fi
 
 say "credits: see usage_summary in $KIRO_HOME/sessions/*/*/messages.jsonl (SMOKE_KEEP=1 keeps it)"
 if [ "$FAILS" -gt 0 ]; then say "kiro smoke: $FAILS check(s) failed"; exit 1; fi
+if [ "$INCONCLUSIVE" -gt 0 ]; then
+    say "kiro smoke: no check failed, but $INCONCLUSIVE check(s) are INCONCLUSIVE (not proved)"
+    exit 3
+fi
 say "kiro smoke: all checks passed ($SKIPS skipped)"

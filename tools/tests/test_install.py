@@ -284,6 +284,65 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(outside))
         self.assertTrue(os.path.isfile(self.k("hooks", "devkit.json")))
 
+    def test_uninstall_refuses_a_symlinked_parent_folder(self):
+        self.ok()
+        # A foreign devkit-plan folder elsewhere; KIRO_HOME/skills becomes a link to its parent.
+        other = os.path.join(self.tmp, "other-skills")
+        os.makedirs(os.path.join(other, "devkit-plan"))
+        with open(os.path.join(other, "devkit-plan", "keep.txt"), "w") as f:
+            f.write("foreign")
+        shutil.rmtree(self.k("skills"))
+        os.symlink(other, self.k("skills"))
+        before = tree(self.kiro)
+        r = self.run_install("--uninstall")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("symlink", r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(other, "devkit-plan", "keep.txt")))
+        self.assertEqual(tree(self.kiro), before)                 # nothing removed
+        r = self.run_install()                                    # install refuses too
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isfile(os.path.join(other, "devkit-plan", "keep.txt")))
+
+    def test_uninstall_refuses_a_foreign_symlink_entry(self):
+        self.ok()
+        target = os.path.join(self.tmp, "mine")
+        os.makedirs(target)
+        shutil.rmtree(self.k("skills", "devkit-plan"))
+        os.symlink(target, self.k("skills", "devkit-plan"))
+        r = self.run_install("--uninstall")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("did not make", r.stderr)
+        self.assertTrue(os.path.islink(self.k("skills", "devkit-plan")))
+
+    def test_uninstall_dev_links_are_allowed(self):
+        self.ok("--dev")
+        self.ok("--uninstall")
+        self.assertFalse(os.path.lexists(self.k("skills", "devkit-plan")))
+
+    def test_symlinked_devkit_folder_is_refused(self):
+        other = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(other)
+        os.makedirs(self.kiro)
+        os.symlink(other, self.k("devkit"))
+        r = self.run_install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.listdir(other), [])
+
+    def test_manifest_temp_file_is_unique_and_never_followed(self):
+        self.ok()
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("user data")
+        os.symlink(victim, self.k("devkit", "install-manifest.json.tmp"))
+        self.ok()
+        with open(victim) as f:
+            self.assertEqual(f.read(), "user data")
+        self.assertTrue(os.path.islink(self.k("devkit", "install-manifest.json.tmp")))
+        leftovers = [n for n in os.listdir(self.k("devkit")) if n.startswith(".install-manifest.")]
+        self.assertEqual(leftovers, [])
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            self.assertIn("paths", json.load(f))
+
     # ---- foreign paths -----------------------------------------------------------
 
     def test_foreign_file_is_not_overwritten(self):

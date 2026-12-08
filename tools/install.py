@@ -15,6 +15,9 @@ rebuild takes effect at once. The agents name their skills as skill://~/.kiro/sk
 KIRO_HOME that is not ~/.kiro, the installer writes each agent file (also with --dev) with that
 path changed to KIRO_HOME, so the agents see the installed skills. The owned paths are listed in KIRO/devkit/install-manifest.json.
 A path that exists and is not in the manifest is foreign: the install stops before any write.
+Every owned path must resolve inside KIRO_HOME with no symlink in its parent folders; an owned
+path that is a symlink must point into the recorded source kiro/ folder (the --dev links).
+Else the run stops before any change.
 --uninstall removes only the paths in the manifest (rule files and guard scripts that
 rules.py wrote stay). After an install, when ~/.devkit/rules/global.md exists
 ($DEVKIT_HOME/rules/global.md in tests), the installed rules.py writes the global Kiro rules.
@@ -27,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESSES = ("kiro",)
@@ -83,6 +87,37 @@ def _safe(root: str, rel: str) -> str:
     return os.path.join(root, norm)
 
 
+def _inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _checked(root: str, rel: str, sources) -> str:
+    """Absolute path of an owned entry after a check of the real file system: its parent
+    folders are real folders inside KIRO_HOME (no symlink to another place), and if the
+    entry is a symlink, it points into one of the source kiro/ folders (a --dev link that
+    devkit made). Refuse anything else, so a remove never follows a foreign link."""
+    path = _safe(root, rel)
+    real_root = os.path.realpath(root)
+    parent = os.path.dirname(rel)
+    want = os.path.join(real_root, parent) if parent else real_root
+    if os.path.realpath(os.path.dirname(path)) != want:
+        raise InstallError("%s: a parent folder is a symlink or leads outside %s; nothing was "
+                           "changed" % (path, root))
+    if os.path.islink(path):
+        target = os.path.realpath(path)
+        if not any(src and _inside(target, os.path.realpath(src)) for src in sources):
+            raise InstallError("%s is a symlink that devkit did not make (it points to %s); "
+                               "nothing was changed" % (path, os.readlink(path)))
+    return path
+
+
+def _check_devkit_folder(root: str) -> None:
+    """KIRO_HOME/devkit (manifest, hooks, references) must be a real folder in KIRO_HOME."""
+    folder = os.path.join(root, "devkit")
+    if os.path.islink(folder) or (os.path.lexists(folder) and not os.path.isdir(folder)):
+        raise InstallError("%s is not a folder (or is a symlink); nothing was changed" % folder)
+
+
 def read_manifest(root: str):
     path = os.path.join(root, MANIFEST)
     if not os.path.lexists(path):
@@ -101,14 +136,26 @@ def read_manifest(root: str):
 
 
 def write_manifest(root: str, mode: str, source: str, paths: list) -> None:
+    """Write the manifest through a new temporary file (mkstemp: unique name, exclusive
+    create, never follows a link) in the same folder, then rename it over the manifest."""
     path = os.path.join(root, MANIFEST)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"harness": "kiro", "mode": mode, "source": source, "paths": paths}, f,
-                  indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    _check_devkit_folder(root)
+    fd, tmp = tempfile.mkstemp(prefix=".install-manifest.", suffix=".tmp",
+                               dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"harness": "kiro", "mode": mode, "source": source, "paths": paths}, f,
+                      indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def remove(path: str) -> None:
@@ -152,12 +199,10 @@ def agent_for_home(src: str, root: str):
 def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
     root = kiro_home()
     targets = kiro_targets(src)
+    _check_devkit_folder(root)
     old = read_manifest(root)
     owned = set(old["paths"]) if old else set()
-    if os.path.lexists(os.path.join(root, "devkit")) and \
-            not os.path.isdir(os.path.join(root, "devkit")):
-        raise InstallError("%s is not a folder; nothing was changed"
-                           % os.path.join(root, "devkit"))
+    sources = [src, old.get("source") if old else None]
     foreign = [os.path.join(root, rel) for rel, _ in targets
                if rel not in owned and os.path.lexists(os.path.join(root, rel))]
     if foreign:
@@ -165,13 +210,15 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
                            "Move them away and run again:\n  " + "\n  ".join(foreign))
     new = [rel for rel, _ in targets]
     stale = sorted(owned - set(new))
+    for rel in new + stale:                 # every path that this run can remove or write
+        _checked(root, rel, sources)
     # Record every path that this run can touch before the first change, so a failed run
     # can be repeated or uninstalled.
     write_manifest(root, "dev" if dev else "copy", src, new + stale)
     for rel in stale:
-        remove(_safe(root, rel))
+        remove(_checked(root, rel, sources))
     for rel, path in targets:
-        dst = os.path.join(root, rel)
+        dst = _checked(root, rel, sources)
         remove(dst)
         text = agent_for_home(path, root) if rel.startswith("agents/") else None
         if text is None:
@@ -186,10 +233,13 @@ def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
 
 def uninstall() -> list:
     root = kiro_home()
+    _check_devkit_folder(root)
     data = read_manifest(root)
     if data is None:
         return []
-    paths = [_safe(root, rel) for rel in data["paths"]]
+    source = data.get("source")
+    paths = [_checked(root, rel, [source if isinstance(source, str) else None])
+             for rel in data["paths"]]
     for path in paths:
         remove(path)
     os.unlink(os.path.join(root, MANIFEST))

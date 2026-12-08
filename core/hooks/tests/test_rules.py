@@ -244,8 +244,19 @@ class ClaudeProjectTest(Base):
             "deny": ["Bash(curl *)", "Bash(git push * develop*)", "Bash(npm run deploy*)",
                      "Bash(git reset --hard*)", "Edit(/.claude/settings.local.json)",
                      "Write(/.claude/settings.local.json)"]}}))
-        rules.apply("claude", "project", project=repo, previous=old_value)
-        perms = read_json(self.settings(repo))["permissions"]
+        # The file has the self-protect rule: apply refuses (exit 3 in the CLI), --dry-run
+        # shows the file that the user must write by hand.
+        before = snapshot(repo), snapshot(folder)
+        with self.assertRaises(rules.ProtectedError) as ctx:
+            rules.apply("claude", "project", project=repo, previous=old_value)
+        self.assertEqual((snapshot(repo), snapshot(folder)), before)
+        msg = str(ctx.exception)
+        self.assertIn('remove from permissions.deny: "Bash(npm run deploy*)"', msg)
+        self.assertIn('add to permissions.ask: "Bash(git reset --hard*)"', msg)
+        self.assertIn('add to permissions.deny: "Bash(gh pr merge*)"', msg)
+        [change] = rules.apply("claude", "project", project=repo, previous=old_value,
+                               dry_run=True)
+        perms = json.loads(change.after)["permissions"]
         self.assertIn("Bash(curl *)", perms["deny"])                  # user rule kept
         self.assertNotIn("Bash(npm run deploy*)", perms["deny"])      # old setup rule gone
         self.assertNotIn("Write(/.claude/settings.local.json)", perms["deny"])
@@ -280,8 +291,65 @@ class ClaudeProjectTest(Base):
         repo, folder = self.project()
         rules.apply("claude", "project", project=repo)
         rules.add_project(folder, {"kind": "deny", "match": "Bash(rm -rf *)"})
+        # After the first run the file has the self-protect rule: learn gets the exact rule
+        # to report (its fallback), the file does not change.
+        before = read(self.settings(repo))
+        code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
+                                      "--project", repo)
+        self.assertEqual(code, 3)
+        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', err)
+        self.assertEqual(read(self.settings(repo)), before)
+        [change] = rules.apply("claude", "project", project=repo, dry_run=True)
+        self.assertEqual(json.loads(change.after)["permissions"]["deny"][-1], "Bash(rm -rf *)")
+
+    def test_first_run_writes_and_unprotected_file_changes(self):
+        repo, folder = self.project(setup_line="- setup rules: `Bash(gh pr merge*)` (deny)\n")
+        write(self.settings(repo), json.dumps({"permissions": {"deny": ["Bash(curl *)"]}}))
         rules.apply("claude", "project", project=repo)
-        self.assertEqual(read_json(self.settings(repo))["permissions"]["deny"][-1], "Bash(rm -rf *)")
+        self.assertEqual(read_json(self.settings(repo))["permissions"]["deny"],
+                         ["Bash(curl *)", "Bash(gh pr merge*)"])
+
+    def test_protected_file_without_change_is_no_error(self):
+        repo, folder = self.project()
+        rules.apply("claude", "project", project=repo)
+        self.assertEqual(rules.apply("claude", "project", project=repo), [])
+
+
+class LockTest(Base):
+    """Two writers: the check and the write run under one lock, so the second writer sees
+    the change of the first and stops; no rule is lost silently."""
+
+    def test_concurrent_writers_never_lose_a_rule(self):
+        path = os.path.join(self.store, "target.txt")
+        write(path, "base\n")
+        script = (
+            "import os, sys, time\n"
+            "sys.path.insert(0, %r)\n"
+            "import rules\n"
+            "path, tag = sys.argv[1], sys.argv[2]\n"
+            "old = open(path, 'rb').read()\n"
+            "rules._read_bytes_orig = rules._read_bytes\n"
+            "def slow(p):\n"
+            "    data = rules._read_bytes_orig(p)\n"
+            "    time.sleep(0.5)\n"
+            "    return data\n"
+            "rules._read_bytes = slow\n"
+            "try:\n"
+            "    rules._write_all([rules.Change(path, old, old + tag.encode() + b'\\n', None)])\n"
+            "except rules.RulesError:\n"
+            "    sys.exit(1)\n" % os.path.dirname(rules.__file__))
+        procs = [subprocess.Popen([sys.executable, "-c", script, path, tag],
+                                  stdin=subprocess.DEVNULL, env=dict(os.environ))
+                 for tag in ("A", "B")]
+        codes = sorted(p.wait(timeout=30) for p in procs)
+        self.assertEqual(codes, [0, 1])                # one wrote, one stopped
+        text = read(path)
+        self.assertTrue(text in ("base\nA\n", "base\nB\n"), text)
+
+    def test_lock_file_is_in_the_store(self):
+        path = os.path.join(self.store, "t.txt")
+        rules._write_all([rules.Change(path, None, b"x\n", None)])
+        self.assertTrue(os.path.isfile(os.path.join(self.store, "rules", ".write.lock")))
 
 
 class ClaudeGlobalTest(Base):
@@ -624,6 +692,21 @@ class KiroYamlTest(unittest.TestCase):
                 with self.assertRaises(rules.RulesError):
                     self.parse(text)
 
+    def test_quoted_rules_key(self):
+        for key in ('"rules"', "'rules'"):
+            with self.subTest(key=key):
+                text = ("%s:\n  - capability: shell\n    match: [\"git *\"]\n"
+                        "    effect: deny\n" % key)
+                self.assertEqual(len(self.parse(text)["items"]), 1)
+                new = rules._yaml_with(text, [("fs_read", [".env*"], "deny")], "p.yaml")
+                self.assertTrue(new.startswith(text))
+                self.assertNotIn("\nrules:", new)              # no second rules key
+                self.assertEqual(len(self.parse(new)["items"]), 2)
+                with self.assertRaises(rules.RulesError):     # duplicate, quoted or not
+                    self.parse(text + "rules: []\n")
+        new = rules._yaml_with('"rules": []\n', [("shell", ["x *"], "ask")], "p.yaml")
+        self.assertEqual(len(self.parse(new)["items"]), 1)
+
     def test_append_keeps_text_and_places_after_last_item(self):
         text = ("policies:\n  - approve-for-me\nrules:\n  # keep me\n"
                 "  - capability: shell\n    match: [\"git *\"]\n    effect: allow\n"
@@ -883,6 +966,18 @@ class KiroGlobalTest(KiroBase):
         with self.assertRaises(rules.RulesError):
             rules.apply("kiro", "global")
         self.assertFalse(os.path.exists(os.path.join(self.kiro, "devkit", "guards")))
+
+    def test_one_script_two_matchers_gives_two_hooks(self):
+        self.add_guard(match="Bash")
+        self.add_guard(match="Write|Edit")
+        changes = rules.apply("kiro", "global")
+        self.assertEqual(len([c for c in changes if c.path.endswith(".sh")]), 1)
+        hooks = read_json(self.hooks_file)["hooks"]
+        self.assertEqual([h["matcher"] for h in hooks], ["execute_bash", "fs_write|str_replace"])
+        self.assertEqual(hooks[0]["name"], "devkit-guard-devkit-guard-push.sh")
+        self.assertTrue(hooks[1]["name"].startswith("devkit-guard-devkit-guard-push.sh-"))
+        self.assertEqual(len({h["name"] for h in hooks}), 2)
+        self.assertEqual(rules.apply("kiro", "global"), [])
 
     def test_guard_existing_entry_with_other_command_is_an_error(self):
         self.add_guard()

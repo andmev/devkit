@@ -380,9 +380,12 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore
      ignores it; never `.claude/settings.json`): `add --scope project`, then `apply --scope
      project`. Setup protects this file with the deny rule `Edit(/.claude/settings.local.json)`
-     (an `Edit` rule covers Write too). Never write a `Write(...)`, `Glob(...)` or `Grep(...)`
-     rule: they never match. If the apply command is blocked, do not go around it with another
-     write path: use the last item of **Limits**.
+     (an `Edit` rule covers Write too), so the project `apply` stops with exit 3 and changes
+     nothing when that rule is in the file; it prints the exact rules that the user must add.
+     Then use the last item of **Limits**: add the medium rule line and report the printed
+     rules. Never write a `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. If
+     the apply command is blocked, do not go around it with another write path: use the last
+     item of **Limits**.
 {{end}}
 {{if:kiro}}
    - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,

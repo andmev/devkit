@@ -43,6 +43,12 @@ CLI (skills run python3 "<devkit root>/hooks/rules.py" <command>):
     migrate --harness claude|kiro [--dry-run]   import learn's old rules into global.md
     list [--project DIR]                   print the canonical records as JSON lines
 Exit 0: done. Exit 1: a rule file or target file is not valid. Exit 2: bad arguments.
+Exit 3: the Claude project file has the self-protect deny rule Edit(/.claude/settings.local.json)
+and a change is needed: nothing was changed; the message names the rules that the user must
+add or remove by hand (--dry-run prints the full new file). The first setup run (no
+self-protect rule yet) writes the file.
+
+Writes hold an advisory lock (<devkit home>/rules/.write.lock) from the check to the last write.
 
 Python 3.9, standard library only.
 """
@@ -56,6 +62,11 @@ import shlex
 import sys
 import tempfile
 
+try:
+    import fcntl
+except ImportError:                                   # not on macOS or Linux: no lock
+    fcntl = None
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
 
@@ -63,6 +74,7 @@ KINDS = ("deny", "ask", "allow", "guard", "line")
 PERMISSION_KINDS = ("deny", "ask", "allow")
 STRICTNESS = {"deny": 3, "ask": 2, "allow": 1}
 SELF_PROTECT_OLD = "Write(/.claude/settings.local.json)"
+SELF_PROTECT = "Edit(/.claude/settings.local.json)"
 
 RULE_ITEM = re.compile(r"`([^`]+)`\s*\((deny|ask|allow)\)")
 PROJECT_LINE = re.compile(r"^\s*[-*]\s+(setup rules|learn rules)\s*:\s*(.*?)\s*$", re.I)
@@ -85,6 +97,10 @@ GLOBAL_HEADER = ("# devkit global rules\n\n"
 
 class RulesError(Exception):
     """A rule file or a target file is not valid. Nothing was written."""
+
+
+class ProtectedError(RulesError):
+    """A target file carries the self-protect deny rule: only the user changes it."""
 
 
 # ---- Paths -------------------------------------------------------------------
@@ -329,9 +345,12 @@ def add_project(folder: str, rec: dict) -> bool:
 class Change:
     """One planned file write. before is None for a new file."""
 
-    def __init__(self, path, before, after, backup, executable=False):
+    def __init__(self, path, before, after, backup, executable=False, protected=None):
         self.path, self.before, self.after = path, before, after
         self.backup, self.executable = backup, executable
+        # protected: the text that tells the user what to change by hand. apply() refuses a
+        # protected change (the old Write-tool flow was blocked by the same rule).
+        self.protected = protected
 
     def __eq__(self, other):
         return isinstance(other, Change) and vars(self) == vars(other)
@@ -387,17 +406,43 @@ def _atomic_write(path: str, data: bytes, executable: bool) -> None:
         raise
 
 
+class _Lock:
+    """An advisory lock (fcntl.flock) on <devkit home>/rules/.write.lock. Every rules.py
+    write holds it from the check to the last write, so two processes cannot both pass the
+    check and then overwrite each other. One lock file for all targets: a lock file next to
+    a project file would be a new file in the repository."""
+
+    def __enter__(self):
+        self.f = None
+        if fcntl is None:
+            return self
+        path = os.path.join(rules_dir(), ".write.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.f = open(path, "a")
+        fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        if self.f is not None:
+            fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
+            self.f.close()
+        return False
+
+
 def _write_all(changes: list) -> None:
-    """Write the changes. First check that no target changed since it was read (another
-    process): then stop before any write."""
-    for c in changes:
-        if _read_bytes(c.path) != c.before:
-            raise RulesError("%s changed while devkit read it; nothing was changed, run again"
-                             % c.path)
-    for c in changes:
-        if c.before is not None and c.backup:
-            c.backup = _write_backup(c.backup, c.before)
-        _atomic_write(c.path, c.after, c.executable)
+    """Write the changes. Under the lock, first check that no target changed since it was
+    read (another process): then stop before any write."""
+    if not changes:
+        return
+    with _Lock():
+        for c in changes:
+            if _read_bytes(c.path) != c.before:
+                raise RulesError("%s changed while devkit read it; nothing was changed, run "
+                                 "again" % c.path)
+        for c in changes:
+            if c.before is not None and c.backup:
+                c.backup = _write_backup(c.backup, c.before)
+            _atomic_write(c.path, c.after, c.executable)
 
 
 # ---- Claude renderer -----------------------------------------------------------
@@ -528,6 +573,23 @@ def _has_guard(pre: list, matcher: str, dst: str) -> bool:
     return False
 
 
+def _protected_text(path: str, old: dict, new: dict) -> str:
+    """The message for a file that the self-protect rule protects: the exact rules to add
+    and to remove by hand."""
+    out = ["%s has the self-protect deny rule %s, so devkit does not change it; nothing was "
+           "changed. Ask the user to make these changes by hand:" % (path, SELF_PROTECT)]
+    for kind in PERMISSION_KINDS:
+        before, after = old.get(kind, []), new.get(kind, [])
+        for rule in after:
+            if rule not in before:
+                out.append("  add to permissions.%s: %s" % (kind, json.dumps(rule)))
+        for rule in before:
+            if rule not in after:
+                out.append("  remove from permissions.%s: %s" % (kind, json.dumps(rule)))
+    out.append("Run the same command with --dry-run to see the full new file.")
+    return "\n".join(out)
+
+
 class ClaudeRenderer:
     """Claude Code: settings.local.json (project), settings.json + hooks + CLAUDE.md (global)."""
 
@@ -541,13 +603,19 @@ class ClaudeRenderer:
             new = {(r["kind"], r["match"]) for r in records}
             retire = [p for p in parse_rule_items(previous) if p not in new]
             retire.append(("deny", SELF_PROTECT_OLD))
+        old = {k: list(v) for k, v in _permissions(data, path).items()
+               if k in PERMISSION_KINDS and isinstance(v, list)}
         if not _add_permissions(data, records, path, retire):
             return []
         after = _dump(data)
         if text is not None and after == text.encode("utf-8"):
             return []
         backup = _backup_path(path, os.path.join(folder, "backups")) if text is not None else None
-        return [Change(path, None if text is None else text.encode("utf-8"), after, backup)]
+        protected = None
+        if SELF_PROTECT in old.get("deny", []):
+            protected = _protected_text(path, old, _permissions(data, path))
+        return [Change(path, None if text is None else text.encode("utf-8"), after, backup,
+                       protected=protected)]
 
     def global_changes(self, records: list) -> list:
         claude = os.path.join(home(), ".claude")
@@ -716,6 +784,7 @@ def kiro_matcher(matcher: str) -> str:
 
 _KEY_LINE = re.compile(r"^(\s*)(-\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
 _DASH_LINE = re.compile(r"^(\s*)-\s*(.*)$")
+_RULES_HEAD = re.compile(r"^(?:rules|\"rules\"|'rules')\s*:")
 
 
 def _strip_comment(value: str) -> str:
@@ -781,7 +850,8 @@ def _yaml_rules(text: str, path: str) -> dict:
     "flow_empty", "indent" (the dash prefix of the items)}. Raise RulesError if the file
     is not in the documented shape."""
     lines = text.split("\n")
-    heads = [i for i, ln in enumerate(lines) if re.match(r"^rules\s*:", ln)]
+    # A top-level rules key, also quoted ("rules": or 'rules':), which is valid YAML.
+    heads = [i for i, ln in enumerate(lines) if _RULES_HEAD.match(ln)]
     if len(heads) > 1:
         raise RulesError("%s: rules appears twice; nothing was changed" % path)
     info = {"items": [], "lines": lines, "head": None, "end": None, "flow_empty": False,
@@ -790,7 +860,7 @@ def _yaml_rules(text: str, path: str) -> dict:
         return info
     head = heads[0]
     info["head"] = head
-    rest = _strip_comment(lines[head].split(":", 1)[1])
+    rest = _strip_comment(lines[head][_RULES_HEAD.match(lines[head]).end():])
     if rest == "[]":
         info["flow_empty"], info["end"] = True, head + 1
         return info
@@ -1006,7 +1076,7 @@ class KiroRenderer:
         hooks = data.get("hooks", [])
         if not isinstance(hooks, list) or not all(isinstance(h, dict) for h in hooks):
             raise RulesError("%s: hooks has an unexpected form; nothing was changed" % path)
-        changes, changed = [], False
+        changes, changed, planned = [], False, set()
         for g in guards:
             src = os.path.join(guards_dir(), g["script"])
             dst = os.path.join(kiro, "devkit", "guards", g["script"])
@@ -1015,20 +1085,28 @@ class KiroRenderer:
                 raise RulesError("guard script not found: %s" % src)
             have = _read_bytes(dst)
             if have is None:
-                changes.append(Change(dst, None, body, None, executable=True))
+                if dst not in planned:                 # one script, several matchers
+                    planned.add(dst)
+                    changes.append(Change(dst, None, body, None, executable=True))
             elif have != body:                     # never overwrite a script
                 raise RulesError("%s differs from %s; nothing was changed. Compare them "
                                  "and make them the same by hand" % (dst, src))
             name = "devkit-guard-" + g["script"]
             command = shlex.quote(dst)                 # KIRO_HOME may have spaces
-            entry = {"name": name, "trigger": "PreToolUse", "matcher": kiro_matcher(g["match"]),
-                     "action": {"type": "command", "command": command}, "timeout": 10}
+            matcher = kiro_matcher(g["match"])
             same = [h for h in hooks if h.get("name") == name]
-            if same:
-                if same[0].get("action", {}).get("command") not in (command, dst):
-                    raise RulesError("%s has a hook %s with another command; nothing was "
-                                     "changed" % (path, name))
+            if same and same[0].get("action", {}).get("command") not in (command, dst):
+                raise RulesError("%s has a hook %s with another command; nothing was "
+                                 "changed" % (path, name))
+            # A guard is one (script, matcher) pair: one script can guard several matchers.
+            if any(h.get("matcher") == matcher and
+                   isinstance(h.get("action"), dict) and
+                   h["action"].get("command") in (command, dst) for h in hooks):
                 continue
+            if same:                                   # the first matcher keeps the plain name
+                name += "-" + hashlib.sha256(matcher.encode("utf-8")).hexdigest()[:8]
+            entry = {"name": name, "trigger": "PreToolUse", "matcher": matcher,
+                     "action": {"type": "command", "command": command}, "timeout": 10}
             hooks.append(entry)
             changed = True
         if changed:
@@ -1079,6 +1157,9 @@ def apply(harness: str, scope: str = "all", project: str = "", previous=None,
           dry_run: bool = False) -> list:
     changes = plan(harness, scope, project, previous)
     if not dry_run:
+        refused = [c.protected for c in changes if c.protected]
+        if refused:
+            raise ProtectedError("\n".join(refused))
         _write_all(changes)
     return changes
 
@@ -1188,6 +1269,9 @@ def cli(argv: list) -> int:
                 recs = project_records(_project(args.project)[1]) + recs
             for rec in strictest(recs):
                 print(json.dumps(rec, ensure_ascii=False))
+    except ProtectedError as e:
+        sys.stderr.write("rules.py: %s\n" % e)
+        return 3
     except RulesError as e:
         sys.stderr.write("rules.py: %s\n" % e)
         return 1
