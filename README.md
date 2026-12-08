@@ -46,6 +46,92 @@ claude plugin marketplace add andmev/devkit
 claude plugin install devkit@devkit
 ```
 
+### Kiro CLI
+
+```bash
+python3.12 tools/build.py --harness kiro         # only if kiro/ is not built yet
+python3 tools/install.py --harness kiro          # copies into ~/.kiro ($KIRO_HOME)
+python3 tools/install.py --harness kiro --dev    # symlinks into this checkout
+python3 tools/install.py --harness kiro --uninstall
+```
+
+`--dev` links skills, agents and references to this checkout, so a rebuild shows at once. Kiro
+does not load a symlinked hook file, so the hook file is always a copy: run the install again
+after you change it. Call a skill with `/devkit-plan`.
+
+### OpenCode (v2.4.5)
+
+OpenCode has a native install for a plugin alone (`opencode plugin add <npm or git spec>`). It
+does not install the skills, the agents or the Python hooks that the plugin calls, so use the
+installer in a checkout:
+
+```bash
+python3.12 tools/build.py --harness opencode     # only if opencode/ is not built yet
+python3 tools/install.py --harness opencode          # copies into ~/.config/opencode
+python3 tools/install.py --harness opencode --dev    # symlinks into this checkout
+python3 tools/install.py --harness opencode --uninstall
+```
+
+The folder is `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`. The installer writes only devkit paths (listed in
+`devkit/install-manifest.json`) and stops if a path of that name already exists. OpenCode finds
+the plugin directory by itself, so `opencode.json` needs no entry. When `~/.devkit/rules/global.md`
+exists, the install also applies the global rules (comments in `opencode.jsonc` stay). Rule
+lines go to `devkit/global-rules.md`, listed in the `instructions` key; devkit never creates
+`AGENTS.md`, so OpenCode still reads `~/.claude/CLAUDE.md`. If you have your own `AGENTS.md`
+there, the lines go to a devkit block in it. The model
+router uses `devkit/models.json`, built from `opencode models`; set a tier by hand with
+`--model haiku=provider/model` or `DEVKIT_OPENCODE_MODELS`. A tier with no model stays unchanged.
+Call a skill with `@devkit-plan` (OpenCode skills are not slash commands). `--dev` symlinks as
+for Kiro.
+
+### Edit the source
+
+`src/` (skills, agents, references) and `core/` (hooks, rules) are the source. `plugins/devkit`,
+`kiro/` and `opencode/` are generated. Change the source, then run
+`python3.12 tools/build.py` (`--check --harness all` verifies that the output is current). The
+Mac `python3` is 3.9; the build needs 3.12.
+
+### Rules in each harness
+
+The rules live in one place: `~/.devkit/rules/global.md` (permissions, guards, rule lines) and the
+`setup rules` and `learn rules` lines in the project's `project.md`. `core/hooks/rules.py` renders
+them. For Claude Code it prints a plan; the agent applies it with the Edit tool, so a deny rule
+guards the settings files too. For Kiro and OpenCode, `rules.py` writes the native files itself.
+It only adds or makes rules stricter. `rules.py` never writes a file whose real path is a Claude
+Code file (also through a shared symlink target, for example a dotfiles file that both
+`~/.claude/CLAUDE.md` and OpenCode's `AGENTS.md` link to).
+
+Scope in OpenCode: devkit project and global rules cover only the tools shell, read, write, edit,
+patch, grep and glob. Every other tool (webfetch, websearch, subagents, skills, MCP tools) uses
+OpenCode's native permissions only: a global rule for it goes to the OpenCode config, and a project
+rule for it stays Claude-only. Neither is a sandbox.
+
+Project shell rules in OpenCode are at least as strict as OpenCode's own engine, but they are not
+a sandbox. The devkit plugin reads each command as the shell does: it removes quotes (`'...'`,
+`"..."`, `$'...'`, `$"..."`, backslashes), redirections (`2>/dev/null`, `>out`, `&>f`, `<in`),
+leading `VAR=value` words and precommands (`env`, `sudo`, `nohup`, `timeout`, ...), and it also
+checks the commands inside `$(...)`, backticks and subshells. A word with a variable, a
+substitution or a glob counts as "anything" in that place. When a shell deny or ask rule exists,
+devkit blocks the forms it cannot analyze: a variable or substitution as the command, a glob in
+the command, brace expansion, arithmetic, `eval`, `sh -c`, here-documents and an open quote.
+File rules also apply to `local:/path` (OpenCode `experimental.machines`), also as a shell
+`workdir`; a path or workdir on another machine is blocked while a deny or ask rule of that
+action exists. Patch headers are read as OpenCode reads them (leading spaces count).
+
+OpenCode global rules: OpenCode loads `opencode.json`, then `opencode.jsonc`, and the last
+matching rule wins. `rules.py` checks the rules of both files as one list and writes to the file
+that loads last. An agent's own `permissions` (for example `agents.build`) load after the config
+rules, so an agent that allows `shell *` would win over a config deny. devkit does not edit your
+agents: it also writes the global deny rules to `devkit/rules.json` (`global`), and the plugin
+blocks them for every agent. Global ask rules stay in the config only. A `devkit/rules.json`
+with a field of the wrong type blocks every tool call until it is fixed.
+
+### Smoke tests
+
+`tools/smoke/opencode.sh` runs OpenCode on the Mac. Kiro CLI runs in a Linux VM, so
+`tools/smoke/kiro.sh --remote <host>` copies the build there and runs the test.
+
 ## Flow
 
 1. `/devkit:setup` once per project: one question (personal or work), then a permissions preset

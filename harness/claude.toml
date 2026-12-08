@@ -14,6 +14,8 @@ write_tool = "Write tool"
 edit_tool = "Edit tool"
 agent_calls = "Agent calls"
 list_files = "Glob"
+# Key of a question that allows more than one answer.
+multi_select = "multiSelect"
 
 # --- text that is more than one tool name (Task 8) ---
 harness_name = "Claude Code"

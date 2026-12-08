@@ -6,6 +6,9 @@ description: Per-project setup. Asks one question (personal or work project), ap
 # {{if:kiro}}
 description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to Kiro CLI's per-workspace permissions file ~/.kiro/workspace-roots/<hash>/permissions.yaml, outside the repository. Writes nothing into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
 # {{end}}
+# {{if:opencode}}
+description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to the devkit rules file ~/.config/opencode/devkit/rules.json that the devkit OpenCode plugin enforces, outside the repository. Writes nothing into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
+# {{end}}
 ---
 
 # Setup: one question, a preset, a store folder outside the repository
@@ -20,6 +23,11 @@ they name (https://code.claude.com/docs/en/permissions#bash-rule-limits).
 English. A deny rule wins over ask and allow rules (https://kiro.dev/docs/permissions.md). A
 shell rule matches only the command text that its glob names: another command form can go
 around it.
+{{end}}
+{{if:opencode}}
+English. OpenCode has no project rules file outside the repository, so the devkit plugin
+enforces the project rules before each tool call. A shell rule matches only the command text
+that its pattern names: another command form can go around it.
 {{end}}
 
 ## Rules for this skill
@@ -51,6 +59,15 @@ around it.
   checkout.
 - Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.kiro/` files, `.gitignore` or
   `.git/info/exclude`. Read them only.
+{{end}}
+{{if:opencode}}
+- devkit puts NOTHING into the project repository. All devkit data goes into the store folder
+  `~/.devkit/projects/<key>/`. The project rules go to the devkit rules file
+  `~/.config/opencode/devkit/rules.json` (one entry per checkout path), outside the repository
+  (`~/.config` means `$XDG_CONFIG_HOME` when it is set). The devkit OpenCode plugin reads it.
+  This skill writes no file in the checkout.
+- Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `opencode.json`, `opencode.jsonc`,
+  `.opencode/` files, `.gitignore` or `.git/info/exclude`. Read them only.
 {{end}}
 - Never commit, never push, never open a PR. Do not make a branch or a worktree.
 - In a work project or a project of another person, the project's own rules come first. If a
@@ -109,6 +126,10 @@ project-dir --create`. It prints the folder.
 5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.kiro/steering/*.md`, if they
    exist. Note the project rules that touch a preset item
 {{end}}
+{{if:opencode}}
+5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `opencode.json`, `opencode.jsonc` and
+   `.opencode/opencode.json(c)`, if they exist. Note the project rules that touch a preset item
+{{end}}
    (for example "never push to main", "ask before deploy"). Do not change these files.
 
 6. Stack signals: a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` file in the repository
@@ -129,6 +150,10 @@ project-dir --create`. It prints the folder.
 {{end}}
 {{if:kiro}}
 7. Stack plugins: Kiro CLI has no devkit stack layers yet. Skip the stack question, enable no
+   layer, write no `stacks:` line and say so in the report.
+{{end}}
+{{if:opencode}}
+7. Stack plugins: OpenCode has no devkit stack layers yet. Skip the stack question, enable no
    layer, write no `stacks:` line and say so in the report.
 {{end}}
 
@@ -189,7 +214,7 @@ guess. If you found none, keep only the permissions.md line and name the item in
 {{if:claude}}
 Items 6, 12 and 13 never give settings rules.
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 Items 6, 12 and 13 never give rules.
 {{end}}
 
@@ -203,11 +228,20 @@ name for its production env (found in step 2.3 or 2.6, for example `release` or 
 - `Bash(*wrangler*-e <name>*)`
 - `Bash(*wrangler*-e=<name>*)`
 
+{{if:claude,kiro}}
 A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
 (`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
 matches longer words
 (https://code.claude.com/docs/en/permissions#wildcard-patterns). Show this table in the setup
 output; each command must match the rule in the second column:
+{{end}}
+{{if:opencode}}
+A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
+(`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
+matches longer words. The OpenCode `shell` rule that the renderer makes keeps the pattern, and
+OpenCode matches `*` in the same way (https://opencode.ai/docs/permissions). Show this table in
+the setup output; each command must match the rule in the second column:
+{{end}}
 
 | Sample command | Matching rule |
 |---|---|
@@ -251,6 +285,13 @@ CLI rules from them: `Bash(...)` -> capability `shell`, `Read(...)` -> `fs_read`
 -> `fs_write`, and `/x` -> the workspace glob `x`. Add no self-protect rule: the agent's file
 tools cannot write `~/.kiro/workspace-roots/` (https://kiro.dev/docs/permissions.md, "Default
 behavior").
+{{end}}
+{{if:opencode}}
+report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
+the project root. The rules use the devkit rule syntax `Tool(pattern)`; the renderer makes
+OpenCode permission rules (`{action, resource, effect}`) from them: `Bash(...)` -> action
+`shell`, and the file tools -> `read` or `edit`. Add no self-protect rule: the rules file is not
+in the repository.
 {{end}}
 
 ## 5. Write the files
@@ -312,6 +353,9 @@ behavior").
 {{end}}
 {{if:kiro}}
    Only the user changes this file. Kiro CLI and Codex obey it.
+{{end}}
+{{if:opencode}}
+   Only the user changes this file. OpenCode and Codex obey it.
 {{end}}
 
    - push to develop: deny
@@ -400,6 +444,35 @@ command is blocked, do not try other write paths: run it again with `--dry-run`,
 new file and tell the user to paste it.
 
 {{end}}
+{{if:opencode}}
+4. OpenCode project rules. Let the devkit rules renderer write them from the `setup rules` line
+   of project.md:
+
+   ```bash
+   python3 "{{devkit_root}}/hooks/rules.py" apply --harness all-installed --current opencode --scope project --project "<checkout>"
+   ```
+
+   It writes the entry of this checkout path in `~/.config/opencode/devkit/rules.json` (outside
+   the repository; the devkit OpenCode plugin reads it before each tool call). It adds the deny
+   and ask rules, keeps every other rule, adds no duplicates and never makes a rule weaker. It
+   prints each rule that OpenCode cannot express ("no OpenCode form"); name these in the report.
+   It writes atomically and puts a backup of the old file next to it (`rules.json.bak-<YYYYMMDD>`).
+   It names the other installed harnesses (`harnesses: ...` in the output). It never writes a
+   Claude Code file: when this checkout has a Claude Code project rules file and Claude Code is
+   installed, it prints a `claude plan` for it (the rules to add and the exact edits). Do not make
+   these edits from OpenCode: Claude Code's own deny rules protect the file only from Claude
+   Code's tools. Name the rules of the plan in the report: the next devkit setup or learn run in
+   Claude Code makes the same plan, or the user adds them by hand. It never creates a file in the
+   repository. Exit 1: a file has a form that the renderer does not understand; nothing changed.
+   Show the error and stop.
+
+Rerun. The OpenCode rules are add-only: the renderer never removes a rule (it ignores
+`--previous-setup-rules`). If the user made an item less strict, name the old rules in the
+report and tell the user to remove them by hand from the rules.json entry of this checkout. If
+the command is blocked, do not try other write paths: run it again with `--dry-run`, show the
+full new file and tell the user to paste it.
+
+{{end}}
 ## 6. Activation
 
 {{if:claude}}
@@ -412,6 +485,11 @@ section 3. Setup never changes the scope of `devkit` itself or of any other plug
 The devkit hooks are installed globally (`~/.kiro/hooks/devkit.json`), but they do nothing in a
 project until `<store>/project.md` exists. The file that you wrote in step 5 turns devkit on for
 this project. Do not change the installed hooks.
+{{end}}
+{{if:opencode}}
+The devkit OpenCode plugin is installed globally (`~/.config/opencode/plugins/devkit/`), but it
+does nothing in a project until `<store>/project.md` exists. The file that you wrote in step 5
+turns devkit on for this project. Do not change the installed plugin.
 {{end}}
 
 ## 7. Report
@@ -441,5 +519,15 @@ this project. Do not change the installed hooks.
    `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<path>"`.
 5. Tell the user where the active rules are: `~/.kiro/settings/permissions.yaml` (global) and
    the workspace file from step 5.4 (this project). Say that Kiro CLI has no devkit stack
+   layers yet (step 2.7).
+{{end}}
+{{if:opencode}}
+3. Say that nothing in the repository changed, and that nothing was committed or pushed.
+4. The devkit plugin keeps the project rules per checkout path. Another checkout or worktree of
+   the same project gets them when setup runs there, or with
+   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness opencode --scope project --project "<path>"`.
+5. Tell the user where the active rules are: the `permissions` list of
+   `~/.config/opencode/opencode.json` (global) and the entry of this checkout in
+   `~/.config/opencode/devkit/rules.json` (this project). Say that OpenCode has no devkit stack
    layers yet (step 2.7).
 {{end}}

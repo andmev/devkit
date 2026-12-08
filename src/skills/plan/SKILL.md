@@ -87,6 +87,9 @@ before asking questions, understand what the user is working on:
 {{if:kiro}}
 3. **gather relevant context quickly** — use direct tool calls (`read_file`, and `execute_bash` with `ls`, `find` or `grep`), NOT a sub-agent. keep discovery under 30 seconds:
 {{end}}
+{{if:opencode}}
+3. **gather relevant context quickly** — use direct tool calls (`read`, `glob`, `grep`), NOT a subagent (not the `explore` agent either). keep discovery under 30 seconds:
+{{end}}
 
    **for feature development:**
    - glob for files matching the feature area (e.g., `**/*auth*`, `**/*cache*`)
@@ -113,6 +116,9 @@ before asking questions, understand what the user is working on:
 {{end}}
 {{if:kiro}}
    **CRITICAL: do NOT launch a sub-agent or read more than 5 files in this step. the goal is a quick scan, not exhaustive analysis. if more context is needed, ask the user in step 1.**
+{{end}}
+{{if:opencode}}
+   **CRITICAL: do NOT launch a subagent (not the `explore` agent either) or read more than 5 files in this step. the goal is a quick scan, not exhaustive analysis. if more context is needed, ask the user in step 1.**
 {{end}}
 
 4. **synthesize findings** into a brief context summary (3-5 bullet points):
@@ -350,7 +356,7 @@ after creating the file, tell user: "created plan: `<store>/plans/yyyymmdd-<task
 **short mode:** show a short summary of the plan (at most 8 lines: goal, tasks by title, the
 validation commands). Then use {{ask}}:
 
-{{if:claude}}
+{{if:claude,opencode}}
 ```json
 {
   "questions": [{
@@ -360,7 +366,7 @@ validation commands). Then use {{ask}}:
       {"label": "Approve", "description": "Run {{skill:exec}} on this plan"},
       {"label": "Change", "description": "Tell me what to change; I update the plan and ask again"}
     ],
-    "multiSelect": false
+    "{{multi_select}}": false
   }]
 }
 ```
@@ -379,7 +385,7 @@ Reply with the number.
 
 **full mode:** use {{ask}}:
 
-{{if:claude}}
+{{if:claude,opencode}}
 ```json
 {
   "questions": [{
@@ -391,7 +397,7 @@ Reply with the number.
       {"label": "Implement", "description": "Start implementing"},
       {"label": "Done", "description": "Keep the plan file, no further action"}
     ],
-    "multiSelect": false
+    "{{multi_select}}": false
   }]
 }
 ```
@@ -419,7 +425,7 @@ Reply with the number.
         {"label": "Plan-review agent", "description": "Claude agent checks problem definition, over-engineering, testing and conventions"},
         {"label": "External reviewer", "description": "Send the plan to the codex CLI"}
       ],
-      "multiSelect": false
+      "{{multi_select}}": false
     }]
   }
   ```
@@ -432,6 +438,21 @@ Reply with the number.
   Reply with the number.
   ```
 {{end}}
+{{if:opencode}}
+  ```json
+  {
+    "questions": [{
+      "question": "Which reviewer?",
+      "header": "Reviewer",
+      "options": [
+        {"label": "Plan-review agent", "description": "The devkit-plan-review agent checks problem definition, over-engineering, testing and conventions"},
+        {"label": "External reviewer", "description": "Send the plan to the codex CLI"}
+      ],
+      "{{multi_select}}": false
+    }]
+  }
+  ```
+{{end}}
   - **Plan-review agent**: launch plan-review agent ({{subagent:plan-review}}), passing the absolute plan file path.
   - **External reviewer**: first run `python3 "{{devkit_root}}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). On `deny`, do not send the plan: tell the user and offer the plan-review agent instead. On `ask`, ask the user once. Then launch the external-plan-review agent ({{subagent:external-plan-review}}), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
     - skipped or failed: show the status line to the user.
@@ -441,6 +462,9 @@ Reply with the number.
 {{end}}
 {{if:kiro}}
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply in a plain-text question: one numbered option per finding, plus a last option "None of these"; the user may reply with several numbers (for example `1, 3`). Then stop and wait for the answer. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
+{{end}}
+{{if:opencode}}
+    - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with {{ask}}, `{{multi_select}}: true`: one option per finding plus a last option "None of these". Every finding is offered, none dropped. Revise the plan file for the selected findings.
 {{end}}
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.

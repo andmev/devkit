@@ -86,6 +86,9 @@ suites.
 {{if:kiro}}
 - Push and production access follow the devkit project permissions (store `permissions.md`, `~/.kiro/workspace-roots/<sha256(project path)[:16]>/permissions.yaml`).
 {{end}}
+{{if:opencode}}
+- Push and production access follow the devkit project permissions (store `permissions.md`, `~/.config/opencode/devkit/rules.json`, enforced by the devkit plugin).
+{{end}}
 - Write the reply in at most 15 lines: status, commit, files, tests with results, deviations,
   open points.
 

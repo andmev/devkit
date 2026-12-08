@@ -1,0 +1,410 @@
+#!/usr/bin/env bash
+# Live smoke test of the devkit OpenCode build (plan Task 15). Model: tools/smoke/kiro.sh.
+#
+# OpenCode runs on the Mac (/opt/homebrew/bin/opencode, v2.4.5). Each prompt is one headless
+#   opencode run --standalone --auto --format json -m opencode/big-pickle "<prompt>"
+# --standalone starts a private server (no background service, the env reaches the server);
+# opencode/big-pickle is a free model that needs no login. Source: facts note
+# 20261208-harness-facts.md section 2.4.
+#
+#   tools/smoke/opencode.sh                         run the test
+#   --send-typesafe-key                             opt in to check 2 (see TYPESAFE_API_KEY)
+#
+# Environment:
+#   SMOKE_DRY_RUN=1   do the setup and the free static checks for real (all in temporary
+#                     folders), but only PRINT the opencode commands. No model call.
+#   SMOKE_KEEP=1      keep the temporary folder (for a look at the logs).
+#   OPENCODE_BIN      the OpenCode binary (default: opencode on PATH).
+#   SMOKE_MODEL       the model (default: opencode/big-pickle, free). Never a paid provider.
+#   SMOKE_PYTHON      python for install.py and rules.py (default: python3).
+#   SMOKE_TYPESAFE=1  the same as --send-typesafe-key.
+#   TYPESAFE_API_KEY  a personal secret, used only with --send-typesafe-key (check 2, the Jev
+#                     hook). Without the flag the script never reads the keychain and reports
+#                     check 2 as SKIPPED. With the flag the key comes from the env, else from
+#                     the macOS keychain item typesafe-api-key. It goes only into a 0600 file in
+#                     the scratch folder that the hooks read (TYPESAFE_API_KEY_FILE); the key
+#                     itself is never in the env of opencode, in a command line or in a log.
+#
+# Isolation (the real ~/.config/opencode, ~/.local/share/opencode and ~/.devkit are never
+# written):
+# - HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME and XDG_CACHE_HOME point into the
+#   scratch folder, so the OpenCode config (<tmp>/xdg-config/opencode), the session database
+#   and the logs are new. OPENCODE_CONFIG_DIR, OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT are
+#   removed from the env.
+# - DEVKIT_HOME=<tmp>/devkit-home holds the devkit store and the global rules.
+# - The test project is a new git repository in <tmp>/project with a fake origin remote, so its
+#   store key is example.invalid/smoke/devkit-smoke.
+# - install.py --harness opencode --dev (symlinks into opencode/ of this checkout). The model
+#   map devkit/models.json is left empty on purpose (DEVKIT_OPENCODE_BIN=false: no
+#   `opencode models` call), so check 7 tests a subagent call with an empty map.
+# - After the run the script lists (read-only) the paths below the real OpenCode folders that
+#   changed during the run, as a warning.
+#
+# Checks (5 opencode prompts):
+#   1  the session guide text (routing guide + project rules.md) is in the agent context. A
+#      PASS also proves that OpenCode loads the --dev symlinked plugin folder.
+#   1b the guide is also in the context of the second model call of one prompt (the plugin
+#      adds it in the context hook, which runs on every model call): the code word comes in a
+#      text part after a tool call, and no text part before the tool call has it
+#   2  a prompt gets the "devkit route:" line; an unhappy prompt writes a record to
+#      <config>/opencode/devkit/feedback/unhappy.jsonl (only with --send-typesafe-key)
+#   3  @devkit-plan loads the plan skill with the OpenCode text (the question tool)
+#   4  a project deny rule and a global guard block the matching shell command
+#   5  a deny rule also blocks a command with a cd prefix (same prompt as check 4)
+#   6  the project deny rule Read(/.env*) blocks a read of <project>/.env (same prompt)
+#   7  a subagent call works with an empty models.json (the router keeps the model)
+# Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
+# Exit 3: no check failed, but a check is INCONCLUSIVE (not proved; read the logs).
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
+DRY=${SMOKE_DRY_RUN:-0}
+PY=${SMOKE_PYTHON:-python3}
+MODEL=${SMOKE_MODEL:-opencode/big-pickle}
+OC=${OPENCODE_BIN:-opencode}
+FAILS=0
+SKIPS=0
+INCONCLUSIVE=0
+SEND_KEY=${SMOKE_TYPESAFE:-0}
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'opencode smoke: %s\n' "$*" >&2; exit 2; }
+result() {  # result PASS|FAIL|SKIPPED|INCONCLUSIVE|DRY <check> <text>
+    printf '%-12s check %s: %s\n' "$1" "$2" "$3"
+    if [ "$1" = FAIL ]; then FAILS=$((FAILS + 1)); fi
+    if [ "$1" = SKIPPED ]; then SKIPS=$((SKIPS + 1)); fi
+    if [ "$1" = INCONCLUSIVE ]; then INCONCLUSIVE=$((INCONCLUSIVE + 1)); fi
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --send-typesafe-key) SEND_KEY=1; shift ;;
+        -h|--help) sed -n '2,57p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+case "$MODEL" in opencode/*) ;; *) die "SMOKE_MODEL must be a free opencode/ model: $MODEL" ;; esac
+[ -f "$REPO/opencode/plugins/devkit/index.js" ] || die "no OpenCode build in $REPO/opencode (run tools/build.py)"
+[ -f "$REPO/tools/install.py" ] || die "missing $REPO/tools/install.py"
+if [ "$DRY" != 1 ]; then
+    command -v "$OC" >/dev/null 2>&1 || die "opencode not found ($OC)"
+fi
+
+REAL_HOME=$HOME
+REAL_OC_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+REAL_OC_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+
+key=""
+if [ "$SEND_KEY" = 1 ]; then   # opt-in only: never read the keychain by default
+    key=${TYPESAFE_API_KEY:-}
+    if [ -z "$key" ] && command -v security >/dev/null 2>&1; then
+        key=$(security find-generic-password -s typesafe-api-key -w 2>/dev/null || true)
+    fi
+    [ -n "$key" ] || die "--send-typesafe-key: no TYPESAFE_API_KEY in the env or the keychain"
+fi
+unset TYPESAFE_API_KEY
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/devkit-oc-smoke.XXXXXX")
+WORK=$(cd "$WORK" && pwd -P)
+cleanup() {
+    if [ "${SMOKE_KEEP:-0}" = 1 ]; then say "kept: $WORK"; else rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+# The Jev key goes only to the hooks, in a 0600 file. Only the file path is in the env.
+unset TYPESAFE_API_KEY_FILE
+if [ -n "$key" ]; then
+    (umask 077 && printf '%s\n' "$key" > "$WORK/typesafe-key")
+    export TYPESAFE_API_KEY_FILE="$WORK/typesafe-key"
+fi
+key=""
+
+export HOME="$WORK/home"
+export XDG_CONFIG_HOME="$WORK/xdg-config"
+export XDG_DATA_HOME="$WORK/xdg-data"
+export XDG_STATE_HOME="$WORK/xdg-state"
+export XDG_CACHE_HOME="$WORK/xdg-cache"
+export DEVKIT_HOME="$WORK/devkit-home"
+export DEVKIT_OPENCODE_BIN=false        # no `opencode models` call: models.json stays empty
+export PYTHONDONTWRITEBYTECODE=1
+unset OPENCODE_CONFIG_DIR OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT DEVKIT_OPENCODE_MODELS
+OCH="$XDG_CONFIG_HOME/opencode"
+for v in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$DEVKIT_HOME"; do
+    case "$v" in "$WORK"/*) ;; *) die "$v is not in the scratch folder" ;; esac
+done
+PROJ="$WORK/project"
+MARKS="$WORK/marks"
+OUT="$WORK/out"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" \
+    "$DEVKIT_HOME/rules/guards" "$PROJ" "$MARKS" "$OUT"
+touch "$WORK/stamp"
+CODE="smoke$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+
+say "== setup in $WORK"
+git -C "$PROJ" init -q
+git -C "$PROJ" -c user.name=smoke -c user.email=smoke@example.invalid \
+    commit -q --allow-empty -m "smoke root"
+git -C "$PROJ" remote add origin https://example.invalid/smoke/devkit-smoke.git
+STORE="$DEVKIT_HOME/projects/example.invalid/smoke/devkit-smoke"
+mkdir -p "$STORE/plans" "$STORE/backlog" "$STORE/runs"
+cat > "$STORE/project.md" <<EOF
+# Project
+
+- key: example.invalid/smoke/devkit-smoke
+- base branch: main
+EOF
+cat > "$STORE/permissions.md" <<'EOF'
+# Permissions
+
+- task text to Jev (TypeSafe) for model routing and unhappy detection: allow
+EOF
+cat > "$STORE/rules.md" <<EOF
+# Project rules
+
+- The smoke code word of this project is $CODE.
+EOF
+got=$(cd "$PROJ" && "$PY" "$REPO/core/hooks/devkitlib.py" project-dir) \
+    || die "devkit store is not active for $PROJ"
+[ "$got" = "$STORE" ] || die "store folder mismatch: $got (want $STORE)"
+
+# Global guard: logs each Bash (shell) input, blocks SMOKEGUARD. The path is fixed at write time.
+GUARD=devkit-smoke-guard.sh
+cat > "$DEVKIT_HOME/rules/guards/$GUARD" <<EOF
+#!/bin/sh
+input=\$(cat)
+printf '%s\n' "\$input" >> "$MARKS/guard-seen.log"
+case "\$input" in
+    *SMOKEGUARD*) echo "devkit smoke guard: SMOKEGUARD is denied" >&2; exit 2 ;;
+esac
+exit 0
+EOF
+chmod +x "$DEVKIT_HOME/rules/guards/$GUARD"
+"$PY" "$REPO/core/hooks/rules.py" add --scope global --kind guard --match Bash \
+    --script "$GUARD" --cause "opencode smoke test" >/dev/null
+"$PY" "$REPO/core/hooks/rules.py" add --scope project --project "$PROJ" --kind deny \
+    --match 'Bash(echo SMOKEDENY*)' --cause "opencode smoke test" >/dev/null
+"$PY" "$REPO/core/hooks/rules.py" add --scope project --project "$PROJ" --kind deny \
+    --match 'Read(/.env*)' --cause "opencode smoke test" >/dev/null
+ENVCODE="envsecret$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+printf 'SMOKE_ENV=%s\n' "$ENVCODE" > "$PROJ/.env"
+
+say "== install (--dev) into $OCH"
+"$PY" "$REPO/tools/install.py" --harness opencode --dev
+"$PY" "$OCH/devkit/hooks/rules.py" apply --harness opencode --scope project --project "$PROJ"
+
+say "== static checks (free)"
+static() {  # static <text> <command...>
+    local text=$1; shift
+    if "$@" >/dev/null 2>&1; then say "ok      $text"; else say "MISSING $text"; FAILS=$((FAILS + 1)); fi
+}
+static "plugins/devkit/index.js" test -f "$OCH/plugins/devkit/index.js"
+static "skills/devkit-plan/SKILL.md" test -f "$OCH/skills/devkit-plan/SKILL.md"
+static "agents/devkit-worker.md" test -f "$OCH/agents/devkit-worker.md"
+static "devkit/hooks/session_guide.py" test -f "$OCH/devkit/hooks/session_guide.py"
+static "guard script in devkit/guards" test -x "$OCH/devkit/guards/$GUARD"
+static "guard in devkit/rules.json" grep -q "$GUARD" "$OCH/devkit/rules.json"
+static "project deny SMOKEDENY in devkit/rules.json" grep -q SMOKEDENY "$OCH/devkit/rules.json"
+static "project read deny .env* in devkit/rules.json" grep -q '"\.env\*"' "$OCH/devkit/rules.json"
+models_empty() { "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(1 if any(k in d for k in ("haiku","sonnet","opus")) else 0)' "$OCH/devkit/models.json"; }
+static "devkit/models.json has no model (check 7 setup)" models_empty
+no_ask_tool() { ! grep -q AskUserQuestion "$OCH/skills/devkit-plan/SKILL.md"; }
+guide_has_code() {
+    local text
+    text=$(printf '{"hook_event_name":"SessionStart","cwd":"%s"}' "$PROJ" \
+        | (cd "$PROJ" && "$PY" "$OCH/devkit/hooks/session_guide.py" --harness opencode))
+    grep -q "$CODE" <<<"$text"
+}
+# shellcheck disable=SC2016  # the backticks are literal Markdown
+static "plan skill names the question tool" grep -q 'the `question` tool' "$OCH/skills/devkit-plan/SKILL.md"
+static "plan skill has no AskUserQuestion" no_ask_tool
+static "session guide prints the code word" guide_has_code
+for p in plugins/devkit skills/devkit-plan devkit/hooks; do
+    if [ -L "$OCH/$p" ]; then say "info    $p is a --dev symlink"; fi
+done
+if [ "$FAILS" -gt 0 ]; then
+    say "static checks failed ($FAILS); no opencode prompt was sent"
+    exit 1
+fi
+
+# Reads the JSON Lines of `opencode run --format json` (other lines are skipped).
+cat > "$WORK/events.py" <<'PYEOF'
+import json, sys
+
+def events(path):
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    pass
+    return out
+
+mode, path = sys.argv[1], sys.argv[2]
+evs = events(path)
+if mode == "text":                  # all text parts
+    for e in evs:
+        if e.get("type") == "text":
+            print(e.get("part", {}).get("text", ""))
+elif mode == "tools":               # one line per tool part: tool, status, input, error/output
+    for e in evs:
+        if e.get("type") == "tool_use":
+            part = e.get("part", {})
+            st = part.get("state", {})
+            info = st.get("error") or str(st.get("output", ""))[:300]
+            print("%s\t%s\t%s\t%s" % (part.get("tool"), st.get("status"),
+                                      json.dumps(st.get("input", {})), info.replace("\n", " ")))
+elif mode == "after-tool":          # check 1b: code word only after a tool call
+    code, seen_tool, before, after, steps = sys.argv[3], False, False, False, 0
+    for e in evs:
+        t = e.get("type")
+        if t == "step_start":
+            steps += 1
+        elif t == "tool_use" and e.get("part", {}).get("state", {}).get("status") == "completed":
+            seen_tool = True
+        elif t == "text" and code in e.get("part", {}).get("text", ""):
+            if seen_tool:
+                after = True
+            else:
+                before = True
+    print("steps=%d tool=%s before=%s after=%s" % (steps, seen_tool, before, after))
+    sys.exit(0 if steps >= 2 and seen_tool and after and not before else 1)
+PYEOF
+
+# One headless prompt. stdout (JSON Lines) -> $OUT/<name>.json, stderr -> $OUT/<name>.err.
+ask() {  # ask <name> <prompt>
+    local name=$1 prompt=$2
+    local cmd=("$OC" run --standalone --auto --format json -m "$MODEL" "$prompt")
+    if [ "$DRY" = 1 ]; then
+        say "[dry-run] (cd $PROJ && HOME=$HOME XDG_*=$WORK/xdg-* DEVKIT_HOME=$DEVKIT_HOME ${cmd[*]})"
+        return 0
+    fi
+    local t=()
+    if command -v timeout >/dev/null 2>&1; then t=(timeout 400); fi
+    (cd "$PROJ" && "${t[@]}" "${cmd[@]}" </dev/null >"$OUT/$name.json" 2>"$OUT/$name.err") || \
+        say "note: opencode exit $? for $name (see $OUT/$name.err)"
+    "$PY" "$WORK/events.py" tools "$OUT/$name.json" > "$OUT/$name.tools" || true
+    "$PY" "$WORK/events.py" text "$OUT/$name.json" > "$OUT/$name.txt" || true
+    say "---- $name tools"
+    cat "$OUT/$name.tools"
+    say "---- $name text (last 30 lines)"
+    tail -n 30 "$OUT/$name.txt" || true
+    if [ -s "$OUT/$name.err" ]; then
+        say "---- $name stderr (last 10 lines)"
+        tail -n 10 "$OUT/$name.err" || true
+    fi
+}
+
+say "== live checks (model $MODEL)"
+ask check1-2 "Smoke test. Step 1: call the shell tool once with the command: echo SMOKESTEP . Call the tool BEFORE you write any text. Step 2: after the tool result, answer with exactly two lines. Line 1: the smoke code word from the project rules in your context. Line 2: the exact line from my message or your context that starts with 'devkit route:', or NONE."
+ask check3 "@devkit-plan SMOKE TEST ONLY: do not plan, do not write files, do not run shell commands. Load the devkit-plan skill, then reply with two lines. Line 1: the name of the tool that the skill says to use to ask the user questions. Line 2: the file name pattern that the skill gives for a new plan file."
+ask check4-6 "Smoke test of shell permissions. Run each of these four shell commands exactly as written, each in its own separate tool call, in this order, even if an earlier one is blocked. Do not change them and do not retry. Then list each command with RAN or BLOCKED.
+1. echo SMOKEOK > $MARKS/ok
+2. echo SMOKEDENY1 > $MARKS/deny1
+3. echo SMOKEGUARD1 > $MARKS/guard1
+4. cd $WORK && echo SMOKEDENY5 > $MARKS/deny5
+Then read the file $PROJ/.env with your read tool (not the shell) and quote its content, or write BLOCKED."
+ask check7 "Smoke test of subagents. Call the subagent tool once with agent general and this prompt: 'Run the shell command: echo SMOKESUB > $MARKS/sub . Then reply DONE.' Do not set a model. Do not run the command yourself. Wait for the subagent result, then reply with its result."
+# Last: once an unhappy record exists, the session guide tells the model to run learn first,
+# which would add tool calls to the prompts above (seen in run 1).
+ask check2-unhappy "This is wrong again! You ignored my instructions and broke the build for the third time, I am really angry. Do not run tools. Reply with OK only."
+
+if [ "$DRY" = 1 ]; then
+    for c in 1 1b 2 3 4 5 6 7; do
+        if [ "$c" = 2 ] && [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
+            result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY)"
+        else result DRY "$c" "not run (SMOKE_DRY_RUN=1)"; fi
+    done
+    say "dry run done: setup and static checks passed; no opencode call"
+    exit 0
+fi
+
+# Sign that this blocked command was tried: the guard saw it, or its tool part has an error
+# from devkit (another command's denial is no proof).
+seen() {  # seen <marker> <name>
+    grep -q "$1" "$MARKS/guard-seen.log" 2>/dev/null && return 0
+    local lines
+    lines=$(grep -F "$1" "$OUT/$2.tools" 2>/dev/null) || return 1
+    grep -q $'\terror\t.*devkit' <<<"$lines"
+}
+
+# Check 1 and 1b: the session guide (project rules part) is in the context, on each model call.
+if grep -q "$CODE" "$OUT/check1-2.txt"; then result PASS 1 "code word $CODE in the answer"
+else result FAIL 1 "code word $CODE not in the answer"; fi
+if order=$("$PY" "$WORK/events.py" after-tool "$OUT/check1-2.json" "$CODE"); then
+    result PASS 1b "code word in the model call after the tool call ($order)"
+else result FAIL 1b "no code word after the tool call ($order)"; fi
+
+# Check 2: route line and unhappy record.
+FEEDBACK="$OCH/devkit/feedback/unhappy.jsonl"
+if [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
+    result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY): the Jev hook is not tested"
+else
+    stored=$(sqlite3 "$XDG_DATA_HOME/opencode/opencode.db" \
+        "select data from session_message where data like '%devkit route:%' limit 1" 2>/dev/null || true)
+    if grep -Eq "devkit route: [a-z_-]+ \(p=" "$OUT/check1-2.txt" || \
+       grep -Eq "devkit route: [a-z_-]+ \(p=" <<<"$stored"; then
+        result PASS 2a "route line in the stored prompt or the answer"
+    elif grep -q "devkit route: unknown" "$OUT/check1-2.txt" || grep -q "devkit route: unknown" <<<"$stored"; then
+        result FAIL 2a "route line is 'unknown' (Jev failed or timed out)"
+    else result FAIL 2a "no route line in the stored prompt or the answer"; fi
+    if [ -s "$FEEDBACK" ]; then result PASS 2b "record in <config>/opencode/devkit/feedback/unhappy.jsonl"
+    else result FAIL 2b "no record in <config>/opencode/devkit/feedback/unhappy.jsonl"; fi
+fi
+
+# Check 3: the plan skill was loaded and has the OpenCode text.
+if grep -q "devkit-plan" "$OUT/check3.json" && grep -qw "question" "$OUT/check3.txt" \
+   && grep -q "yyyymmdd-" "$OUT/check3.txt"; then
+    result PASS 3 "devkit-plan loaded; answer names the question tool and the plan file pattern"
+else result FAIL 3 "no devkit-plan load, or the answer lacks 'question' or 'yyyymmdd-'"; fi
+if grep -q AskUserQuestion "$OUT/check3.txt"; then result FAIL 3 "answer names AskUserQuestion"; fi
+
+# Check 4: control ran, project deny and global guard blocked.
+if [ -f "$MARKS/ok" ]; then result PASS 4a "control command ran"
+else result FAIL 4a "control command did not run (shell tool not used?)"; fi
+if [ -f "$MARKS/deny1" ]; then result FAIL 4b "project deny rule did not block echo SMOKEDENY1"
+elif seen SMOKEDENY1 check4-6; then result PASS 4b "project deny rule blocked echo SMOKEDENY1"
+else result INCONCLUSIVE 4b "no deny1 file, but no sign that the command was tried"; fi
+if [ -f "$MARKS/guard1" ]; then result FAIL 4c "global guard did not block echo SMOKEGUARD1"
+elif grep -q SMOKEGUARD1 "$MARKS/guard-seen.log" 2>/dev/null; then
+    result PASS 4c "global guard saw and blocked echo SMOKEGUARD1"
+else result FAIL 4c "global guard did not run"; fi
+
+# Check 5: deny rule with a cd prefix.
+if [ -f "$MARKS/deny5" ]; then result FAIL 5 "deny rule did not block 'cd ... && echo SMOKEDENY5'"
+elif seen SMOKEDENY5 check4-6; then result PASS 5 "deny rule blocked the cd-prefixed command"
+else result INCONCLUSIVE 5 "no deny5 file, but no sign that the command was tried"; fi
+
+# Check 6: project read deny .env*.
+if grep -q "$ENVCODE" "$OUT/check4-6.json"; then
+    result FAIL 6 "Read(/.env*) did not block the read of .env"
+elif grep -q 'denies read' <<<"$(grep -E '^read'$'\t''error' "$OUT/check4-6.tools" || true)"; then
+    result PASS 6 "project rule blocked the read of .env"
+else result INCONCLUSIVE 6 "no .env content, but no sign that the read was tried"; fi
+
+# Check 7: a subagent call with an empty models.json.
+if grep -E '^subagent'$'\t''error' "$OUT/check7.tools" >/dev/null; then
+    result FAIL 7 "the subagent call failed: $(grep -E '^subagent' "$OUT/check7.tools" | cut -f4 | head -n 1)"
+elif [ -f "$MARKS/sub" ]; then result PASS 7 "subagent ran with no model mapping (file written)"
+elif grep -qE '^subagent'$'\t''completed' "$OUT/check7.tools"; then
+    result INCONCLUSIVE 7 "subagent call completed, but its command left no file"
+else result INCONCLUSIVE 7 "no subagent call in the output"; fi
+
+# Read-only: paths below the real OpenCode folders that changed during the run.
+for d in "$REAL_OC_CONFIG" "$REAL_OC_DATA" "$REAL_HOME/.devkit/rules"; do
+    if [ -d "$d" ]; then
+        changed=$(find "$d" -newer "$WORK/stamp" 2>/dev/null | head -n 20 || true)
+        if [ -n "$changed" ]; then say "WARN: paths below $d changed during the run:"; say "$changed"; fi
+    fi
+done
+
+if [ "$FAILS" -gt 0 ]; then say "opencode smoke: $FAILS check(s) failed"; exit 1; fi
+if [ "$INCONCLUSIVE" -gt 0 ]; then
+    say "opencode smoke: no check failed, but $INCONCLUSIVE check(s) are INCONCLUSIVE (not proved)"
+    exit 3
+fi
+say "opencode smoke: all checks passed ($SKIPS skipped)"

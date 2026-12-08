@@ -76,7 +76,7 @@ After design is validated, select the plan mode:
 
 Then use {{ask_tool}}:
 
-{{if:claude}}
+{{if:claude,opencode}}
 ```json
 {
   "questions": [{
@@ -86,7 +86,7 @@ Then use {{ask_tool}}:
       {"label": "Write plan", "description": "Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via {{skill:plan}} (full or short mode)"},
       {"label": "Quick plan", "description": "The design is small: write a one-task plan via {{skill:plan}} quick and run {{skill:exec}}"}
     ],
-    "multiSelect": false
+    "{{multi_select}}": false
   }]
 }
 ```

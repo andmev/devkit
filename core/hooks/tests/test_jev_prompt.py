@@ -436,6 +436,25 @@ class ScriptTest(unittest.TestCase):
         p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
         self.assertIn("in ~/.kiro/feedback/unhappy.jsonl", p.stdout.splitlines()[0])
 
+    def test_opencode_skill_mention_is_a_manual_override(self):
+        # External review (PR3): "@devkit-exec plan.md" in OpenCode is the manual override that
+        # "/devkit:exec" is in Claude: no reminder and no route line. A plain prompt gets both.
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        cfg = os.path.join(home, "oc")
+        os.makedirs(os.path.join(cfg, "devkit", "feedback"))
+        with open(os.path.join(cfg, "devkit", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
+        env = dict(os.environ, HOME=home, OPENCODE_CONFIG_DIR=cfg, TYPESAFE_API_KEY="short key")
+        env.pop("XDG_CONFIG_HOME", None)
+        cmd = [sys.executable, os.path.join(HOOKS, "jev_prompt.py"), "--harness", "opencode"]
+        for prompt, lines in (("@devkit-exec /tmp/plan.md", 0), ("hello there", 2)):
+            with self.subTest(prompt=prompt):
+                event = json.dumps({"prompt": prompt, "cwd": self.proj})
+                p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5,
+                                   env=env)
+                self.assertEqual(len(p.stdout.splitlines()), lines, p.stdout)
+
     def test_log_dir_per_harness(self):
         with mock.patch.dict(os.environ, {"KIRO_HOME": "/k"}):
             self.assertEqual(jev_prompt.log_dir("kiro"), "/k/feedback")
@@ -443,6 +462,19 @@ class ScriptTest(unittest.TestCase):
             os.environ.pop("KIRO_HOME", None)
             self.assertEqual(jev_prompt.log_dir("kiro"), "/h/.kiro/feedback")
             self.assertEqual(jev_prompt.log_dir("claude"), "/h/.claude/feedback")
+
+    def test_log_dir_opencode(self):
+        """OpenCode: the devkit folder below the OpenCode config folder (XDG_CONFIG_HOME)."""
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": ""}):
+            self.assertEqual(jev_prompt.log_dir("opencode"), "/x/opencode/devkit/feedback")
+        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": "",
+                                          "OPENCODE_CONFIG_DIR": ""}):
+            self.assertEqual(jev_prompt.log_dir("opencode"),
+                             "/h/.config/opencode/devkit/feedback")
+        # OPENCODE_CONFIG_DIR wins, as in OpenCode (S/util/src/global.ts) and rules.py
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": "/c"}):
+            self.assertEqual(jev_prompt.log_dir("opencode"), "/c/devkit/feedback")
+        self.assertEqual(jev_prompt.LOG_SHOWN["opencode"], "~/.config/opencode/devkit/feedback")
 
 
 if __name__ == "__main__":

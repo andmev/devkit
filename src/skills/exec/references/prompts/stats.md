@@ -4,7 +4,7 @@
 {{if:claude}}
 Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH`):
 {{end}}
-{{if:kiro}}
+{{if:kiro,opencode}}
 Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH`, `PROGRESS_FILE_PATH`, `SESSION_CWD`, `SESSION_ID` and `WORKTREE_PATH`):
 {{end}}
 
@@ -21,6 +21,9 @@ Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/
 {{if:kiro}}
 1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this Kiro CLI session started; Kiro CLI keeps the session logs under a hash of that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
 {{end}}
+{{if:opencode}}
+1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this OpenCode session started; OpenCode keeps the session under that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
+{{end}}
 {{if:claude}}
 2. Run `S show --harness {{harness_id}} --cwd <cwd> --latest --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
 3. Run `S subagents --harness {{harness_id}} --cwd <cwd> --latest`. It prints one record per subagent.
@@ -31,13 +34,24 @@ Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/
 4. Run `S subagents --harness {{harness_id}} --cwd <cwd> <select>`. It prints one record per subagent.
 5. If `S` exits 3 (`ambiguous`: more than one session matches) or 1 (no session), do not pick a session. Write "n/a (session log ambiguous)" or "n/a (no session log)" for the session numbers (wall-clock, credits, agents, tool uses, per-phase table) and still give the progress-file and git sections.
 {{end}}
+{{if:opencode}}
+2. Select THIS session by an exact key, never by the newest session (two OpenCode sessions can run in one folder). `<select>` is `--session SESSION_ID` when `SESSION_ID` is not empty, else `--match "WORKTREE_PATH"` (the one session that names the worktree of this run). Never use `--latest`.
+3. Run `S show --harness {{harness_id}} --cwd <cwd> <select> --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
+4. Run `S subagents --harness {{harness_id}} --cwd <cwd> <select>`. It prints one record per subagent.
+5. If `S` exits 3 (`ambiguous`: more than one session matches) or 1 (no session), do not pick a session. Write "n/a (session log ambiguous)" or "n/a (no session log)" for the session numbers (wall-clock, tokens, agents, tool uses, per-phase table) and still give the progress-file and git sections.
+{{end}}
 
 ## Aggregate per-subagent metrics
 
 For each subagent record:
 
 - `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
+{{if:claude,kiro}}
 - `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+{{end}}
+{{if:opencode}}
+- `usage` is the sum for that subagent. For OpenCode it has `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `total_tokens` and `cost`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
+{{end}}
 - `tool_uses` is the number of tool calls.
 
 Group subagents by phase using the `description` field:
@@ -49,6 +63,10 @@ Group subagents by phase using the `description` field:
 
 {{if:kiro}}
 In Kiro CLI `description` is the `explanation` that exec gave the subagent (the labels above). A record whose `description` is not one of these labels (it is the agent name or a prompt text) goes into the phase "Other", named by its `agent_type`.
+
+{{end}}
+{{if:opencode}}
+In OpenCode `description` is the `description` that exec gave the `subagent` call (the labels above). A record whose `description` is not one of these labels goes into the phase "Other", named by its `agent_type`.
 
 {{end}}
 A phase's parallel execution detection: if all agents within a phase have `started` times within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
@@ -68,6 +86,9 @@ Run from cwd:
 {{end}}
 {{if:kiro}}
 Run from the worktree: start each git command with `cd "WORKTREE_PATH" &&`.
+{{end}}
+{{if:opencode}}
+Run from the worktree: give each git `shell` call `workdir: "WORKTREE_PATH"`.
 {{end}}
 - `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for total +/- and files-changed count
 - `git diff --stat origin/DEFAULT_BRANCH...HEAD | head -10` and pick top 5 files by churn

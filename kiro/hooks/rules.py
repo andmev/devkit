@@ -41,20 +41,32 @@ stay Claude-only. A rule that Kiro cannot express is reported, not dropped silen
 are atomic (temp file + rename); a changed file that existed gets a backup next to it
 (`<file>.bak-YYYYMMDD`, below KIRO_HOME).
 
+OpenCode renderer (v2.4.5; files below the OpenCode config dir: OPENCODE_CONFIG_DIR, else
+$XDG_CONFIG_HOME/opencode, else ~/.config/opencode; see the section "OpenCode renderer"
+below): rules.py writes these files. Global rules at the end of the `permissions` array of
+`opencode.jsonc` (else `opencode.json`; comments stay), rule lines in a devkit block of the
+user's `AGENTS.md` when it exists, else in `devkit/global-rules.md`, which the `instructions`
+key of the config lists (devkit never creates AGENTS.md: OpenCode reads ~/.claude/CLAUDE.md
+only while it is missing), project rules and guards in the devkit-owned `devkit/rules.json` (the devkit
+OpenCode plugin reads it), guard scripts in `devkit/guards/`. Allow rules stay Claude-only. A
+rule that OpenCode cannot express is reported. Same atomic writes and backups as Kiro.
+
 CLI (skills run python3 "<devkit root>/hooks/rules.py" <command>):
-    apply --harness claude|kiro|all-installed [--current claude|kiro]
+    apply --harness claude|kiro|opencode|all-installed [--current claude|kiro|opencode]
           [--scope project|global|all] [--project DIR] [--previous-setup-rules TEXT] [--dry-run]
-          Writes the Kiro files and prints the claude plan for the agent.
+          Writes the Kiro and OpenCode files and prints the claude plan for the agent.
           all-installed: every installed harness (the --current one, Claude Code when
-          ~/.claude exists, Kiro CLI when KIRO_HOME/devkit/install-manifest.json exists), so
-          one rule change reaches all of them. Only the --current harness creates a new
-          project file (a Claude project file is in the repository).
+          ~/.claude exists, Kiro CLI when KIRO_HOME/devkit/install-manifest.json exists,
+          OpenCode when <OpenCode config dir>/devkit/install-manifest.json exists), so one rule
+          change reaches all of them. Only the --current harness creates a new Claude project
+          file (it is in the repository); the Kiro and OpenCode project files are outside the
+          repository, so any run may create them.
           --dry-run: write nothing, print each full new file.
     add --scope global|project [--project DIR] --kind deny|ask|allow|guard|line --match TEXT
         [--script NAME] [--date YYYY-MM-DD] [--cause TEXT]
-    migrate --harness claude|kiro [--dry-run]   import learn's old rules into global.md
+    migrate --harness claude|kiro|opencode [--dry-run]   import learn's old rules into global.md
     list [--project DIR]                   print the canonical records as JSON lines
-    harnesses [--current claude|kiro]      print the installed harnesses
+    harnesses [--current claude|kiro|opencode]   print the installed harnesses
 Exit 0: done. Exit 1: a rule file or target file is not valid; nothing was written.
 Exit 2: bad arguments.
 
@@ -67,6 +79,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -463,13 +476,20 @@ class _Lock:
         return False
 
 
-def _write_all(changes: list) -> None:
+def _write_all(changes: list, claude_paths=()) -> None:
     """Write the changes. Under the lock, first check that no target changed since it was
-    read (another process): then stop before any write."""
+    read (another process): then stop before any write. A change whose real file is a
+    Claude Code file (_is_claude_file; claude_paths: the Claude files of the plan) stops the
+    run before any write: only an agent Edit changes those."""
     if not changes:
         return
     if any(c.by_agent for c in changes):              # a Claude Code file: never from Python
         raise ValueError("rules.py does not write Claude Code files; the agent edits them")
+    for c in changes:
+        if _is_claude_file(c.path, claude_paths):
+            raise RulesError("%s resolves to the Claude Code file %s; rules.py never writes "
+                             "it and nothing was changed. Make it a separate file, or let "
+                             "the agent edit it" % (c.path, os.path.realpath(c.path)))
     with _Lock():
         for c in changes:
             if _read_bytes(c.path) != c.before:
@@ -994,6 +1014,7 @@ code, stdout and stderr of the guard pass through.
 """
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -1468,6 +1489,12 @@ class KiroRenderer:
         lines = [r["match"] for r in records if r["kind"] == "line"]
         if lines:
             steer = os.path.join(kiro, "steering", "devkit-rules.md")
+            if _is_claude_file(steer):
+                # A write would go through the link into a Claude file (agent Edit only).
+                sys.stderr.write("rules.py: %s resolves to the Claude file %s; devkit does "
+                                 "not write it, so Kiro does not get the rule lines\n"
+                                 % (steer, os.path.realpath(steer)))
+                return changes
             old = _read(steer)
             new = _steering_with(old, lines, steer)
             if new is not None:
@@ -1579,7 +1606,998 @@ class KiroRenderer:
         return []
 
 
-RENDERERS = {"claude": ClaudeRenderer, "kiro": KiroRenderer}
+# ---- OpenCode renderer ---------------------------------------------------------
+#
+# OpenCode v2.4.5 (source: github.com/sst/opencode tag v2.4.5, "S" = packages/). All files are
+# below the OpenCode global config dir (opencode_home()):
+#   global rules   the config file that loads last (opencode.jsonc if it exists, else
+#                  opencode.json): the `permissions` array; checked against the rules of
+#                  both files, in load order. The deny items also go to devkit/rules.json
+#                  "global", which the plugin enforces (an agent's own allow loads later).
+#   rule lines     AGENTS.md: a devkit block between the _STEER_BEGIN/_STEER_END markers
+#   project rules  devkit/rules.json (devkit owns it; the devkit OpenCode plugin reads it)
+#   guards         devkit/rules.json "guards" + the script in devkit/guards/<script>
+# Allow rules stay Claude-only (as for Kiro). A rule with no safe OpenCode form is reported in
+# OPENCODE_SKIPPED, never guessed.
+#
+# Permission rules (S/schema/src/permission.ts:59-63): {"action", "resource", "effect":
+# "allow"|"deny"|"ask"}. The LAST matching rule wins (S/core/src/permission/policy.ts:93-103);
+# documents load in order and their rules are concatenated (S/core/src/config/plugin/agent.ts:
+# 63-71), and a file's legacy `permission` object comes before its `permissions` array
+# (S/core/src/config/normalize.ts:191-200). So devkit appends at the END of the array.
+# Matching (S/core/src/util/wildcard.ts): "*" is any text (also "/"), "?" one character, a
+# trailing " *" also matches nothing ("git push *" matches "git push"); case counts, except
+# for path actions on macOS and Windows.
+#
+# devkit/rules.json (format version 1; the devkit OpenCode plugin, Task 13, implements the
+# reader). OpenCode releases have no uncommitted per-project config (the project overlay is
+# behind an experimental flag), so project rules live here:
+#   {"version": 1,
+#    "projects": {"<realpath of the checkout root>":
+#                   {"permissions": [{"action", "resource", "effect"}, ...]}},
+#    "global": {"permissions": [{"action", "resource", "effect": "deny"}, ...]},
+#    "guards": [{"matcher": "<Claude tool matcher, as in global.md>",
+#                "script": "<absolute path below devkit/guards/>"}]}
+# - permissions: the same items and meaning as the OpenCode `permissions` array (last match
+#   wins). The plugin applies the items of each project whose path holds the session
+#   directory, the shell workdir or the target file, in its tool `execute.before` hook; a path
+#   resource is relative to the project path (also to the git worktree of the file and to the
+#   session directory): a "deny" throws (blocks the call), an "ask" blocks (it cannot ask).
+# - global: the devkit global deny items (the same items rules.py adds to the OpenCode
+#   config). OpenCode adds an agent's own permissions (agents.<id>.permissions, agent files)
+#   AFTER the config rules (S/core/src/config/plugin/agent.ts), so an agent that allows
+#   "shell *" would override a config deny. The plugin enforces these denies itself, for every
+#   session and agent; a path resource is relative to the session folder, else absolute.
+#   Global ask items stay in the config only (the plugin cannot ask).
+# - guards: the plugin runs the script with a Claude-style PreToolUse event (stdin JSON,
+#   devkit tool names) for each tool call that the Claude matcher selects; exit 2 blocks.
+# - permissions and global hold only items of the actions in _OC_PLUGIN_ACTIONS.
+# - No other keys. rules.py refuses a file with another shape and changes nothing.
+
+OPENCODE_SKIPPED = []   # (scope, kind, rule) that has no OpenCode form; plan() resets it
+# (scope, kind, rule) outside the devkit plugin scope (_OC_PLUGIN_ACTIONS); plan() resets it
+OPENCODE_NATIVE_ONLY = []
+# Scope of devkit/rules.json (user decision 2026-12-08): the devkit plugin enforces project and
+# global rules only for the OpenCode tools shell, read, write, edit, patch, grep and glob (the
+# actions below; write and patch use "edit"). Every other tool (webfetch, websearch, subagent,
+# skill, MCP tools) is left to OpenCode's native permissions: a global rule for it goes to the
+# config only, and a project rule for it stays Claude-only (OpenCode has no per-project config).
+# Keep in sync with COVERED_TOOLS in adapters/opencode/devkit.js.
+_OC_PLUGIN_ACTIONS = frozenset({"shell", "read", "edit", "grep", "glob"})
+OPENCODE_RULES_VERSION = 1
+
+# Claude file tools -> the OpenCode action. edit, write and patch share the "edit" action
+# (S/core/src/tool/AGENTS.md "Permissions"; write.ts:50, file-write.ts:73-75).
+_OC_FILE_ACTIONS = {"Read": "read", "Edit": "edit", "Write": "edit", "MultiEdit": "edit",
+                    "NotebookEdit": "edit"}
+# Claude tools that map only as a whole tool (no argument). Action = tool name: websearch.ts:59,
+# subagent.ts:104 (resource: the agent id), skill.ts:53. Agent and skill names differ between
+# the harnesses (Explore vs explore, devkit:plan vs devkit-plan), so a rule with an argument
+# is skipped.
+_OC_WHOLE = {"WebSearch": "websearch", "Agent": "subagent", "Task": "subagent",
+             "Skill": "skill", "Grep": "grep", "Glob": "glob"}   # grep.ts, glob.ts: action = name
+_OC_HOST = re.compile(r"^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
+
+
+def opencode_home() -> str:
+    """The OpenCode global config dir: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode,
+    else ~/.config/opencode (S/util/src/global.ts:79, S/util/src/global-roots.ts:7). An empty
+    variable counts as not set."""
+    configured = os.environ.get("OPENCODE_CONFIG_DIR")
+    if configured:
+        return configured
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return os.path.join(xdg if xdg else os.path.join(home(), ".config"), "opencode")
+
+
+def opencode_manifest() -> str:
+    """The install manifest that tools/install.py writes: OpenCode has devkit when it exists."""
+    return os.path.join(opencode_home(), "devkit", "install-manifest.json")
+
+
+def opencode_rules_file() -> str:
+    return os.path.join(opencode_home(), "devkit", "rules.json")
+
+
+def opencode_global_rules_file() -> str:
+    """The file that gets the global rule lines for OpenCode. OpenCode reads the first that
+    exists of <config>/AGENTS.md and ~/.claude/CLAUDE.md (S/core/src/config/plugin/
+    instruction.ts globalFiles), so devkit never creates AGENTS.md: that would hide the user's
+    CLAUDE.md. A user's AGENTS.md gets the devkit block. Else the lines go to the devkit-owned
+    devkit/global-rules.md, which the `instructions` key of the config lists (configured files
+    load next to the global file: instruction.ts configuredSource). Once devkit uses its own
+    file, it keeps it, so the lines never split."""
+    own = os.path.join(opencode_home(), "devkit", "global-rules.md")
+    agents = os.path.join(opencode_home(), "AGENTS.md")
+    if not os.path.isfile(agents) or os.path.exists(own):
+        return own
+    if _is_claude_file(agents):
+        # A write would go through the link into a Claude file, which only an agent Edit may
+        # change (project rule). OpenCode reads the link anyway; the lines go to devkit's file.
+        sys.stderr.write("rules.py: %s resolves to the Claude file %s; devkit does not write "
+                         "it and uses %s (listed in `instructions`)\n"
+                         % (agents, os.path.realpath(agents), own))
+        return own
+    return agents
+
+
+def _claude_dirs() -> list:
+    """The Claude Code config folders to protect: ~/.claude and, when set, CLAUDE_CONFIG_DIR
+    ("If you set CLAUDE_CONFIG_DIR, every ~/.claude path ... lives under that directory
+    instead", https://code.claude.com/docs/en/claude-directory)."""
+    dirs = [os.path.join(home(), ".claude")]
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    if configured:
+        configured = os.path.abspath(os.path.expanduser(configured))
+        if configured not in dirs:
+            dirs.append(configured)
+    return dirs
+
+
+def _claude_known_files() -> list:
+    """The Claude Code global files: CLAUDE.md, CLAUDE.local.md, settings.json and
+    settings.local.json in each Claude config folder (_claude_dirs)."""
+    return [os.path.join(claude, n) for claude in _claude_dirs() for n in
+            ("CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json")]
+
+
+def _is_claude_file(path: str, extra=()) -> bool:
+    """True when path (after symlinks) is a Claude Code file: inside ~/.claude,
+    CLAUDE_CONFIG_DIR or their hooks folders (after their own links), the same real file as a known Claude file
+    (_claude_known_files, plus `extra`: the Claude files of a plan; a dotfiles file that both
+    ~/.claude/CLAUDE.md and AGENTS.md link to is a Claude file), or named CLAUDE.md,
+    CLAUDE.local.md, settings.json or settings.local.json in a .claude folder."""
+    real = os.path.realpath(path)
+    folders = [f for d in _claude_dirs() for f in (d, os.path.join(d, "hooks"))]
+    for folder in folders:
+        claude = os.path.realpath(folder)
+        if real == claude or real.startswith(claude + os.sep):
+            return True
+    if any(real == os.path.realpath(f) for f in list(_claude_known_files()) + list(extra)):
+        return True
+    name = os.path.basename(real)
+    if name in ("CLAUDE.md", "CLAUDE.local.md"):
+        return True
+    return (name in ("settings.json", "settings.local.json")
+            and os.path.basename(os.path.dirname(real)) == ".claude")
+
+
+_OC_CONFIG_NAMES = ("opencode.json", "opencode.jsonc")   # S/core/src/config/discovery.ts names
+
+
+def _oc_config_paths() -> list:
+    """The global config files that exist, in the order OpenCode loads them: opencode.json,
+    then opencode.jsonc (S/core/src/config/discovery.ts names; config.ts loadDirectory). Their
+    permissions are concatenated in that order, so the last file's rules win."""
+    return [p for p in (os.path.join(opencode_home(), n) for n in _OC_CONFIG_NAMES)
+            if os.path.isfile(p)]
+
+
+def _oc_config_path() -> str:
+    """The file devkit writes: the one that loads last (opencode.jsonc if it exists, else
+    opencode.json), so a devkit deny comes after every rule of both files. OpenCode's own
+    config writer also picks jsonc first (config.ts:537-539)."""
+    paths = _oc_config_paths()
+    return paths[-1] if paths else os.path.join(opencode_home(), "opencode.json")
+
+
+def _oc_parse_config(text, path: str):
+    """A parsed OpenCode config file (strict JSON, else JSONC); {} for no or empty text."""
+    if text is None or not text.strip():
+        return {}
+    try:
+        return _json_strict(text)
+    except ValueError as e:
+        if "duplicate key" in str(e):
+            raise RulesError("%s: %s; nothing was changed" % (path, e))
+        return _jsonc_parse(text, path)
+
+
+def _oc_wildcard(text: str, pattern: str) -> bool:
+    """OpenCode Wildcard.match (S/core/src/util/wildcard.ts), case-sensitive."""
+    escaped = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0),
+                     pattern.replace("\\", "/"))
+    escaped = escaped.replace("*", ".*").replace("?", ".")
+    if escaped.endswith(" .*"):
+        escaped = escaped[:-3] + "( .*)?"
+    return re.match("^" + escaped + "$", text.replace("\\", "/"), re.S) is not None
+
+
+def _oc_paths(pattern: str):
+    """Claude path pattern -> OpenCode resources, or None.
+    OpenCode resources (S/core/src/file-access.ts:257-303): a path inside the working
+    directory is relative to it ("src/x.py"); any other path is absolute. "~/" in a rule of a
+    path action is expanded to the home dir (S/core/src/config/plugin/agent.ts:111-132).
+    - //abs -> /abs. Limit: it matches only paths outside the working directory.
+    - ~/x -> ~/x (same limit).
+    - /x (project root) and ./x, x (current dir) -> x, relative to the working directory.
+    - a leading **/ also matches at the top: **/x -> x and */x ("*" crosses "/")."""
+    if pattern.startswith("//"):
+        return [pattern[1:]] if len(pattern) > 2 else None
+    if pattern.startswith("~"):
+        return [pattern] if pattern == "~" or pattern.startswith("~/") else None
+    rel = pattern[1:] if pattern.startswith("/") else pattern
+    if rel.startswith("./"):
+        rel = rel[2:]
+    if not rel:
+        return None
+    if rel.startswith("**/") and len(rel) > 3:
+        return [rel[3:], "*/" + rel[3:]]
+    return ["*"] if rel == "**" else [rel]
+
+
+def opencode_permission(rule: str):
+    """Claude permission rule -> [(OpenCode action, resource)], or None when OpenCode has no
+    safe form for it (MCP, Glob, Grep, a named agent or skill, a WebFetch URL rule, ...)."""
+    m = _TOOL_RULE.match((rule or "").strip())
+    if not m:
+        return None
+    tool, arg = m.group(1), m.group(2)
+    if tool == "Bash":
+        # The shell resource is the text of each subcommand (S/core/src/shell/permissions.ts:
+        # 53-57). Old Claude form "cmd:*" -> "cmd *".
+        if arg is None:
+            return [("shell", "*")]
+        arg = arg.strip()
+        if arg.endswith(":*"):
+            arg = arg[:-2] + " *"
+        return [("shell", arg)] if arg else None
+    if arg is not None and ("(" in arg or ")" in arg):
+        return None
+    if tool in _OC_FILE_ACTIONS:
+        action = _OC_FILE_ACTIONS[tool]
+        if arg is None:
+            return [(action, "*")]
+        paths = _oc_paths(arg.strip())
+        return [(action, p) for p in paths] if paths else None
+    if tool == "WebFetch":
+        # The webfetch resource is the URL as written, without the fragment (webfetch.ts:
+        # 141-152). domain:x -> the URL forms of host x.
+        if arg is None:
+            return [("webfetch", "*")]
+        host = arg[7:] if arg.startswith("domain:") else ""
+        if not _OC_HOST.match(host):
+            return None
+        return [("webfetch", "*://" + host), ("webfetch", "*://%s/*" % host),
+                ("webfetch", "*://%s:*" % host)]
+    if tool in _OC_WHOLE and arg is None:
+        return [(_OC_WHOLE[tool], "*")]
+    return None
+
+
+def _oc_native_only(rec) -> bool:
+    """True for a deny or ask record whose OpenCode form is outside the plugin scope."""
+    if rec["kind"] not in ("deny", "ask"):
+        return False
+    conv = opencode_permission(rec["match"])
+    return conv is not None and any(a not in _OC_PLUGIN_ACTIONS for a, _ in conv)
+
+
+def _opencode_wanted(records: list, scope: str) -> list:
+    """The OpenCode items for the deny and ask records: all ask items, then all deny items
+    (each group in record order). OpenCode uses the LAST matching rule
+    (https://opencode.ai/docs/permissions/), so a broad ask after a deny would make the
+    denied call approvable."""
+    wanted = []
+    for rec in records:
+        if rec["kind"] not in ("deny", "ask"):
+            continue                                  # allow rules stay in Claude files
+        conv = opencode_permission(rec["match"])
+        if conv is None:
+            OPENCODE_SKIPPED.append((scope, rec["kind"], rec["match"]))
+            continue
+        items = [{"action": a, "resource": r, "effect": rec["kind"]} for a, r in conv]
+        # Claude Code: a Read deny rule also blocks Edit and Write on the same path
+        # (https://code.claude.com/docs/en/permissions#read-and-edit). A bare Read deny only
+        # removes the Read tool.
+        if rec["kind"] == "deny" and rec["match"].strip().startswith("Read("):
+            items += [dict(it, action="edit") for it in items]
+        wanted += [it for it in items if it not in wanted]
+    return sorted(wanted, key=lambda it: STRICTNESS[it["effect"]])   # stable
+
+
+def _oc_item_ok(item) -> bool:
+    return (isinstance(item, dict) and isinstance(item.get("action"), str)
+            and isinstance(item.get("resource"), str) and item.get("effect") in STRICTNESS)
+
+
+def _oc_intersects(a: str, b: str) -> bool:
+    """True when some text matches both OpenCode wildcards a and b ("*" any text, "?" one
+    character, a trailing " *" also matches nothing; S/core/src/util/wildcard.ts). Overlap,
+    not inclusion: deny ".env*" and allow "*local" share ".env.local"."""
+    def forms(p):
+        p = p.replace("\\", "/")
+        return [p, p[:-2]] if p.endswith(" *") else [p]
+
+    def meet(x, y):
+        seen = {}
+
+        def f(i, j):
+            key = (i, j)
+            if key in seen:
+                return seen[key]
+            seen[key] = False
+            if i == len(x) and j == len(y):
+                r = True
+            elif i < len(x) and x[i] == "*":
+                r = f(i + 1, j) or (j < len(y) and f(i, j + 1))
+            elif j < len(y) and y[j] == "*":
+                r = f(i, j + 1) or (i < len(x) and f(i + 1, j))
+            else:
+                r = (i < len(x) and j < len(y)
+                     and (x[i] == y[j] or x[i] == "?" or y[j] == "?") and f(i + 1, j + 1))
+            seen[key] = r
+            return r
+        return f(0, 0)
+    return any(meet(x, y) for x in forms(a) for y in forms(b))
+
+
+_OC_PATH_ACTIONS = ("external_directory", "read", "edit")
+
+
+def _oc_ignores_case(action: str, platform=None) -> bool:
+    """OpenCode ignores case for path actions on macOS and Windows and for every action on
+    Windows (S/core/src/permission/policy.ts ignoresCase). `action` may be a wildcard: it
+    ignores case when it can match a path action."""
+    platform = platform or sys.platform
+    if platform == "win32":
+        return True
+    return platform == "darwin" and any(_oc_intersects(action, a) for a in _OC_PATH_ACTIONS)
+
+
+# -- OpenCode config text -> rule text (copied from OpenCode v2.4.5) ----------------
+# Sources, tag v2.4.5: packages/core/src/config/variable.ts (replaceEnv, substituteEnv) and
+# packages/core/src/config/plugin/agent.ts (expandPermissions, expandHome), with Node's
+# path.posix.join/normalize. Where devkit cannot know the exact text, the item has no forms
+# (None) and overlaps every item.
+
+_OC_ENV_REF = re.compile(r"\{env:([^}]+)\}")
+_OC_PLAIN_JSON = re.compile(r'[\\"\x00-\x1f]')
+
+
+def _oc_has_file_ref(item: dict) -> bool:
+    """True when the action or resource holds a {file:path} reference. Its text is known only
+    when OpenCode loads the config, so the item can match any call."""
+    return any(isinstance(item.get(k), str) and "{file:" in item[k] for k in ("action", "resource"))
+
+
+def _oc_substitute(text, raw=False):
+    """The parsed string after OpenCode's {env:VAR} substitution (variable.ts replaceEnv): the
+    value of VAR, or "" when it is unset or empty. OpenCode substitutes in the config text
+    before it parses the JSON. It inserts the raw value when the whole text still parses
+    (raw=True: JSON escapes in the value are decoded, "\\u002a" becomes "*"), else the value
+    escaped for JSON (raw=False: the value as it is). Return None when the raw value is not
+    a valid JSON string part by itself (a quote, a control character or a broken escape):
+    the parsed text is then unknown."""
+    if not isinstance(text, str) or "{env:" not in text:
+        return text
+    unknown = []
+
+    def value(m):
+        v = os.environ.get(m.group(1)) or ""
+        if not raw or not _OC_PLAIN_JSON.search(v):
+            return v
+        try:
+            return json.loads('"' + v + '"')
+        except ValueError:
+            unknown.append(v)
+            return ""
+    out = _OC_ENV_REF.sub(value, text)
+    return None if unknown else out
+
+
+def _node_posix_normalize(p: str) -> str:
+    """Node's path.posix.normalize: no "." or empty segments, ".." removes the segment before
+    it (not above the root), one leading "/", a trailing "/" stays."""
+    if not p:
+        return "."
+    absolute, trailing = p.startswith("/"), p.endswith("/")
+    out = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if out and out[-1] != "..":
+                out.pop()
+            elif not absolute:
+                out.append("..")
+            continue
+        out.append(seg)
+    body = "/".join(out)
+    if not body:
+        return "/" if absolute else ("./" if trailing else ".")
+    if trailing:
+        body += "/"
+    return "/" + body if absolute else body
+
+
+def _oc_expand_home(action: str, resource: str):
+    """The resource as OpenCode uses it (agent.ts expandHome): for a path action, "~" and
+    "$HOME" are the home folder; "~/x", "$HOME/x" and "$HOME\\x" become path.join(home, x),
+    which joins with "/" and normalizes ("~//s/*" is <home>/s/*). Other actions keep the
+    text. None when home is not a POSIX path (OpenCode then uses path.win32)."""
+    if action not in _OC_PATH_ACTIONS or not isinstance(resource, str):
+        return resource
+    if resource in ("~", "$HOME"):
+        return home()
+    if resource.startswith("~/"):
+        rest = resource[2:]
+    elif resource.startswith("$HOME/") or resource.startswith("$HOME\\"):
+        rest = resource[6:]
+    else:
+        return resource
+    base = home()
+    if not base.startswith("/"):
+        return None
+    return _node_posix_normalize("/".join(p for p in (base, rest) if p))
+
+
+def _oc_forms(item: dict):
+    """The (action, resource) pairs that OpenCode can match for this config item: {env:VAR}
+    substituted (raw or escaped, see _oc_substitute: devkit does not parse the whole text, so
+    both forms count), then home expanded. None when the text is unknown: a {file:path}
+    reference, a value that is not a JSON string part, or a home that is not a POSIX path."""
+    if _oc_has_file_ref(item):
+        return None
+    forms = []
+    for raw in (False, True):
+        act = _oc_substitute(item.get("action", ""), raw)
+        res = _oc_substitute(item.get("resource", ""), raw)
+        if act is None or res is None:
+            return None
+        res = _oc_expand_home(act, res)
+        if res is None:
+            return None
+        if (act, res) not in forms:
+            forms.append((act, res))
+    return forms
+
+
+def _oc_overlap(a: dict, b: dict, platform=None) -> bool:
+    """True when items a and b can match the same call (action and resource overlap). Paths
+    compare after {env:VAR} substitution and home expansion (~/x is /Users/u/x) and without
+    case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on macOS. An item
+    whose text devkit cannot know (_oc_forms None) overlaps every item."""
+    forms_a, forms_b = _oc_forms(a), _oc_forms(b)
+    if forms_a is None or forms_b is None:
+        return True
+    for act_a, res_a in forms_a:
+        for act_b, res_b in forms_b:
+            if not _oc_intersects(act_a, act_b):
+                continue
+            x, y = res_a, res_b
+            if _oc_ignores_case(act_a, platform) or _oc_ignores_case(act_b, platform):
+                x, y = x.lower(), y.lower()
+            if _oc_intersects(x, y):
+                return True
+    return False
+
+
+def _oc_covered(items: list, want: dict) -> bool:
+    """True if the list already gives want (or something stricter) for its own resource: an
+    item with the same action and resource and an equal or stricter effect, and no later
+    weaker item that can match any of the same calls (last match wins)."""
+    level = STRICTNESS[want["effect"]]
+    last = None
+    forms = _oc_forms(want)
+    for i, it in enumerate(items):
+        # An item whose text is unknown is never the same rule.
+        if forms is not None and _oc_forms(it) == forms:
+            last = i
+    if last is None or STRICTNESS.get(items[last].get("effect"), 0) < level:
+        return False
+    return not any(STRICTNESS.get(it.get("effect"), 0) < level and _oc_overlap(it, want)
+                   for it in items[last + 1:])
+
+
+def _oc_add(items: list, wanted: list) -> list:
+    """Append each wanted item that the list does not cover (wanted: asks, then denies). A
+    new ask that overlaps an earlier deny would weaken it (last match wins), so that deny is
+    appended again after the new items: every deny stays after the asks that could override
+    it. Items are only appended, never moved or removed. Return the appended items."""
+    start = len(items)
+    added = []
+    for want in wanted:
+        if not _oc_covered(items, want):
+            items.append(dict(want))
+            added.append(want)
+    weaker = [it for it in added if it["effect"] != "deny"]
+    for old in list(items[:start]):
+        if (old.get("effect") == "deny" and _oc_item_ok(old)
+                and any(_oc_overlap(old, w) for w in weaker)
+                and not _oc_covered(items, old)):
+            again = {"action": old["action"], "resource": old["resource"], "effect": "deny"}
+            items.append(again)
+            added.append(again)
+    return added
+
+
+# -- JSON with comments (opencode.jsonc) -------------------------------------------
+
+def _jsonc_tokens(text: str, path: str) -> list:
+    """Tokens of a JSONC text: (kind, start, end), kind is "string", "comment", "literal" or
+    one of { } [ ] : ,. Whitespace is not a token. Raise RulesError on an open string or
+    comment or an unexpected character."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n﻿":
+            i += 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            if j >= n:
+                raise RulesError("%s: a string is not closed; nothing was changed" % path)
+            out.append(("string", i, j + 1))
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(("comment", i, j))
+            i = j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j < 0:
+                raise RulesError("%s: a comment is not closed; nothing was changed" % path)
+            out.append(("comment", i, j + 2))
+            i = j + 2
+        elif ch in "{}[]:,":
+            out.append((ch, i, i + 1))
+            i += 1
+        elif re.match(r"[-0-9A-Za-z+.]", ch):
+            j = i
+            while j < n and re.match(r"[-0-9A-Za-z+.]", text[j]):
+                j += 1
+            out.append(("literal", i, j))
+            i = j
+        else:
+            raise RulesError("%s: unexpected character %r; nothing was changed" % (path, ch))
+    return out
+
+
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate key %r" % sorted(k for k in keys if keys.count(k) > 1)[0])
+    return dict(pairs)
+
+
+def _json_strict(text: str):
+    """json.loads with no duplicate keys and no NaN/Infinity. Raise ValueError."""
+    return json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+
+
+def _jsonc_parse(text: str, path: str):
+    """Parse JSONC: comments and trailing commas are dropped first. Raise RulesError."""
+    tokens = _jsonc_tokens(text, path)
+    chars = list(text)
+    sig = [t for t in tokens if t[0] != "comment"]
+    for kind, start, end in tokens:
+        if kind == "comment":
+            chars[start:end] = [" "] * (end - start)
+    for k, tok in enumerate(sig):
+        if tok[0] == "," and k + 1 < len(sig) and sig[k + 1][0] in ("]", "}"):
+            chars[tok[1]] = " "
+    try:
+        return _json_strict("".join(chars).replace("﻿", " "))
+    except ValueError as e:
+        raise RulesError("%s is not valid JSON with comments (%s); nothing was changed"
+                         % (path, e))
+
+
+def _oc_check_config(data, path: str) -> list:
+    """The permissions list of a parsed OpenCode config. Raise RulesError for a shape that
+    devkit does not change."""
+    if not isinstance(data, dict):
+        raise RulesError("%s: the top level is not an object; nothing was changed" % path)
+    perms = data.get("permissions", [])
+    if not isinstance(perms, list) or not all(_oc_item_ok(it) for it in perms):
+        raise RulesError("%s: permissions is not a list of {action, resource, effect} items; "
+                         "nothing was changed" % path)
+    instructions = data.get("instructions", [])
+    if not isinstance(instructions, list) or not all(isinstance(i, str) for i in instructions):
+        raise RulesError("%s: instructions is not a list of strings; nothing was changed" % path)
+    return perms
+
+
+def _oc_action_v1(action: str) -> str:
+    """A v1 `permission`/`tools` key as a v2 action (S/core/src/v1/config/migrate.ts
+    normalizeAction, renamedTool)."""
+    if action in ("write", "patch", "apply_patch"):
+        return "edit"
+    return {"task": "subagent", "bash": "shell",
+            "experimental_image_generate": "generate_image",
+            "experimental_video_generate": "generate_video"}.get(action, action)
+
+
+def _oc_effective(data, path: str) -> list:
+    """The rules that OpenCode makes from one parsed config, in its order: the legacy `tools`
+    map (true -> allow, false -> deny, resource "*"), then the legacy `permission` value
+    (a string for every action, or per action a string or a {resource: effect} map), then
+    the native `permissions` list (S/core/src/config/normalize.ts: [...toolRules,
+    ...permissionRules, ...nativePermissions]). Raise RulesError for a shape that devkit
+    cannot read: it cannot check the add-or-stricter contract against it."""
+    perms = _oc_check_config(data, path)
+    out = []
+
+    def refuse(key):
+        raise RulesError("%s: %s has a form devkit cannot read; nothing was changed"
+                         % (path, key))
+    tools = data.get("tools")
+    if tools is not None:
+        if not isinstance(tools, dict) or not all(isinstance(v, bool) for v in tools.values()):
+            refuse("tools")
+        out += [{"action": _oc_action_v1(k), "resource": "*",
+                 "effect": "allow" if v else "deny"} for k, v in tools.items()]
+    legacy = data.get("permission")
+    if legacy is not None:
+        if isinstance(legacy, str):
+            if legacy not in STRICTNESS:
+                refuse("permission")
+            out.append({"action": "*", "resource": "*", "effect": legacy})
+        elif isinstance(legacy, dict):
+            for k, v in legacy.items():
+                if isinstance(v, str) and v in STRICTNESS:
+                    out.append({"action": _oc_action_v1(k), "resource": "*", "effect": v})
+                elif isinstance(v, dict) and all(e in STRICTNESS for e in v.values()):
+                    out += [{"action": _oc_action_v1(k), "resource": r, "effect": e}
+                            for r, e in v.items()]
+                else:
+                    refuse("permission.%s" % k)
+        else:
+            refuse("permission")
+    return out + [dict(it, action=_oc_action_v1(it["action"]))
+                  if it["action"].startswith("experimental_") else it for it in perms]
+
+
+def _match_close(sig: list, k: int) -> int:
+    """The index in sig of the bracket that closes sig[k]."""
+    depth = 0
+    for j in range(k, len(sig)):
+        if sig[j][0] in "{[":
+            depth += 1
+        elif sig[j][0] in "}]":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _line_indent(text: str, pos: int):
+    """The indent before pos when only whitespace is between the line start and pos."""
+    start = text.rfind("\n", 0, pos) + 1
+    head = text[start:pos]
+    return head if not head.strip() else None
+
+
+def _jsonc_insert(text: str, sig: list, open_k: int, close_k: int, entries: list,
+                  default_indent: str) -> str:
+    """Insert the entry texts before sig[close_k] (the closing bracket of sig[open_k]), with a
+    comma after the last old entry when it has none. Only whitespace before the closing
+    bracket is replaced, so every comment stays byte for byte."""
+    last = sig[close_k - 1]
+    close_pos = sig[close_k][1]
+    close_indent = _line_indent(text, close_pos)
+    first_indent = _line_indent(text, sig[open_k + 1][1]) if close_k - 1 > open_k else None
+    indent = first_indent if first_indent else (close_indent or "") + default_indent
+    ws = close_pos
+    while ws > 0 and text[ws - 1] in " \t\r\n":
+        ws -= 1
+    body = ",".join("\n" + indent + e for e in entries)
+    new = text[:ws] + body + "\n" + (close_indent or "") + text[close_pos:]
+    if close_k - 1 > open_k and last[0] != ",":
+        new = new[:last[2]] + "," + new[last[2]:]
+    return new
+
+
+def _jsonc_with(text: str, new_items: list, path: str, name: str = "permissions") -> str:
+    """Return the JSONC text with new_items appended to the top-level array `name` (made
+    when missing). Comments stay byte for byte."""
+    tokens = _jsonc_tokens(text, path)
+    sig = [t for t in tokens if t[0] != "comment"]
+    if not sig or sig[0][0] != "{" or _match_close(sig, 0) != len(sig) - 1:
+        raise RulesError("%s: the top level is not one object; nothing was changed" % path)
+    top_close = len(sig) - 1
+    perm, k = None, 1
+    while k < top_close:
+        if sig[k][0] != "string" or k + 2 > top_close or sig[k + 1][0] != ":":
+            raise RulesError("%s: unexpected form near position %d; nothing was changed"
+                             % (path, sig[k][1]))
+        key = json.loads(text[sig[k][1]:sig[k][2]])
+        v = k + 2
+        end = _match_close(sig, v) if sig[v][0] in "{[" else v
+        if end < 0 or sig[v][0] in "}]:,":
+            raise RulesError("%s: unexpected form near position %d; nothing was changed"
+                             % (path, sig[v][1]))
+        if key == name:
+            if sig[v][0] != "[":
+                raise RulesError("%s: %s is not a list; nothing was changed" % (path, name))
+            perm = (v, end)
+        k = end + 1
+        if k < top_close:
+            if sig[k][0] != ",":
+                raise RulesError("%s: unexpected form near position %d; nothing was changed"
+                                 % (path, sig[k][1]))
+            k += 1
+    entries = [json.dumps(it, ensure_ascii=False) for it in new_items]
+    if perm is not None:
+        return _jsonc_insert(text, sig, perm[0], perm[1], entries, "  ")
+    indent = (_line_indent(text, sig[1][1]) if top_close > 1 else None) or "  "
+    member = '%s: [%s\n%s]' % (
+        json.dumps(name), ",".join("\n" + indent + "  " + e for e in entries), indent)
+    return _jsonc_insert(text, sig, 0, top_close, [member], "  ")
+
+
+def _oc_config_with(text, wanted: list, path: str, instruction: str = None, prior=(),
+                    prior_instructions=()):
+    """Return the new text of an OpenCode config with the wanted items (add-or-stricter) and,
+    when instruction is set, that file in the `instructions` list; or the same text when
+    nothing is missing. `prior` holds the permissions of the config files that load before
+    this one: the check runs on the whole list in load order. Strict JSON is rewritten with
+    indent 2; JSONC (comments, trailing commas) gets text insertions, then the result must
+    parse to the expected data. Raise RulesError and change nothing when anything is
+    unclear."""
+    if text is None or not text.strip():
+        data = {}
+        if wanted:
+            added = _oc_add(list(prior), wanted)
+            if added:
+                data["permissions"] = added
+        if instruction and instruction not in prior_instructions:
+            data["instructions"] = [instruction]
+        return _dump(data).decode("utf-8") if data else text
+    try:
+        data = _json_strict(text)
+        strict = True
+    except ValueError as e:
+        if "duplicate key" in str(e):
+            raise RulesError("%s: %s; nothing was changed" % (path, e))
+        data = _jsonc_parse(text, path)
+        strict = False
+    perms = _oc_check_config(data, path)
+    added = _oc_add(list(prior) + _oc_effective(data, path), wanted)
+    have = data.get("instructions", [])
+    new_instr = [instruction] if (instruction and instruction not in have
+                                  and instruction not in prior_instructions) else []
+    if not added and not new_instr:
+        return text
+    data = dict(data)
+    if added:
+        data["permissions"] = list(perms) + added
+    if new_instr:
+        data["instructions"] = list(have) + new_instr
+    if strict:
+        return _dump(data).decode("utf-8")
+    new = text
+    if added:
+        new = _jsonc_with(new, added, path)
+    if new_instr:
+        new = _jsonc_with(new, new_instr, path, "instructions")
+    if _jsonc_parse(new, path) != data:
+        raise RulesError("%s: devkit could not add the rules safely; nothing was changed. "
+                         "Add them by hand: %s" % (path, json.dumps(
+                             {"permissions": added, "instructions": new_instr})))
+    return new
+
+
+# -- devkit/rules.json and AGENTS.md -------------------------------------------------
+
+def _oc_rules_data(before, path: str) -> dict:
+    """The parsed devkit/rules.json (a new one when before is None). Raise RulesError for
+    another shape."""
+    if before is None:
+        return {"version": OPENCODE_RULES_VERSION, "projects": {}, "guards": []}
+
+    def refuse(why):
+        raise RulesError("%s: %s; devkit does not change this file; nothing was changed"
+                         % (path, why))
+    try:
+        data = _json_strict(before.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        refuse("not valid JSON (%s)" % e)
+    if not isinstance(data, dict):
+        refuse("the top level is not an object")
+    extra = sorted(set(data) - {"version", "projects", "global", "guards"})
+    if extra:
+        refuse("unknown key %s" % extra[0])
+    if data.get("version", OPENCODE_RULES_VERSION) != OPENCODE_RULES_VERSION:
+        refuse("unknown version %r" % (data.get("version"),))
+    projects = data.get("projects", {})
+    if not isinstance(projects, dict):
+        refuse("projects is not an object")
+    def block_ok(block, effects):
+        # The plugin checks every field (devkit.js rulesProblem); so does rules.py.
+        return (isinstance(block, dict) and not set(block) - {"permissions"}
+                and isinstance(block.get("permissions", []), list)
+                and all(_oc_item_ok(it) and set(it) == {"action", "resource", "effect"}
+                        and it["effect"] in effects for it in block.get("permissions", [])))
+    for key, proj in projects.items():
+        if not os.path.isabs(key) or not block_ok(proj, ("allow", "deny", "ask")):
+            refuse("project %s has an unexpected form" % key)
+    glob = data.get("global", {"permissions": []})
+    if not block_ok(glob, ("deny",)):
+        refuse("global is not {permissions: [deny items]}")
+    guards = data.get("guards", [])
+    if not isinstance(guards, list) or not all(
+            isinstance(g, dict) and set(g) == {"matcher", "script"}
+            and isinstance(g["matcher"], str) and isinstance(g["script"], str)
+            for g in guards):
+        refuse("guards is not a list of {matcher, script} items")
+    data["version"] = OPENCODE_RULES_VERSION
+    data["projects"], data["guards"] = projects, guards
+    if "global" in data:
+        data["global"] = glob
+    return data
+
+
+_AGENTS_HEAD = "## devkit global rules\n\n"
+
+
+def _agents_md_with(old, lines: list, path: str):
+    """Return the new AGENTS.md text, or None when it has all lines already. The devkit block
+    sits between the marker comments; a file without them gets the block at the end (the
+    user text stays); broken markers stop the run."""
+    def block(items):
+        return "%s\n%s%s%s\n" % (_STEER_BEGIN, _AGENTS_HEAD,
+                                 "".join("- %s\n" % ln for ln in items), _STEER_END)
+    if old is None:
+        return block(lines)
+    begins, ends = old.count(_STEER_BEGIN), old.count(_STEER_END)
+    if begins == 0 and ends == 0:
+        return old + ("" if old.endswith("\n") or not old else "\n") + \
+            ("\n" if old.strip() else "") + block(lines)
+    if begins != 1 or ends != 1 or old.index(_STEER_BEGIN) > old.index(_STEER_END):
+        raise RulesError("%s: the devkit block markers are broken; nothing was changed. Fix "
+                         "them by hand" % path)
+    start = old.index(_STEER_BEGIN) + len(_STEER_BEGIN)
+    end = old.index(_STEER_END)
+    body = old[start:end]
+    have = {_norm(ln[2:]) for ln in body.splitlines() if ln.startswith("- ")}
+    add = [ln for ln in lines if _norm(ln) not in have]
+    if not add:
+        return None
+    body = body if body.endswith("\n") else body + "\n"
+    return old[:start] + body + "".join("- %s\n" % ln for ln in add) + old[end:]
+
+
+class OpenCodeRenderer:
+    """OpenCode: opencode.json(c) permissions and instructions, the global rule lines
+    (opencode_global_rules_file), devkit/rules.json (project rules and guards)."""
+
+    name = "opencode"
+
+    def __init__(self):
+        self._rules = None     # the one planned Change of devkit/rules.json
+
+    def _rules_update(self, update):
+        """Plan a change of devkit/rules.json. update(data) changes data in place and returns
+        True when it changed something. Project and global rules share one Change (two
+        Changes of one file would fail the stale-read check). Return a new Change or None."""
+        path = opencode_rules_file()
+        if self._rules is None:
+            before = _read_bytes(path)
+            data = _oc_rules_data(before, path)
+        else:
+            before = self._rules.before
+            data = json.loads(self._rules.after.decode("utf-8"))
+        if not update(data):
+            return None
+        after = _dump(data)
+        if self._rules is not None:
+            self._rules.after = after                 # already in a list of changes
+            return None
+        self._rules = Change(path, before, after,
+                             _backup_path(path) if before is not None else None)
+        return self._rules
+
+    def project_changes(self, checkout: str, folder: str, records: list, previous=None) -> list:
+        # previous (a setup rerun) is ignored: OpenCode files are add-only.
+        key = os.path.realpath(checkout)
+        for rec in records:
+            if _oc_native_only(rec):
+                OPENCODE_NATIVE_ONLY.append(("project", rec["kind"], rec["match"]))
+        wanted = _opencode_wanted([r for r in records if not _oc_native_only(r)], "project")
+
+        def update(data):
+            proj = data["projects"].get(key, {})
+            perms = list(proj.get("permissions", []))
+            if not _oc_add(perms, wanted):
+                return False
+            data["projects"][key] = dict(proj, permissions=perms)
+            return True
+        change = self._rules_update(update)
+        return [change] if change else []
+
+    def global_changes(self, records: list) -> list:
+        oc = opencode_home()
+        changes = []
+        wanted = _opencode_wanted(records, "global")
+        lines = [r["match"] for r in records if r["kind"] == "line"]
+        md, instruction = None, None
+        if lines:
+            md = opencode_global_rules_file()
+            if md != os.path.join(oc, "AGENTS.md"):
+                instruction = md               # the config must list the devkit file
+        if wanted or instruction:
+            # Every global config file counts, in load order; devkit writes the last one.
+            paths = _oc_config_paths()
+            path = paths[-1] if paths else _oc_config_path()
+            prior, prior_instr = [], []
+            for p in paths[:-1]:
+                parsed = _oc_parse_config(_read(p), p)
+                prior += _oc_effective(parsed, p)
+                prior_instr += parsed.get("instructions", [])
+            old = _read(path)
+            new = _oc_config_with(old, wanted, path, instruction, prior, prior_instr)
+            if new != old:
+                changes.append(Change(path, None if old is None else old.encode("utf-8"),
+                                      new.encode("utf-8"),
+                                      _backup_path(path) if old is not None else None))
+        for rec in records:
+            if _oc_native_only(rec):
+                OPENCODE_NATIVE_ONLY.append(("global", rec["kind"], rec["match"]))
+        # rules.json "global" holds only the denies of the tools that the plugin covers.
+        denies = [it for it in wanted
+                  if it["effect"] == "deny" and it["action"] in _OC_PLUGIN_ACTIONS]
+        if denies:
+            # The plugin enforces the global denies too: an agent's own allow loads after
+            # the config rules and would win (see "global" above).
+            def update(data):
+                perms = list(data.get("global", {}).get("permissions", []))
+                if not _oc_add(perms, denies):
+                    return False
+                data["global"] = {"permissions": perms}
+                return True
+            change = self._rules_update(update)
+            if change:
+                changes.append(change)
+        guards = [r for r in records if r["kind"] == "guard"]
+        if guards:
+            changes += self._guard_changes(oc, guards)
+        if lines:
+            old = _read(md)
+            new = _agents_md_with(old, lines, md)
+            if new is not None:
+                changes.append(Change(md, None if old is None else old.encode("utf-8"),
+                                      new.encode("utf-8"),
+                                      _backup_path(md) if old is not None else None))
+        return changes
+
+    def _guard_changes(self, oc: str, guards: list) -> list:
+        changes, entries, planned = [], [], set()
+        for g in guards:
+            if not _valid_matcher(g["match"]):
+                OPENCODE_SKIPPED.append(("global", "guard", g["match"]))
+                continue
+            src = os.path.join(guards_dir(), g["script"])
+            dst = os.path.join(oc, "devkit", "guards", g["script"])
+            body = _read_bytes(src)
+            if body is None:
+                raise RulesError("guard script not found: %s" % src)
+            have = _read_bytes(dst)
+            if have is None:
+                if dst not in planned:                 # one script, several matchers
+                    planned.add(dst)
+                    changes.append(Change(dst, None, body, None, executable=True))
+            elif have != body:                         # never overwrite a script
+                raise RulesError("%s differs from %s; nothing was changed. Compare them "
+                                 "and make them the same by hand" % (dst, src))
+            entries.append({"matcher": g["match"], "script": dst})
+
+        def update(data):
+            new = [e for e in entries if e not in data["guards"]]
+            data["guards"] += [e for i, e in enumerate(new) if e not in new[:i]]
+            return bool(new)
+        change = self._rules_update(update)
+        return changes + ([change] if change else [])
+
+    def import_global(self) -> list:
+        """OpenCode has no devkit rules history: nothing to import."""
+        return []
+
+
+RENDERERS = {"claude": ClaudeRenderer, "kiro": KiroRenderer, "opencode": OpenCodeRenderer}
 
 
 def renderer(harness: str):
@@ -1613,7 +2631,7 @@ def _plan(r, scope: str, project: str, previous, new_project_file: bool = True) 
 def plan(harness: str, scope: str, project: str = "", previous=None) -> list:
     """Return the changes that apply would write. Raise RulesError before any write."""
     r = renderer(harness)
-    del SKIPPED[:]
+    del SKIPPED[:], OPENCODE_SKIPPED[:], OPENCODE_NATIVE_ONLY[:]
     return _plan(r, scope, project, previous)
 
 
@@ -1623,7 +2641,8 @@ def apply(harness: str, scope: str = "all", project: str = "", previous=None,
     Code change (by_agent) is only planned: the agent makes it with the Edit or Write tool."""
     changes = plan(harness, scope, project, previous)
     if not dry_run:
-        _write_all([c for c in changes if not c.by_agent])
+        _write_all([c for c in changes if not c.by_agent],
+                   [c.path for c in changes if c.by_agent])
     return changes
 
 
@@ -1637,12 +2656,13 @@ def kiro_manifest() -> str:
 
 def installed_harnesses(current=None) -> list:
     """The harnesses that get the rules: the current one (the caller), Claude Code when
-    ~/.claude exists, Kiro CLI when its devkit install manifest exists."""
+    ~/.claude exists, Kiro CLI and OpenCode when their devkit install manifest exists."""
     out = []
     for name in sorted(RENDERERS):
         if name == current or \
                 (name == "claude" and os.path.isdir(os.path.join(home(), ".claude"))) or \
-                (name == "kiro" and os.path.isfile(kiro_manifest())):
+                (name == "kiro" and os.path.isfile(kiro_manifest())) or \
+                (name == "opencode" and os.path.isfile(opencode_manifest())):
             out.append(name)
     return out
 
@@ -1654,13 +2674,14 @@ def apply_installed(scope: str = "all", project: str = "", previous=None, dry_ru
     the Claude Code changes are only planned (the agent makes them with the Edit tool). Only
     the current harness may create its project file. Return (harnesses, changes)."""
     harnesses = installed_harnesses(current)
-    del SKIPPED[:]
+    del SKIPPED[:], OPENCODE_SKIPPED[:], OPENCODE_NATIVE_ONLY[:]
     changes = []
     for name in harnesses:
         changes += _plan(renderer(name), scope, project, previous,
                          new_project_file=(name == current or name != "claude"))
     if not dry_run:
-        _write_all([c for c in changes if not c.by_agent])
+        _write_all([c for c in changes if not c.by_agent],
+                   [c.path for c in changes if c.by_agent])
     return harnesses, changes
 
 
@@ -1788,6 +2809,16 @@ def _print_skipped() -> None:
     for scope, kind, rule in SKIPPED:
         print("kiro rules: no Kiro form for %s rule %s (%s); it stays Claude-only"
               % (kind, rule, scope))
+    for scope, kind, rule in OPENCODE_SKIPPED:
+        print("opencode rules: no OpenCode form for %s rule %s (%s); it stays Claude-only"
+              % (kind, rule, scope))
+    for scope, kind, rule in OPENCODE_NATIVE_ONLY:
+        if scope == "global":
+            print("opencode rules: %s rule %s (global) is outside the devkit plugin scope; only "
+                  "OpenCode's native permissions enforce it" % (kind, rule))
+        else:
+            print("opencode rules: %s rule %s (project) is outside the devkit plugin scope and "
+                  "OpenCode has no per-project config; it stays Claude-only" % (kind, rule))
 
 
 def cli(argv: list) -> int:

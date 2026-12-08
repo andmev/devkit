@@ -4,7 +4,12 @@
 Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `DEV_SITE`, `COMMIT_STYLE`, and `{{devkit_root}}` with actual values):
 
 ```
+{{if:claude,kiro}}
 First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
+{{end}}
+{{if:opencode}}
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md also applies (CLAUDE.md only when the project has no AGENTS.md); when two rules conflict, the stricter one wins.
+{{end}}
 
 Read the plan file at PLAN_FILE_PATH. Find the FIRST Task section (### Task N: or ### Iteration N:) that has uncompleted checkboxes ([ ]).
 
@@ -22,7 +27,7 @@ Complete ALL checkboxes in that section, then STOP.
 Do NOT continue to the next section.
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
-{{if:claude}}
+{{if:claude,opencode}}
 You run unattended as part of an autonomous plan execution. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call {{ask}}, do NOT pause for input, do NOT stop to request a decision or approval. Asking blocks the entire run indefinitely.
 {{end}}
 {{if:kiro}}
@@ -31,7 +36,12 @@ You run unattended as part of an autonomous plan execution. NOBODY is watching t
 
 When you hit a judgment call the plan does not spell out (e.g. "should this file be split?", "which name?", "one helper or two?"), DECIDE IT YOURSELF, in this order:
 1. the plan's stated intent and any explicit instruction in the Task section
+{{if:claude,kiro}}
 2. the project's own rules — its linter config, CLAUDE.md, and test conventions (read them; a lint rule such as a max-file-length settles "split the file" without asking anyone)
+{{end}}
+{{if:opencode}}
+2. the project's own rules — its linter config, AGENTS.md (CLAUDE.md only when the project has no AGENTS.md), and test conventions (read them; a lint rule such as a max-file-length settles "split the file" without asking anyone)
+{{end}}
 3. the dominant pattern in the surrounding code
 When those still leave it genuinely 50/50, pick the smaller, simpler, more reversible option and move on.
 

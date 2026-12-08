@@ -12,6 +12,9 @@ The devkit project permissions (store `permissions.md`, `.claude/settings.local.
 {{if:kiro}}
 The devkit project permissions (store `permissions.md`, `~/.kiro/workspace-roots/<sha256(project path)[:16]>/permissions.yaml` deny rules) block dangerous commands. These rules
 {{end}}
+{{if:opencode}}
+The devkit project permissions (store `permissions.md`, deny rules in `~/.config/opencode/devkit/rules.json` that the devkit plugin enforces) block dangerous commands. These rules
+{{end}}
 cover the code.
 
 ## Part 1. Rules while coding

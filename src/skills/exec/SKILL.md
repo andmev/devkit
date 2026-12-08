@@ -11,7 +11,12 @@ Execute plan file tasks sequentially, each in an isolated subagent.
 
 ## Arguments
 
+{{if:claude,kiro}}
 - `$ARGUMENTS` — absolute path to plan file (optional; if omitted, ask user to pick from `<store>/plans/`)
+{{end}}
+{{if:opencode}}
+- the text after `{{skill:exec}}` in the user's message — absolute path to plan file (optional; if omitted, ask user to pick from `<store>/plans/`)
+{{end}}
 
 ## Settings
 
@@ -26,9 +31,19 @@ These values are fixed:
 {{if:kiro}}
 - subagent model: the static `model` of the `{{worker}}` agent file (the build sets it; `invoke_sub_agent` has no model field). Do not pass `model` on {{agent_calls}}.
 {{end}}
+{{if:opencode}}
+- subagent model: the session model, or the model that the devkit plugin router sets on the call. Do not pass `model` on {{agent_calls}}.
+{{end}}
 - external reviewer: codex CLI through `run-external-review.sh` (reasoning effort `high`)
 
 Subagents run in the permission mode of this session. Do not pass `mode` on {{agent_calls}}.
+{{if:opencode}}
+
+The `subagent` tool returns at once: the subagent works in the background, and its result comes
+later as a `<background-result kind="subagent">` message. After each `subagent` call of this
+skill, end your turn and wait for that message. Do not poll, and do not start the next step before
+it arrives. In this skill, "wait for the subagent to return" means: wait for that message.
+{{end}}
 
 ## Store
 
@@ -89,7 +104,12 @@ Read prompt files from `{{skill_dir:exec}}/references/prompts/` (`task.md`, `fix
 
 After reading a prompt file, replace ALL placeholders with actual values before passing to a subagent. Subagents run in fresh contexts without plugin env vars.
 
+{{if:claude,kiro}}
 Subagents do not get the SessionStart context of this session, so they do not see the store rules (see https://code.claude.com/docs/en/sub-agents#what-loads-at-startup). Each prompt to a subagent (task, review, fixer, CI fix) tells it to read `RULES_FILE` and `PERMISSIONS_FILE` first and to obey them. The prompt files have this line. Add it to the prompts that this file writes inline.
+{{end}}
+{{if:opencode}}
+Subagents start in a fresh child session with only the prompt that you give, so they do not know the store rules. Each prompt to a subagent (task, review, fixer, CI fix) tells it to read `RULES_FILE` and `PERMISSIONS_FILE` first and to obey them. The prompt files have this line. Add it to the prompts that this file writes inline.
+{{end}}
 
 {{if:kiro}}
 Kiro CLI subagents do not inherit the worktree. They start in the workspace of this session (the
@@ -100,6 +120,18 @@ of `git rev-parse --show-toplevel`):
 
 ```
 Work only in the git worktree WORKTREE_PATH. Your shell starts in another folder: start every shell command with cd "WORKTREE_PATH" && (also git and test commands), and give the file tools absolute paths under WORKTREE_PATH. Never edit files or run git in another checkout.
+```
+
+{{end}}
+{{if:opencode}}
+OpenCode subagents do not inherit the worktree. They start in the folder of this session (the
+main checkout in Case B), and the `workdir` of a `shell` call holds for that call only. So put
+this text at the start of every prompt to a subagent that works on the code (task, review,
+fixer, CI fix), with `WORKTREE_PATH` replaced by `worktree_path` from Step 2 (Case A: the output
+of `git rev-parse --show-toplevel`):
+
+```
+Work only in the git worktree WORKTREE_PATH. Your shell starts in another folder: give every shell call workdir: "WORKTREE_PATH" (also git and test commands), and give the file tools absolute paths under WORKTREE_PATH. Never edit files or run git in another checkout.
 ```
 
 {{end}}
@@ -154,7 +186,12 @@ live check as skipped and logs a `[deviation]` line.
 
 Get `<store>` (see "Store"). If the command fails, stop.
 
+{{if:claude,kiro}}
 If `$ARGUMENTS` contains a file path, use it as an absolute path. If that path is not inside `<store>/plans/` (compare the `realpath` values), copy the file to `<store>/plans/<same file name>` (if that name exists, add `-2`, `-3`) and use the copy. Never edit, move or delete the original file: it can be a file in the repository. Tell the user the path of the copy. Otherwise, list `.md` files in `<store>/plans/`, excluding `completed/`. If exactly one plan found, use it automatically. If multiple found, ask the user to pick one using {{ask}}. `PLAN_FILE_PATH` is the absolute path of the plan in `<store>/plans/`. Do not copy the plan anywhere else.
+{{end}}
+{{if:opencode}}
+If the text after `{{skill:exec}}` contains a file path, use it as an absolute path. If that path is not inside `<store>/plans/` (compare the `realpath` values), copy the file to `<store>/plans/<same file name>` (if that name exists, add `-2`, `-3`) and use the copy. Never edit, move or delete the original file: it can be a file in the repository. Tell the user the path of the copy. Otherwise, list `.md` files in `<store>/plans/`, excluding `completed/`. If exactly one plan found, use it automatically. If multiple found, ask the user to pick one using {{ask}}. `PLAN_FILE_PATH` is the absolute path of the plan in `<store>/plans/`. Do not copy the plan anywhere else.
+{{end}}
 
 Read `<store>/project.md` and find the profile (see "Project profile").
 
@@ -175,6 +212,10 @@ Always run the plan in a git worktree. Do not ask the user. Never change the mai
 Before any other command of this step, record the folder where this Kiro CLI session started: `session_cwd=$(pwd)` (a plain `pwd`, no `cd` before it). Kiro CLI keeps the session logs under a hash of this folder, and the stats step of Step 9 needs it. Also record `session_id`: the value of the `devkit session id:` line that the devkit session hook put into your context at the session start (for example `sess_084a22a5-...`). If there is no such line, `session_id` is empty.
 
 {{end}}
+{{if:opencode}}
+Before any other command of this step, record the folder of this OpenCode session and its ID: `session_cwd=$(pwd)` and `session_id=$OPENCODE_SESSION_ID` (OpenCode sets this variable in every `shell` call; a plain call, no `workdir`). The stats step of Step 9 needs both. If the variable is empty, `session_id` is empty.
+
+{{end}}
 First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
@@ -184,6 +225,9 @@ First check where the session is:
 {{end}}
 {{if:kiro}}
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+{{end}}
+{{if:opencode}}
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (the devkit plugin keeps OpenCode project rules per checkout path, in `~/.config/opencode/devkit/rules.json`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness opencode --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
 {{end}}
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
@@ -204,6 +248,11 @@ First check where the session is:
    rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
    that starts there:
    `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+{{end}}
+{{if:opencode}}
+   The devkit plugin keeps OpenCode project rules per checkout path. Apply them to the new
+   worktree path too, so that they hold for the work there:
+   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness opencode --scope project --project "<worktree>"`.
 {{end}}
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. {{worktree_step}}
@@ -255,7 +304,7 @@ Repeat until no `[ ]` checkboxes remain in any Task section:
    - `{{subagent_param}}: "{{worker}}"`
    - `{{subagent_label}}: "Execute task N"`
    - The task prompt from `prompts/task.md`, with all placeholders substituted as described in the Placeholder Substitution section above
-{{if:kiro}}
+{{if:kiro,opencode}}
    - At its start, the worktree text of the Placeholder Substitution section, with `WORKTREE_PATH` replaced
 {{end}}
 6. **After subagent returns**, re-read the plan file and check if that task's checkboxes are now `[x]`
@@ -312,7 +361,12 @@ Loop up to 10 times:
 
 1. **Resolve the review prompt** — read `prompts/codex-review.md`. Replace `DIFF_COMMAND` with `git diff origin/DEFAULT_BRANCH...HEAD` on every iteration. Fixers commit their changes, so later reviews must include the committed branch diff. Also replace `PLAN_FILE_PATH` (so the reviewer can read the plan for intent) `PROGRESS_FILE_PATH` (so the reviewer can read prior review iterations and fixer responses and avoid re-reporting fixed issues), `RULES_FILE` and `PERMISSIONS_FILE`.
 
+{{if:claude,kiro}}
 2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the {{write_tool}} (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash {{skill_dir:exec}}/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with `run_in_background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the {{write_tool}} for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
+{{end}}
+{{if:opencode}}
+2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the {{write_tool}} (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash {{skill_dir:exec}}/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with the `shell` tool and `background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the {{write_tool}} for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
+{{end}}
 
 3. **Check the output** — the `NO ISSUES FOUND` marker counts as clean only when item 4's severity scan also comes back empty, so run that scan first. Marker present and no `CRITICAL` or `MAJOR` found → phase is done, proceed to step 8. That marker is the only clean result — the contract makes it mandatory — so never infer "clean" from output that lacks it. But the marker alone does not make a review clean either: a reviewer that echoes the phrase while still reporting a blocking finding is treated like any other finding output, and the findings win. Non-empty output without the marker must carry at least one `CRITICAL`, `MAJOR` or `MINOR` tag somewhere in stdout — a tag is what makes the output a review rather than a message. Output with neither the marker nor any tag is a reviewer failure: report `External review: reviewer failed (no findings and no clean marker)`, quoting the reviewer's first output line, and proceed to step 8. This is a whole-output check, not a per-line one — do not require every line to be tagged, or wrapped descriptions and blank separators would fail a real review. Output that clears this gate falls through to item 4 for severity classification.
 
@@ -349,6 +403,11 @@ The stats agent reads this session's main log + subagent logs from `~/.claude/pr
 Also replace `SESSION_CWD` with `session_cwd` from Step 2, `SESSION_ID` with `session_id` from Step 2 (empty if unknown) and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
 
 The stats agent reads this session's main log + sub-agent logs through the session reader (`sessions.py --harness kiro`; Kiro CLI keeps them in `~/.kiro/sessions/`), aggregates per-phase credit/duration/tool-use counts (Kiro logs have credits, no tokens), runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
+{{end}}
+{{if:opencode}}
+Also replace `SESSION_CWD` with `session_cwd` from Step 2, `SESSION_ID` with `session_id` from Step 2 (empty if unknown) and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
+
+The stats agent reads this session's main log + subagent logs through the session reader (`sessions.py --harness opencode`; OpenCode keeps them in its SQLite database `~/.local/share/opencode/opencode.db`), aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 {{end}}
 
 Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
@@ -393,7 +452,7 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
 
 4. **Watch CI** — first check the `ci:` value from item 0:
    - `ci: none` → do not watch. Report "CI: none (project setting)" and go to Step 11.
-{{if:claude}}
+{{if:claude,opencode}}
    - `ci: hetzner` → do not start a server. The user starts Hetzner runs only on their own demand, and a run costs money. Ask the user with {{ask}}: "CI for this project runs on Hetzner on-demand. Start a paid run for PR <url> now?" Without a clear yes, report "CI: not run (Hetzner run needs your yes)" and go to Step 11. With a yes, start the run in the way that the project documents (AGENTS.md, CLAUDE.md or `.github/workflows/`), reuse a running lease when there is one, and report its result. If the project documents no way, report "CI: Hetzner run not documented" and go to Step 11.
 {{end}}
 {{if:kiro}}
@@ -401,7 +460,12 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
 {{end}}
    - `ci: github` → continue below.
 
+{{if:claude,kiro}}
    Run `gh pr checks <pr> --watch --fail-fast` with `run_in_background: true`. You will be notified when done — do NOT poll. Then read the result:
+{{end}}
+{{if:opencode}}
+   Run `gh pr checks <pr> --watch --fail-fast` with the `shell` tool and `background: true`. You will be notified when done — do NOT poll. Then read the result:
+{{end}}
    - **All checks pass** → CI is green.
    - **No checks reported** → look for workflows: `ls .github/workflows/` and `gh workflow list`. No checks and no workflows = no CI. This is not a failure. Report "CI: none in this repository". No checks but `.github/workflows/` exists → the workflows have not started yet. Wait 30 s (a background `sleep 30`, then its notice) and watch again. Do this up to 5 times. Then report "CI: did not start".
    - **An auth or lookup error** (gh is not logged in, the PR or repository is not found) is not "no CI". Report the error as "CI: unknown — <error line>".
@@ -409,7 +473,12 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
    - **A check fails** → go to item 5.
 
 5. **Fix CI** (max 3 rounds):
+{{if:claude,kiro}}
    - Spawn a fresh Agent with `{{subagent_param}}: "{{worker}}"`, `{{subagent_label}}: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: first read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them; no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash {{skill_dir:exec}}/scripts/stage-and-commit.sh "<message>" <files>` (message in the project's commit style COMMIT_STYLE, else `fix: CI failure`; no devkit notes; only code files, never a store file), and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
+{{end}}
+{{if:opencode}}
+   - Start a fresh subagent with the {{agent_tool}}, `{{subagent_param}}: "{{worker}}"`, `{{subagent_label}}: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: first read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them; no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash {{skill_dir:exec}}/scripts/stage-and-commit.sh "<message>" <files>` (message in the project's commit style COMMIT_STYLE, else `fix: CI failure`; no devkit notes; only code files, never a store file), and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
+{{end}}
    - If the agent replies `NOT CAUSED BY THIS CHANGE`, stop the CI loop and report its reason.
    - Else run `git push` and go back to item 4.
    - After 3 rounds with CI still red, stop and report "CI: still failing after 3 fix rounds" with the failing check names.
@@ -446,6 +515,9 @@ With the work rules, this report is the only place for the decisions, deviations
 {{if:kiro}}
 - {{agent_calls}} pass neither `mode` nor `model` — subagents run in the session's permission mode on the static model of the `{{worker}}` agent file
 {{end}}
+{{if:opencode}}
+- {{agent_calls}} pass neither `mode` nor `model` — subagents run in the session's permission mode on the session model, or on the model that the devkit plugin router sets
+{{end}}
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
 - Ask about `ci:` and `dev site:` only when a step needs them and `<store>/project.md` does not have them with a value (see "Project settings")
 - Never write devkit files (plan, progress, backlog, notes, settings) into the repository or the worktree, and never commit them. The branch has only code commits. Commit messages follow the project's style and have no devkit notes
@@ -454,6 +526,9 @@ With the work rules, this report is the only place for the decisions, deviations
 {{end}}
 {{if:kiro}}
 - Subagents run with NO human available — they must NEVER ask the user a question (no question to the user, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, AGENTS.md, CLAUDE.md, steering files and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
+{{end}}
+{{if:opencode}}
+- Subagents run with NO human available — they must NEVER ask the user a question (no {{ask}}, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, AGENTS.md (CLAUDE.md only when the project has no AGENTS.md) and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
 {{end}}
 - The main working directory is never touched — no branch is created or checked out there and no changes land there; all git operations run inside the worktree
 - Never merge the PR and never push to the default branch, unless the project permissions allow it

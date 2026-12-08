@@ -39,7 +39,12 @@ Rules for all classes:
   task subagent, review, Codex loop, PR. Never edit code outside `exec`.
 - At each stage, say in one line where we are and what comes next, for example
   "Stage 2/4: plan. Next: your approval."
+{{if:claude,kiro}}
 - A slash command (`{{skill_any}}`) is a manual override. Do what it says.
+{{end}}
+{{if:opencode}}
+- A skill mention (`{{skill_any}}`) is a manual override. Do what it says.
+{{end}}
 
 Stack layers and domain skills:
 
@@ -52,6 +57,12 @@ Stack layers and domain skills:
 {{end}}
 {{if:kiro}}
 - These win over stack skills: repo rules, the user's global steering `~/.kiro/steering/*.md`,
+  and the project `rules.md` and `project.md`. For protection (permissions, guard hooks), the
+  strictest rule wins.
+{{end}}
+{{if:opencode}}
+- These win over stack skills: repo rules, the user's global OpenCode instruction files
+  (`~/.config/opencode/AGENTS.md` or the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`),
   and the project `rules.md` and `project.md`. For protection (permissions, guard hooks), the
   strictest rule wins.
 {{end}}

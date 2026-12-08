@@ -1,14 +1,16 @@
 """Tests for sessions.py: one reader for the session logs of every harness.
 
 The fixtures in fixtures/sessions are small synthetic files in the real formats (Claude
-JSONL, Kiro V3 messages.jsonl). No test reads the real ~/.claude or ~/.kiro: every test uses
-temporary CLAUDE_CONFIG_DIR and KIRO_HOME folders.
+JSONL, Kiro V3 messages.jsonl). OpenCode tests build a small synthetic SQLite database. No test
+reads the real ~/.claude, ~/.kiro or OpenCode database: every test uses temporary
+CLAUDE_CONFIG_DIR, KIRO_HOME and XDG_DATA_HOME folders.
 """
 import hashlib
 import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -393,6 +395,291 @@ class Cli(Base):
                            capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout.splitlines()[0])["session_id"], "sess-1")
+
+
+# ---------------------------------------------------------------- opencode
+
+# The OpenCode v2.4.5 tables, with the real column names (packages/core/src/session/sql.ts
+# and the migrations of github.com/sst/opencode at tag v2.4.5). Only a synthetic database in a
+# temporary XDG_DATA_HOME is used, never the real one.
+OC_SCHEMA = """
+CREATE TABLE `session_v2` (
+  `id` text PRIMARY KEY, `project_id` text NOT NULL, `workspace_id` text, `parent_id` text,
+  `fork_session_id` text, `fork_boundary` text, `slug` text NOT NULL, `directory` text NOT NULL,
+  `path` text, `title` text, `version` text NOT NULL, `share_url` text,
+  `summary_additions` integer, `summary_deletions` integer, `summary_files` integer,
+  `summary_diffs` text, `metadata` text, `cost` real DEFAULT 0 NOT NULL,
+  `tokens_input` integer DEFAULT 0 NOT NULL, `tokens_output` integer DEFAULT 0 NOT NULL,
+  `tokens_reasoning` integer DEFAULT 0 NOT NULL, `tokens_cache_read` integer DEFAULT 0 NOT NULL,
+  `tokens_cache_write` integer DEFAULT 0 NOT NULL, `revert` text, `permission` text,
+  `agent` text, `model` text, `time_created` integer NOT NULL, `time_updated` integer NOT NULL,
+  `time_compacting` integer, `time_archived` integer);
+CREATE TABLE `session_message` (
+  `id` text PRIMARY KEY, `session_id` text NOT NULL, `type` text NOT NULL,
+  `seq` integer NOT NULL, `time_created` integer NOT NULL, `time_updated` integer NOT NULL,
+  `data` text NOT NULL);
+CREATE TABLE `session_part` (
+  `message_id` text NOT NULL, `session_id` text NOT NULL, `ordinal` integer NOT NULL,
+  `type` text NOT NULL, `call_id` text, `time_created` integer NOT NULL,
+  `time_updated` integer NOT NULL, `data` text NOT NULL,
+  PRIMARY KEY(`message_id`, `ordinal`));
+"""
+T0 = 1767261600000            # 2026-01-01T10:00:00.000Z in ms
+
+
+def oc_tokens(i, o, r=0, cr=0, cw=0):
+    return {"input": i, "output": o, "reasoning": r, "cache": {"read": cr, "write": cw}}
+
+
+class OpenCodeBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="devkit-sessions-oc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": os.path.join(self.tmp, "data")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("OPENCODE_DB", None)
+        self.db = os.path.join(self.tmp, "data", "opencode", "opencode.db")
+        os.makedirs(os.path.dirname(self.db))
+        self.make_db(OC_SCHEMA)
+
+    def make_db(self, schema):
+        con = sqlite3.connect(self.db)
+        con.executescript(schema)
+        self.con = con
+        self.parts = "session_part" in schema         # older databases keep content inline
+        self.seq = 0
+        self.session("ses_old", CWD, t=T0 - 100000, title="old run")
+        self.user("ses_old", "old prompt", T0 - 100000)
+        self.session("ses_main", CWD, t=T0, updated=T0 + 300000, title="main")
+        self.session("ses_other", "/other", t=T0)
+        self.user("ses_main", "first prompt", T0)
+        self.assistant("ses_main", T0 + 1000, [
+            {"type": "reasoning", "text": "hmm"},
+            {"type": "text", "text": "I will run it"},
+            {"type": "tool", "id": "call_1", "name": "shell",
+             "state": {"status": "completed", "input": {"command": "echo hi"},
+                       "content": [{"type": "text", "text": "hi"}]},
+             "time": {"created": T0 + 1000}},
+            {"type": "tool", "id": "call_2", "name": "edit",
+             "state": {"status": "error", "input": {"path": "x"},
+                       "error": {"type": "unknown", "message": "no such file"}},
+             "time": {"created": T0 + 1500}},
+            {"type": "tool", "id": "call_3", "name": "subagent",
+             "state": {"status": "completed",
+                       "input": {"agent": "devkit-worker", "description": "Execute task 1",
+                                 "prompt": "do task 1"},
+                       "content": [{"type": "text", "text": "started"}],
+                       "metadata": {"sessionID": "ses_child1", "status": "running"}},
+             "time": {"created": T0 + 2000}},
+        ], tokens=oc_tokens(10, 20, 5, 100, 50), cost=0.25)
+        self.message("ses_main", "synthetic", T0 + 2500, {"text": "injected"})
+        self.user("ses_main", "second prompt", T0 + 3000)
+        self.assistant("ses_main", T0 + 300000, [{"type": "text", "text": "done"}],
+                       tokens=oc_tokens(1, 2), cost=0.05, inline=True)
+        self.session("ses_child1", CWD, t=T0 + 2000, parent="ses_main", agent="devkit-worker",
+                     title="Execute task 1")
+        self.user("ses_child1", "You are a subagent spawned by another session.\ndo task 1",
+                  T0 + 2000)
+        self.assistant("ses_child1", T0 + 2100, [{"type": "text", "text": "task done"}],
+                       tokens=oc_tokens(3, 4), cost=0.01)
+        self.session("ses_child2", CWD, t=T0 + 4000, parent="ses_main", agent="explore",
+                     title="Review")
+        con.commit()
+        con.close()
+        os.utime(self.db, (1000, 1000))
+
+    def session(self, sid, directory, t, updated=None, parent=None, agent="build", title=None):
+        self.con.execute(
+            "insert into session_v2 (id, project_id, parent_id, slug, directory, title, version, "
+            "agent, time_created, time_updated) values (?, 'prj', ?, ?, ?, ?, '2.4.5', ?, ?, ?)",
+            (sid, parent, sid, directory, title, agent, t, updated or t))
+
+    def message(self, sid, kind, t, data):
+        self.seq += 1
+        mid = "msg_%d" % self.seq
+        data = dict(data, time={"created": t})
+        self.con.execute("insert into session_message values (?, ?, ?, ?, ?, ?, ?)",
+                         (mid, sid, kind, self.seq, t, t, json.dumps(data)))
+        return mid
+
+    def user(self, sid, text, t):
+        return self.message(sid, "user", t, {"text": text, "files": [], "agents": [],
+                                             "skills": []})
+
+    def assistant(self, sid, t, content, tokens=None, cost=None, inline=False):
+        data = {"agent": "build", "model": {"id": "m", "providerID": "p"},
+                "content": content if inline or not self.parts else []}
+        if tokens is not None:
+            data["tokens"] = tokens
+        if cost is not None:
+            data["cost"] = cost
+        mid = self.message(sid, "assistant", t, data)
+        if not inline and self.parts:
+            for n, part in enumerate(content):
+                self.con.execute("insert into session_part values (?, ?, ?, ?, ?, ?, ?, ?)",
+                                 (mid, sid, n, part["type"], part.get("id"), t, t,
+                                  json.dumps(part)))
+        return mid
+
+    def path(self, sid):
+        return "%s#%s" % (self.db, sid)
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = sessions.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+
+class OpenCodeReader(OpenCodeBase):
+    def test_db_path(self):
+        self.assertEqual(sessions.opencode_db(), self.db)
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": ""}):
+            self.assertEqual(sessions.opencode_db(), os.path.expanduser(
+                "~/.local/share/opencode/opencode.db"))
+        with mock.patch.dict(os.environ, {"OPENCODE_DB": "/x/y.db"}):
+            self.assertEqual(sessions.opencode_db(), "/x/y.db")
+
+    def test_find_by_cwd_newest_first_top_level_only(self):
+        rows = sessions.find_sessions("opencode", CWD)
+        self.assertEqual([r["session_id"] for r in rows], ["ses_main", "ses_old"])
+        self.assertEqual(rows[0]["path"], self.path("ses_main"))
+        self.assertEqual(rows[0]["mtime"], (T0 + 300000) / 1000.0)
+        self.assertEqual([r["session_id"] for r in sessions.find_sessions("opencode", "/none")],
+                         [])
+        self.assertEqual(len(sessions.find_sessions("opencode")), 3)
+
+    def test_common_record(self):
+        r = sessions.read_session("opencode", self.path("ses_main"))
+        self.assertEqual(r["harness"], "opencode")
+        self.assertEqual(r["session_id"], "ses_main")
+        self.assertEqual(r["cwd"], CWD)
+        self.assertEqual(r["started"], "2026-01-01T10:00:00.000Z")
+        self.assertEqual(r["ended"], "2026-01-01T10:05:00.000Z")
+        self.assertEqual([p["text"] for p in r["prompts"]], ["first prompt", "second prompt"])
+        self.assertEqual([x["text"] for x in r["replies"]], ["I will run it", "done"])
+        self.assertEqual(r["tool_uses"], 3)
+        self.assertEqual([a["tool"] for a in r["actions"]], ["shell", "edit", "subagent"])
+        self.assertIn("echo hi", r["actions"][0]["input"])
+        self.assertEqual(r["results"][0], {"ts": "2026-01-01T10:00:01.000Z", "id": "call_1",
+                                           "tool": "shell", "error": False, "text": "hi"})
+        self.assertEqual(r["results"][1]["error"], True)
+        self.assertEqual(r["results"][1]["text"], "no such file")
+
+    def test_usage_from_assistant_rows(self):
+        u = sessions.read_session("opencode", self.path("ses_main"))["usage"]
+        self.assertEqual(u, {"input_tokens": 11, "output_tokens": 22, "reasoning_tokens": 5,
+                             "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50,
+                             "total_tokens": 188, "cost": 0.3})
+
+    def test_no_usage_gives_null(self):
+        self.assertIsNone(sessions.read_session("opencode", self.path("ses_old"))["usage"])
+
+    def test_subagents(self):
+        subs = sessions.read_subagents("opencode", self.path("ses_main"))
+        self.assertEqual([s["session_id"] for s in subs], ["ses_child1", "ses_child2"])
+        self.assertEqual(subs[0]["agent_type"], "devkit-worker")
+        self.assertEqual(subs[0]["description"], "Execute task 1")
+        self.assertEqual(subs[0]["usage"]["total_tokens"], 7)
+        self.assertEqual([x["text"] for x in subs[0]["replies"]], ["task done"])
+        self.assertEqual(subs[1]["agent_type"], "explore")
+        self.assertEqual(subs[1]["description"], "Review")             # child title
+        self.assertEqual(sessions.read_subagents("opencode", self.path("ses_old")), [])
+
+    def test_missing_session_and_db_are_os_errors(self):
+        with self.assertRaises(OSError):
+            sessions.read_session("opencode", self.path("ses_none"))
+        with self.assertRaises(OSError):
+            sessions.read_session("opencode", os.path.join(self.tmp, "no.db") + "#ses_main")
+        os.remove(self.db)
+        self.assertEqual(sessions.find_sessions("opencode", CWD), [])
+
+    def test_read_only_and_db_unchanged(self):
+        with open(self.db, "rb") as f:
+            before = f.read()
+        sessions.read_session("opencode", self.path("ses_main"))
+        sessions.read_subagents("opencode", self.path("ses_main"))
+        sessions.find_sessions("opencode", CWD)
+        with open(self.db, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(os.path.getmtime(self.db), 1000)
+        self.assertFalse(os.path.exists(self.db + "-journal"))
+
+    def test_path_with_special_characters(self):
+        folder = os.path.join(self.tmp, "a dir#?%")
+        os.makedirs(folder)
+        shutil.copy(self.db, os.path.join(folder, "opencode.db"))
+        r = sessions.read_session("opencode", os.path.join(folder, "opencode.db") + "#ses_main")
+        self.assertEqual(r["session_id"], "ses_main")
+
+    def test_missing_column_gives_a_clear_message(self):
+        os.remove(self.db)
+        con = sqlite3.connect(self.db)
+        con.executescript(OC_SCHEMA.replace("`directory` text NOT NULL,", ""))
+        con.close()
+        with self.assertRaises(OSError) as cm:
+            sessions.find_sessions("opencode", CWD)
+        self.assertIn("directory", str(cm.exception))
+        code, out, err = self.run_cli("list", "--harness", "opencode", "--cwd", CWD)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("directory", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_without_session_part_table_reads_inline_content(self):
+        os.remove(self.db)
+        self.make_db(OC_SCHEMA.split("CREATE TABLE `session_part`")[0])
+        r = sessions.read_session("opencode", self.path("ses_main"))
+        self.assertEqual([x["text"] for x in r["replies"]], ["I will run it", "done"])
+        self.assertEqual(r["tool_uses"], 3)
+        self.assertEqual(sessions.read_subagents("opencode", self.path("ses_main"))[0]
+                         ["description"], "Execute task 1")
+
+
+class OpenCodeCli(OpenCodeBase):
+    def test_list_show_subagents(self):
+        code, out, _ = self.run_cli("list", "--harness", "opencode", "--cwd", CWD)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.splitlines()[0])["session_id"], "ses_main")
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--cwd", CWD, "--latest",
+                                    "--prompts-only")
+        rec = json.loads(out)
+        self.assertEqual((code, rec["session_id"]), (0, "ses_main"))
+        self.assertNotIn("replies", rec)
+        self.assertEqual(rec["usage"]["cost"], 0.3)
+        code, out, _ = self.run_cli("subagents", "--harness", "opencode", "--cwd", CWD,
+                                    "--session", "ses_main")
+        lines = [json.loads(x) for x in out.splitlines()]
+        self.assertEqual((code, [x["description"] for x in lines]),
+                         (0, ["Execute task 1", "Review"]))
+
+    def test_session_from_another_cwd(self):
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--cwd", "/x",
+                                    "--session", "ses_old", "--prompts-only")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "ses_old"))
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--cwd", CWD,
+                                    "--session", "ses_child1", "--prompts-only")  # a subagent
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "ses_child1"))
+        code, out, err = self.run_cli("show", "--harness", "opencode", "--cwd", CWD,
+                                      "--session", "ses_missing")
+        self.assertEqual((code, out), (1, ""))
+
+    def test_match(self):
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--cwd", CWD,
+                                    "--match", "old prompt", "--prompts-only")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "ses_old"))
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--cwd", CWD,
+                                    "--match", "echo hi", "--prompts-only")   # in a part row
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "ses_main"))
+        code, out, err = self.run_cli("show", "--harness", "opencode", "--cwd", CWD,
+                                      "--match", "prompt")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("ambiguous", err)
+
+    def test_file_form(self):
+        code, out, _ = self.run_cli("show", "--harness", "opencode", "--file",
+                                    self.path("ses_child1"), "--prompts-only")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "ses_child1"))
 
 
 if __name__ == "__main__":

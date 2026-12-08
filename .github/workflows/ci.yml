@@ -28,14 +28,21 @@ jobs:
 
       - name: ShellCheck
         run: |
-          files=$(find . -name '*.sh' -not -path './.git/*')
-          if [ -n "$files" ]; then shellcheck $files; else echo "no shell scripts"; fi
+          find . -name '*.sh' -not -path './.git/*' -exec shellcheck {} +
 
       - name: Generated outputs are current
-        run: python3 tools/build.py --check --harness claude,kiro
+        run: python3 tools/build.py --check --harness all
 
       - name: Build tests
         run: python3 -m unittest discover -s tools/tests -v
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: OpenCode plugin tests (node --test)
+        run: node --test adapters/opencode/devkit.test.js
 
       - name: Hook tests (Python 3.12)
         run: python3 -m unittest discover -s core/hooks/tests -v

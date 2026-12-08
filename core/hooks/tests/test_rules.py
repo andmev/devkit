@@ -1,7 +1,8 @@
-"""Tests for rules.py: one canonical rule set, the Claude plan and the Kiro renderer.
+"""Tests for rules.py: one canonical rule set, the Claude plan, the Kiro and OpenCode renderers.
 
 Every test uses a temporary HOME and a temporary DEVKIT_HOME. No test reads or writes the
-real ~/.claude, ~/.kiro, ~/.devkit or a real project (Kiro tests use a temporary KIRO_HOME).
+real ~/.claude, ~/.kiro, ~/.config/opencode, ~/.devkit or a real project (Kiro tests use a
+temporary KIRO_HOME, OpenCode tests a temporary XDG_CONFIG_HOME).
 rules.py never writes a Claude Code file: agent_apply() makes the planned Claude changes the
 way the agent does with the Edit and Write tools.
 """
@@ -112,9 +113,14 @@ class Base(unittest.TestCase):
         self.store = use_store(self)
         self.home = os.path.realpath(tempfile.mkdtemp(prefix="devkit-rules-home-"))
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
-        patch = mock.patch.dict(os.environ, {"HOME": self.home})
+        # OpenCode: a temporary XDG_CONFIG_HOME and no OPENCODE_CONFIG_DIR (patch.dict restores
+        # the whole environment on stop).
+        patch = mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME":
+                                             os.path.join(self.home, "xdg-config")})
         patch.start()
         self.addCleanup(patch.stop)
+        os.environ.pop("OPENCODE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
         self.claude = os.path.join(self.home, ".claude")
         self.global_md = os.path.join(self.store, "rules", "global.md")
 
@@ -983,6 +989,21 @@ class KiroGlobalTest(KiroBase):
             '  - capability: shell\n    match: ["npm publish*"]\n    effect: ask\n'))
         self.assertEqual(rules.apply("kiro", "global"), [])
 
+    def test_steering_that_shares_the_claude_md_target_is_never_written(self):
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# shared\n")
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        os.symlink(target, os.path.join(self.home, ".claude", "CLAUDE.md"))
+        os.makedirs(os.path.dirname(self.steering), exist_ok=True)
+        os.symlink(target, self.steering)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("kiro", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("sudo *", read(self.user_file()))         # other Kiro files still written
+
     def test_user_rules_kept_and_backup_next_to_file(self):
         old = "rules:\n  - capability: all\n    effect: allow\n"
         write(self.user_file(), old)
@@ -1801,6 +1822,793 @@ class AllInstalledTest(KiroBase):
     def test_unknown_current_is_an_argument_error(self):
         code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current", "x")
         self.assertEqual(code, 2)
+
+
+# ---- OpenCode renderer -------------------------------------------------------------
+
+class OpenCodeTranslateTest(unittest.TestCase):
+    def test_mapping_table(self):
+        P = rules.opencode_permission
+        self.assertEqual(P("Bash"), [("shell", "*")])
+        self.assertEqual(P("Bash(git push *)"), [("shell", "git push *")])
+        self.assertEqual(P("Bash(npm run test:*)"), [("shell", "npm run test *")])
+        self.assertEqual(P("Read"), [("read", "*")])
+        self.assertEqual(P("Read(//etc/passwd)"), [("read", "/etc/passwd")])
+        self.assertEqual(P("Read(~/.ssh/**)"), [("read", "~/.ssh/**")])
+        self.assertEqual(P("Read(/.env*)"), [("read", ".env*")])
+        self.assertEqual(P("Read(/**/.env*)"), [("read", ".env*"), ("read", "*/.env*")])
+        self.assertEqual(P("Read(./src/x.py)"), [("read", "src/x.py")])
+        self.assertEqual(P("Read(secrets.txt)"), [("read", "secrets.txt")])
+        self.assertEqual(P("Edit(/.claude/settings.local.json)"),
+                         [("edit", ".claude/settings.local.json")])
+        self.assertEqual(P("Write(/a)"), [("edit", "a")])
+        self.assertEqual(P("MultiEdit"), [("edit", "*")])
+        self.assertEqual(P("WebFetch"), [("webfetch", "*")])
+        self.assertEqual(P("WebFetch(domain:example.com)"),
+                         [("webfetch", "*://example.com"), ("webfetch", "*://example.com/*"),
+                          ("webfetch", "*://example.com:*")])
+        self.assertEqual(P("WebSearch"), [("websearch", "*")])
+        self.assertEqual(P("Agent"), [("subagent", "*")])
+        self.assertEqual(P("Task"), [("subagent", "*")])
+        self.assertEqual(P("Skill"), [("skill", "*")])
+        self.assertEqual(P("Grep"), [("grep", "*")])
+        self.assertEqual(P("Glob"), [("glob", "*")])
+
+    def test_rules_without_opencode_form(self):
+        for rule in ("Agent(Explore)", "Skill(devkit:plan)", "mcp__github__create_pr",
+                     "mcp__github", "WebFetch(https://x.y/z)", "WebSearch(cats)", "Glob(x)",
+                     "Grep(x)", "Bash()", "Read(~user/x)", "Read(a(b))", "WebFetch(domain:a b)",
+                     "not a rule!"):
+            with self.subTest(rule=rule):
+                self.assertIsNone(rules.opencode_permission(rule))
+
+    def test_wildcard_is_the_opencode_matcher(self):
+        W = rules._oc_wildcard
+        self.assertTrue(W("git push origin main", "git push *"))
+        self.assertTrue(W("git push", "git push *"))            # trailing " *" is optional
+        self.assertTrue(W("a/b/.env", "*/.env*"))                # * crosses "/"
+        self.assertFalse(W("git status", "git push *"))
+        self.assertTrue(W("shell", "*"))
+        self.assertFalse(W("a.b", "a?c"))
+
+    def test_intersection_not_inclusion(self):
+        X = rules._oc_intersects
+        self.assertTrue(X(".env*", "*local"))                    # .env.local
+        self.assertTrue(X("git push *", "*"))
+        self.assertTrue(X("git push *", "git push"))
+        self.assertFalse(X("*.pem", "*.ts"))
+        self.assertFalse(X("src/*", "lib/*"))
+
+    def test_first_apply_puts_denies_after_asks(self):
+        # External review (PR3): deny Bash(git push *) then ask Bash(*) must not make the push
+        # approvable (OpenCode: last matching rule wins).
+        wanted = rules._opencode_wanted([{"kind": "deny", "match": "Bash(git push *)"},
+                                         {"kind": "ask", "match": "Bash(*)"}], "project")
+        items = []
+        rules._oc_add(items, wanted)
+        self.assertEqual(items, [{"action": "shell", "resource": "*", "effect": "ask"},
+                                 {"action": "shell", "resource": "git push *", "effect": "deny"}])
+
+    def test_merge_keeps_denies_last(self):
+        items = [{"action": "shell", "resource": "git push *", "effect": "deny"},
+                 {"action": "read", "resource": ".env*", "effect": "deny"}]
+        added = rules._oc_add(items, [{"action": "shell", "resource": "*", "effect": "ask"}])
+        self.assertEqual(added, [{"action": "shell", "resource": "*", "effect": "ask"},
+                                 {"action": "shell", "resource": "git push *", "effect": "deny"}])
+        self.assertEqual(items[-1], {"action": "shell", "resource": "git push *", "effect": "deny"})
+        self.assertEqual(rules._oc_add(items, [{"action": "shell", "resource": "*",
+                                                "effect": "ask"}]), [])   # idempotent
+
+    def test_overlapping_later_allow_makes_deny_appended_again(self):
+        # External review (PR3): deny read .env* then a user allow read *local: .env.local
+        # would be readable. The deny is not covered and is appended again.
+        items = [{"action": "read", "resource": ".env*", "effect": "deny"},
+                 {"action": "read", "resource": "*local", "effect": "allow"}]
+        added = rules._oc_add(items, [{"action": "read", "resource": ".env*", "effect": "deny"}])
+        self.assertEqual(added, [{"action": "read", "resource": ".env*", "effect": "deny"}])
+        self.assertEqual(items[-1]["effect"], "deny")
+
+    def test_overlap_ignores_path_case_on_darwin_and_win32(self):
+        # External review (PR3): deny read .env* then allow read .ENV*: OpenCode ignores path
+        # case on macOS (policy.ts ignoresCase), so .env is readable. The deny is appended again.
+        deny = {"action": "read", "resource": ".env*", "effect": "deny"}
+        allow = {"action": "read", "resource": ".ENV*", "effect": "allow"}
+        for platform, want in (("darwin", True), ("win32", True), ("linux", False)):
+            with self.subTest(platform=platform):
+                self.assertEqual(rules._oc_overlap(deny, allow, platform), want)
+        shell = ({"action": "shell", "resource": "git push *"},
+                 {"action": "shell", "resource": "GIT PUSH *"})
+        self.assertFalse(rules._oc_overlap(*shell, platform="darwin"))
+        self.assertTrue(rules._oc_overlap(*shell, platform="win32"))
+        self.assertTrue(rules._oc_overlap({"action": "*", "resource": ".ENV"}, deny, "darwin"))
+        with mock.patch.object(rules.sys, "platform", "darwin"):
+            items = [dict(deny), dict(allow)]
+            self.assertEqual(rules._oc_add(items, [dict(deny)]), [deny])
+            self.assertEqual(items[-1], deny)
+
+
+class OpenCodeHomeTest(unittest.TestCase):
+    def test_overlap_expands_home_on_both_sides(self):
+        # External review (PR3): deny read ~/secrets/* then ask read /home/u/secrets/x: OpenCode
+        # expands ~ and $HOME for path actions (agent.ts expandHome), so the ask overrides the
+        # deny. The deny is appended again after it.
+        with mock.patch.object(rules, "home", return_value="/home/u"):
+            deny = {"action": "read", "resource": "~/secrets/*", "effect": "deny"}
+            ask = {"action": "read", "resource": "/home/u/secrets/*", "effect": "ask"}
+            self.assertTrue(rules._oc_overlap(deny, ask, "linux"))
+            self.assertTrue(rules._oc_overlap(
+                deny, {"action": "read", "resource": "$HOME/secrets/key"}, "linux"))
+            self.assertEqual(rules._oc_expand_home("edit", "$HOME"), "/home/u")
+            self.assertEqual(rules._oc_expand_home("read", "$HOME\\a"), "/home/u/a")
+            self.assertEqual(rules._oc_expand_home("shell", "~/x"), "~/x")   # shell text stays
+            # The ask for the same path in the other form is covered by the deny: not added.
+            self.assertEqual(rules._oc_add([dict(deny)], [dict(ask)]), [])
+            # An ask that overlaps (absolute form) comes after the deny: the deny follows it.
+            part = {"action": "read", "resource": "/home/u/secrets/k*", "effect": "ask"}
+            items = [dict(deny)]
+            self.assertEqual(rules._oc_add(items, [dict(part)]), [part, deny])
+            self.assertEqual(items[-1], deny)
+            # An equal path in the other form already covers a deny.
+            items = [{"action": "read", "resource": "/home/u/secrets/*", "effect": "deny"}]
+            self.assertEqual(rules._oc_add(items, [dict(deny)]), [])
+
+
+class OpenCodeSubstitutionTest(unittest.TestCase):
+    """External review (PR3): OpenCode substitutes {env:VAR} and {file:path} in the config text
+    before it reads the rules (S/core/src/config/variable.ts)."""
+
+    def test_env_reference_expands_before_overlap(self):
+        env = {"HOME": "/home/u", "TEAM": "ops"}
+        with mock.patch.dict(rules.os.environ, env, clear=True), \
+                mock.patch.object(rules, "home", return_value="/home/u"):
+            deny = {"action": "read", "resource": "{env:HOME}/secrets/*", "effect": "deny"}
+            part = {"action": "read", "resource": "/home/u/secrets/k*", "effect": "ask"}
+            self.assertTrue(rules._oc_overlap(deny, part, "linux"))
+            items = [dict(deny)]
+            self.assertEqual(rules._oc_add(items, [dict(part)]), [part, deny])
+            self.assertEqual(items[-1], deny)
+            # The same path in the other form is covered by the deny.
+            ask = {"action": "read", "resource": "/home/u/secrets/*", "effect": "ask"}
+            self.assertEqual(rules._oc_add([dict(deny)], [dict(ask)]), [])
+            # An unset variable is "", as in OpenCode; an action may hold a reference too.
+            self.assertEqual(rules._oc_substitute("a{env:NOPE}b"), "ab")
+            self.assertTrue(rules._oc_overlap(
+                {"action": "{env:NOPE}shell", "resource": "git push *"},
+                {"action": "shell", "resource": "git push origin"}, "linux"))
+
+    def test_file_reference_overlaps_everything(self):
+        devkit = {"action": "shell", "resource": "git push *", "effect": "deny"}
+        loose = {"action": "shell", "resource": "{file:./allowed.txt}", "effect": "allow"}
+        other = {"action": "{file:./a.txt}", "resource": "x", "effect": "allow"}
+        self.assertTrue(rules._oc_overlap(loose, devkit, "linux"))
+        self.assertTrue(rules._oc_overlap(other, devkit, "linux"))
+        # deny, then a {file:} allow: the deny is appended again after it.
+        items = [dict(devkit), dict(loose)]
+        self.assertEqual(rules._oc_add(items, [dict(devkit)]), [devkit])
+        self.assertEqual(items[-1], devkit)
+        # A {file:} deny never counts as the same rule as the wanted deny.
+        items = [{"action": "shell", "resource": "{file:./d.txt}", "effect": "deny"}]
+        self.assertEqual(rules._oc_add(items, [dict(devkit)]), [devkit])
+        # A new ask after an existing {file:} deny: that deny follows the ask.
+        fdeny = {"action": "read", "resource": "{file:./d.txt}", "effect": "deny"}
+        ask = {"action": "read", "resource": "/x/*", "effect": "ask"}
+        items = [dict(fdeny)]
+        self.assertEqual(rules._oc_add(items, [dict(ask)]), [ask, fdeny])
+
+
+class OpenCodeExactTextTest(unittest.TestCase):
+    """External review (PR3-6): home expansion and {env:VAR} substitution follow OpenCode
+    v2.4.5 exactly (agent.ts expandHome with path.posix.join; variable.ts replaceEnv)."""
+
+    def test_home_expansion_table(self):
+        cases = [
+            ("read", "~", "/home/u"),
+            ("read", "$HOME", "/home/u"),
+            ("read", "~/", "/home/u"),
+            ("read", "~//secrets/*", "/home/u/secrets/*"),
+            ("edit", "~/a/../b", "/home/u/b"),
+            ("read", "~/../../../etc/x", "/etc/x"),
+            ("read", "~/a/./b/", "/home/u/a/b/"),
+            ("read", "$HOME\\a", "/home/u/a"),
+            ("external_directory", "$HOME//x//y", "/home/u/x/y"),
+            ("read", "~x", "~x"),
+            ("shell", "~/x", "~/x"),
+            ("read", "/abs/~/x", "/abs/~/x"),
+        ]
+        with mock.patch.object(rules, "home", return_value="/home/u"):
+            for action, resource, want in cases:
+                self.assertEqual(rules._oc_expand_home(action, resource), want, resource)
+        with mock.patch.object(rules, "home", return_value="C:\\Users\\u"):
+            self.assertIsNone(rules._oc_expand_home("read", "~/x"))
+            self.assertTrue(rules._oc_overlap({"action": "read", "resource": "~/x"},
+                                              {"action": "shell", "resource": "ls"}, "linux"))
+
+    def test_substitution_table(self):
+        env = {"STAR": "/secrets/\\u002a", "PLAIN": "/p", "QUOTE": 'a"b', "TAB": "a\tb",
+               "BROKEN": "a\\", "SLASH": "\\/x"}
+        cases = [
+            # (text, escaped form, raw form)
+            ("{env:PLAIN}/*", "/p/*", "/p/*"),
+            ("{env:STAR}", "/secrets/\\u002a", "/secrets/*"),
+            ("{env:SLASH}", "\\/x", "/x"),
+            ("{env:NOPE}x", "x", "x"),
+            ("{env:QUOTE}", 'a"b', None),
+            ("{env:TAB}", "a\tb", None),
+            ("{env:BROKEN}", "a\\", None),
+        ]
+        with mock.patch.dict(rules.os.environ, env, clear=True):
+            for text, escaped, raw in cases:
+                self.assertEqual(rules._oc_substitute(text), escaped, text)
+                self.assertEqual(rules._oc_substitute(text, raw=True), raw, text)
+
+    def test_reviewer_cases_keep_the_deny_last(self):
+        env = {"S": "/secrets/\\u002a", "Q": 'x"y'}
+        with mock.patch.dict(rules.os.environ, env, clear=True), \
+                mock.patch.object(rules, "home", return_value="/home/u"):
+            cases = [
+                # ~//secrets/* is <home>/secrets/* natively: the ask overrides it.
+                ({"action": "read", "resource": "~//secrets/*", "effect": "deny"},
+                 {"action": "read", "resource": "/home/u/secrets/key.txt", "effect": "ask"}),
+                # {env:S} decodes to /secrets/* natively.
+                ({"action": "read", "resource": "{env:S}", "effect": "deny"},
+                 {"action": "read", "resource": "/secrets/key.txt", "effect": "ask"}),
+                # A value that is not a JSON string part: unknown text, overlaps everything.
+                ({"action": "read", "resource": "{env:Q}", "effect": "deny"},
+                 {"action": "read", "resource": "/anything", "effect": "ask"}),
+            ]
+            for deny, ask in cases:
+                text = json.dumps({"permissions": [deny]})
+                new = json.loads(rules._oc_config_with(text, [dict(ask)], "f"))
+                self.assertEqual(new["permissions"], [deny, ask, deny], deny["resource"])
+            # The same rule in its escaped form is still the same rule (no change).
+            deny = {"action": "read", "resource": "{env:S}", "effect": "deny"}
+            text = json.dumps({"permissions": [deny]})
+            self.assertEqual(rules._oc_config_with(text, [dict(deny)], "f"), text)
+
+
+class OpenCodeJsoncTest(unittest.TestCase):
+    item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
+
+    def test_strict_json_rewritten_with_indent(self):
+        text = ('{"model": "x", "permissions": '
+                '[{"action": "read", "resource": "*", "effect": "allow"}]}')
+        new = rules._oc_config_with(text, [self.item], "f")
+        data = json.loads(new)
+        self.assertEqual(data["model"], "x")
+        self.assertEqual(data["permissions"][-1], self.item)
+        self.assertEqual(new, dump(data))
+
+    def test_jsonc_keeps_comments_byte_for_byte(self):
+        text = ('// my config\n{\n  /* model */ "model": "x", // trailing\n'
+                '  "permissions": [\n    // keep me\n'
+                '    {"action": "shell", "resource": "*", "effect": "allow"}, // ok\n  ],\n'
+                '  "url": "http://a/b//c", // not a comment inside a string\n}\n')
+        new = rules._oc_config_with(text, [self.item], "f")
+        for comment in ("// my config", "/* model */", "// trailing", "// keep me", "// ok",
+                        "// not a comment inside a string"):
+            self.assertIn(comment, new)
+        data = rules._jsonc_parse(new, "f")
+        self.assertEqual(data["url"], "http://a/b//c")
+        self.assertEqual(data["permissions"], [
+            {"action": "shell", "resource": "*", "effect": "allow"}, self.item])
+        # only insertions: the text up to the end of the old last item stays
+        cut = text.index("// ok\n") + len("// ok")
+        self.assertTrue(new.startswith(text[:cut]))
+        self.assertTrue(new.endswith(text[text.index("],"):]))
+
+    def test_jsonc_without_permissions_gets_member(self):
+        text = '{\n  // c\n  "model": "x"\n}\n'
+        new = rules._oc_config_with(text, [self.item], "f")
+        self.assertIn("// c", new)
+        self.assertEqual(rules._jsonc_parse(new, "f"),
+                         {"model": "x", "permissions": [self.item]})
+        text = '{ /* empty */ }'
+        self.assertEqual(rules._jsonc_parse(rules._oc_config_with(text, [self.item], "f"), "f"),
+                         {"permissions": [self.item]})
+
+    def test_jsonc_no_trailing_comma_and_empty_array(self):
+        text = '{"a": 1, // x\n "permissions": [ /* none */ ]}'
+        new = rules._oc_config_with(text, [self.item, dict(self.item, resource="su *",
+                                                           effect="ask")], "f")
+        self.assertIn("/* none */", new)
+        self.assertEqual(len(rules._jsonc_parse(new, "f")["permissions"]), 2)
+        text = '{"permissions": [{"action": "a", "resource": "b", "effect": "ask"} // c\n]}'
+        new = rules._oc_config_with(text, [self.item], "f")
+        self.assertIn("// c", new)
+        self.assertEqual(rules._jsonc_parse(new, "f")["permissions"][1], self.item)
+
+    def test_odd_structure_refused(self):
+        bad = [
+            '// c\n{"permissions": {"shell": "deny"}}',        # v1 object form in permissions
+            '// c\n{"permissions": ["x"]}',                    # items not objects
+            '// c\n{"a": 1, "a": 2}',                          # duplicate key
+            '{"a": 1, "a": 2}',
+            '// c\n[1, 2]',                                    # top level not an object
+            '// c\n{"a": 1',                                   # broken
+            '/* open comment {"a": 1}',
+            '// c\n{"permissions": [{"action": "x", "resource": "y", "effect": "maybe"}]}',
+            '// c\n{"a": 1}\n{"b": 2}',
+        ]
+        for text in bad:
+            with self.subTest(text=text):
+                with self.assertRaises(rules.RulesError):
+                    rules._oc_config_with(text, [self.item], "f")
+
+
+class OpenCodeBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.oc = os.path.join(self.home, "xdg-config", "opencode")
+
+    def config(self, name="opencode.json"):
+        return os.path.join(self.oc, name)
+
+    def rules_json(self):
+        return os.path.join(self.oc, "devkit", "rules.json")
+
+    def perms(self, path):
+        return rules._jsonc_parse(read(path), path).get("permissions")
+
+
+class OpenCodeGlobalTest(OpenCodeBase):
+    agents = property(lambda self: os.path.join(self.oc, "AGENTS.md"))
+
+    def test_home_resolution(self):
+        self.assertEqual(rules.opencode_home(), self.oc)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": ""}):
+            self.assertEqual(rules.opencode_home(),
+                             os.path.join(self.home, ".config", "opencode"))
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": "/x/oc"}):
+            self.assertEqual(rules.opencode_home(), "/x/oc")
+        self.assertEqual(rules.opencode_manifest(),
+                         os.path.join(self.oc, "devkit", "install-manifest.json"))
+
+    def test_new_config_file(self):
+        rules.add_global({"kind": "deny", "match": "Bash(git push --force *)"})
+        rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
+        rules.add_global({"kind": "allow", "match": "Bash(ls *)"})          # Claude-only
+        rules.add_global({"kind": "deny", "match": "Agent(Explore)"})      # no form
+        rules.apply("opencode", "global")
+        # asks first, denies last: OpenCode uses the last matching rule.
+        self.assertEqual(read_json(self.config()), {"permissions": [
+            {"action": "shell", "resource": "npm publish*", "effect": "ask"},
+            {"action": "shell", "resource": "git push --force *", "effect": "deny"}]})
+        self.assertEqual(rules.OPENCODE_SKIPPED, [("global", "deny", "Agent(Explore)")])
+        self.assertFalse(os.path.exists(self.config("opencode.jsonc")))
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_existing_strict_json_keeps_keys_and_backup(self):
+        old = dump({"$schema": "https://opencode.ai/config.json", "model": "a/b"})
+        write(self.config(), old)
+        rules.add_global({"kind": "deny", "match": "Read(~/.ssh/**)"})
+        rules.apply("opencode", "global")
+        data = read_json(self.config())
+        self.assertEqual(data["model"], "a/b")
+        self.assertEqual(data["permissions"], [
+            {"action": "read", "resource": "~/.ssh/**", "effect": "deny"},
+            {"action": "edit", "resource": "~/.ssh/**", "effect": "deny"}])
+        backups = [n for n in os.listdir(self.oc) if n.startswith("opencode.json.bak-")]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(read(os.path.join(self.oc, backups[0])), old)
+
+    def test_jsonc_preferred_and_comments_kept(self):
+        write(self.config(), "{}\n")
+        old = '{\n  // mine\n  "model": "a/b",\n}\n'
+        write(self.config("opencode.jsonc"), old)
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read(self.config()), "{}\n")                  # untouched
+        new = read(self.config("opencode.jsonc"))
+        self.assertIn("  // mine\n", new)
+        self.assertEqual(self.perms(self.config("opencode.jsonc")),
+                         [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_odd_jsonc_changes_nothing(self):
+        old = '// c\n{"permissions": {"shell": "deny"}}\n'
+        write(self.config("opencode.jsonc"), old)
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.add_global({"kind": "line", "match": "Never x. (2026-12-08: c.)"})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("opencode", "global")
+        self.assertEqual(read(self.config("opencode.jsonc")), old)
+        self.assertFalse(os.path.exists(self.agents))
+
+    def test_add_or_stricter(self):
+        def S(resource, effect):
+            return {"action": "shell", "resource": resource, "effect": effect}
+        write(self.config(), dump({"permissions": [
+            S("curl *", "deny"), S("*", "allow"),    # a later broad allow shadows the deny
+            S("sudo *", "deny"),                     # covers deny and ask
+            S("rm *", "ask"),                        # ask, then deny: append deny
+            S("git push *", "deny"), S("git push *", "allow"),   # later allow wins: append
+            S("make *", "deny"), S("ls *", "allow"),  # a later unrelated allow: covered
+        ]}))
+        for rule in ("Bash(sudo *)", "Bash(rm *)", "Bash(git push *)", "Bash(curl *)",
+                     "Bash(make *)"):
+            rules.add_global({"kind": "deny", "match": rule})
+        rules.add_global({"kind": "ask", "match": "Bash(sudo *)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(self.perms(self.config())[8:], [
+            S("rm *", "deny"), S("git push *", "deny"), S("curl *", "deny")])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_both_config_files_are_one_rule_list(self):
+        # OpenCode loads opencode.json, then opencode.jsonc (discovery.ts names): a broad ask
+        # in jsonc would override a json deny, so the deny is added again in jsonc (last).
+        def S(resource, effect):
+            return {"action": "shell", "resource": resource, "effect": effect}
+        write(self.config(), dump({"permissions": [S("git push *", "deny")],
+                                   "instructions": ["/x.md"]}))
+        write(self.config("opencode.jsonc"), "{\n  // mine\n}\n")
+        rules.add_global({"kind": "ask", "match": "Bash(*)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(self.perms(self.config()), [S("git push *", "deny")])   # untouched
+        self.assertEqual(self.perms(self.config("opencode.jsonc")),
+                         [S("*", "ask"), S("git push *", "deny")])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+        # A deny that the json file already gives (and nothing later weakens) is covered.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        self.assertEqual(rules.apply("opencode", "global")[0].path, self.rules_json())
+        self.assertEqual(len(self.perms(self.config("opencode.jsonc"))), 2)
+        # A json deny that a later jsonc allow overrides is added again in jsonc.
+        write(self.config(), dump({"permissions": [S("rm *", "deny")]}))
+        write(self.config("opencode.jsonc"), dump({"permissions": [S("*", "allow")]}))
+        rules.add_global({"kind": "deny", "match": "Bash(rm *)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(self.perms(self.config("opencode.jsonc"))[-1], S("rm *", "deny"))
+
+    def test_legacy_permission_and_tools_keys_count_in_load_order(self):
+        # External review (PR3): permission {"bash": {"git push *": "deny"}} is a native
+        # shell deny (normalize.ts migrates tools, then permission, then permissions). A new
+        # ask Bash(*) would override it, so the deny is appended again after the ask.
+        def S(resource, effect):
+            return {"action": "shell", "resource": resource, "effect": effect}
+        write(self.config(), dump({"permission": {"bash": {"git push *": "deny"}}}))
+        rules.add_global({"kind": "ask", "match": "Bash(*)"})
+        rules.apply("opencode", "global")
+        data = read_json(self.config())
+        self.assertEqual(data["permission"], {"bash": {"git push *": "deny"}})   # untouched
+        self.assertEqual(data["permissions"], [S("*", "ask"), S("git push *", "deny")])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+        # tools {"bash": false} is a shell deny of "*"; a legacy string covers every action.
+        effective = rules._oc_effective({"tools": {"bash": False, "write": True},
+                                         "permission": "ask",
+                                         "permissions": [S("ls", "allow")]}, "f")
+        self.assertEqual(effective, [S("*", "deny"),
+                                     {"action": "edit", "resource": "*", "effect": "allow"},
+                                     {"action": "*", "resource": "*", "effect": "ask"},
+                                     S("ls", "allow")])
+        for bad in ({"tools": {"bash": "no"}}, {"permission": 1},
+                    {"permission": {"bash": {"x": "block"}}}, {"permission": "maybe"}):
+            with self.subTest(bad=bad), self.assertRaises(rules.RulesError):
+                rules._oc_effective(bad, "f")
+
+    def test_global_denies_also_go_to_rules_json(self):
+        # agents.<id>.permissions load after the config rules (agent.ts), so the plugin
+        # enforces the devkit global denies itself; asks stay in the config only.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read_json(self.rules_json())["global"], {"permissions": [
+            {"action": "shell", "resource": "git push *", "effect": "deny"}]})
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_out_of_scope_global_rules_go_to_the_config_only(self):
+        # The plugin covers shell, read, write, edit, patch, grep and glob only (2026-12-08):
+        # a WebFetch or WebSearch deny goes to the native config, not to rules.json.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        rules.add_global({"kind": "deny", "match": "WebFetch"})
+        rules.add_global({"kind": "deny", "match": "WebSearch"})
+        rules.add_global({"kind": "deny", "match": "mcp__github"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read_json(self.config())["permissions"], [
+            {"action": "shell", "resource": "git push *", "effect": "deny"},
+            {"action": "webfetch", "resource": "*", "effect": "deny"},
+            {"action": "websearch", "resource": "*", "effect": "deny"}])
+        self.assertEqual(read_json(self.rules_json())["global"], {"permissions": [
+            {"action": "shell", "resource": "git push *", "effect": "deny"}]})
+        self.assertEqual(rules.OPENCODE_NATIVE_ONLY, [("global", "deny", "WebFetch"),
+                                                      ("global", "deny", "WebSearch")])
+        self.assertEqual(rules.OPENCODE_SKIPPED, [("global", "deny", "mcp__github")])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rules._print_skipped()
+        self.assertIn("rule WebFetch (global) is outside the devkit plugin scope", out.getvalue())
+
+    own = property(lambda self: os.path.join(self.oc, "devkit", "global-rules.md"))
+
+    def test_no_agents_md_lines_go_to_own_file_listed_in_instructions(self):
+        # OpenCode reads ~/.claude/CLAUDE.md only while AGENTS.md is missing: never create it.
+        rules.add_global({"kind": "line", "match": "Use short sentences. (2026-12-08: c.)"})
+        rules.apply("opencode", "global")
+        self.assertFalse(os.path.exists(self.agents))
+        text = read(self.own)
+        self.assertIn(rules._STEER_BEGIN, text)
+        self.assertIn("- Use short sentences. (2026-12-08: c.)\n", text)
+        self.assertFalse(text.startswith("---"))                       # no front matter
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+        self.assertEqual(rules.apply("opencode", "global"), [])
+        rules.add_global({"kind": "line", "match": "Second rule."})
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read(self.own).count(rules._STEER_BEGIN), 1)
+        self.assertIn("- Second rule.\n", read(self.own))
+        data = read_json(self.config())
+        self.assertEqual(data["instructions"], [self.own])
+        self.assertEqual(data["permissions"],
+                         [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        # a user AGENTS.md made later: devkit keeps its own file, the lines never split
+        write(self.agents, "# mine\n")
+        rules.add_global({"kind": "line", "match": "Third rule."})
+        rules.apply("opencode", "global")
+        self.assertEqual(read(self.agents), "# mine\n")
+        self.assertIn("- Third rule.\n", read(self.own))
+
+    def test_instructions_added_to_jsonc_with_comments_and_user_entries(self):
+        old = '{\n  // mine\n  "instructions": ["~/notes.md"], // keep\n  "model": "a/b",\n}\n'
+        write(self.config("opencode.jsonc"), old)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.apply("opencode", "global")
+        new = read(self.config("opencode.jsonc"))
+        self.assertIn("  // mine\n", new)
+        self.assertIn("// keep", new)
+        data = rules._jsonc_parse(new, "f")
+        self.assertEqual(data["instructions"], ["~/notes.md", self.own])
+        self.assertEqual(data["model"], "a/b")
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_odd_instructions_refused(self):
+        old = '{"instructions": "x.md"}'
+        write(self.config(), old)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("opencode", "global")
+        self.assertEqual(read(self.config()), old)
+        self.assertFalse(os.path.exists(self.own))
+
+    def test_agents_md_user_text_kept(self):
+        old = "# My rules\n\nBe kind."
+        write(self.agents, old)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.apply("opencode", "global")
+        new = read(self.agents)
+        self.assertTrue(new.startswith(old + "\n"))
+        self.assertIn("- Rule one.\n" + rules._STEER_END, new)
+        self.assertTrue(any(n.startswith("AGENTS.md.bak-") for n in os.listdir(self.oc)))
+        self.assertFalse(os.path.exists(self.own))
+        self.assertFalse(os.path.exists(self.config()))              # no instructions entry
+        rules.add_global({"kind": "line", "match": "Rule two."})
+        rules.apply("opencode", "global")
+        self.assertIn("- Rule two.\n", read(self.agents))
+
+    def test_agents_md_link_to_claude_md_is_never_written(self):
+        # External review (PR3): an AGENTS.md link to ~/.claude/CLAUDE.md would get a Python
+        # write into a Claude file. The lines go to devkit's own file instead.
+        claude_md = os.path.join(self.home, ".claude", "CLAUDE.md")
+        write(claude_md, "# Claude rules\n")
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(claude_md, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(claude_md), "# Claude rules\n")
+        self.assertTrue(os.path.islink(self.agents))
+        self.assertIn("- Rule one.\n", read(self.own))
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_shared_symlink_target_with_claude_md_is_never_written(self):
+        # External review (PR3): ~/.claude/CLAUDE.md and AGENTS.md both link to
+        # ~/dotfiles/AGENTS.md. A write to AGENTS.md would change the Claude instructions.
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# shared\n")
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        os.symlink(target, os.path.join(self.home, ".claude", "CLAUDE.md"))
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("- Rule one.\n", read(self.own))
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_claude_config_dir_files_are_claude_files(self):
+        # External review (PR3): with CLAUDE_CONFIG_DIR, that folder's CLAUDE.md is the Claude
+        # file (https://code.claude.com/docs/en/claude-directory). A shared dotfiles target of
+        # it and AGENTS.md is never written by Python.
+        cdir = os.path.join(self.home, "claude-cfg")
+        os.makedirs(cdir)
+        target = os.path.join(self.home, "dotfiles", "rules.md")
+        write(target, "# shared\n")
+        os.symlink(target, os.path.join(cdir, "CLAUDE.md"))
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        self.assertFalse(rules._is_claude_file(self.agents))
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": cdir}):
+            self.assertTrue(rules._is_claude_file(self.agents))
+            self.assertTrue(rules._is_claude_file(os.path.join(cdir, "settings.json")))
+            rules.add_global({"kind": "line", "match": "Rule one."})
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("- Rule one.\n", read(self.own))
+
+    def test_python_write_to_a_claude_target_of_the_plan_stops_the_run(self):
+        # A planned Claude file (by_agent) and a Python change with the same real file: no write.
+        target = os.path.join(self.home, "dotfiles", "x.md")
+        write(target, "x\n")
+        link = os.path.join(self.home, "elsewhere", "y.md")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(target, link)
+        change = rules.Change(link, b"x\n", b"y\n", None)
+        with self.assertRaises(rules.RulesError):
+            rules._write_all([change], [target])
+        self.assertEqual(read(target), "x\n")
+        rules._write_all([change])                     # not a Claude file: written
+        self.assertEqual(read(target), "y\n")
+
+    def test_agents_md_link_to_a_dotfiles_file_is_written_through(self):
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# mine\n")
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.apply("opencode", "global")
+        self.assertTrue(os.path.islink(self.agents))
+        self.assertIn("- Rule one.\n", read(target))
+        self.assertFalse(os.path.exists(self.own))
+
+    def test_agents_md_broken_markers(self):
+        for old in ("x\n" + rules._STEER_END + "\n" + rules._STEER_BEGIN + "\n",
+                    "x\n" + rules._STEER_BEGIN + "\n- a\n"):
+            with self.subTest(old=old):
+                write(self.agents, old)
+                rules.add_global({"kind": "line", "match": "Rule one."})
+                with self.assertRaises(rules.RulesError):
+                    rules.apply("opencode", "global")
+                self.assertEqual(read(self.agents), old)
+
+    def add_guard(self, name="devkit-guard-push.sh", body="#!/bin/sh\nexit 2\n", match="Bash"):
+        write(os.path.join(self.store, "rules", "guards", name), body)
+        rules.add_global({"kind": "guard", "match": match, "script": name})
+
+    def test_guard_copied_and_listed(self):
+        self.add_guard()
+        self.add_guard(match="Edit|Write")
+        rules.apply("opencode", "global")
+        dst = os.path.join(self.oc, "devkit", "guards", "devkit-guard-push.sh")
+        self.assertEqual(read(dst), "#!/bin/sh\nexit 2\n")
+        self.assertTrue(os.stat(dst).st_mode & stat.S_IXUSR)
+        self.assertEqual(read_json(self.rules_json()), {"version": 1, "projects": {}, "guards": [
+            {"matcher": "Bash", "script": dst}, {"matcher": "Edit|Write", "script": dst}]})
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_differing_guard_script_refused(self):
+        self.add_guard()
+        dst = os.path.join(self.oc, "devkit", "guards", "devkit-guard-push.sh")
+        write(dst, "#!/bin/sh\nexit 0\n")
+        with self.assertRaises(rules.RulesError):
+            rules.apply("opencode", "global")
+        self.assertEqual(read(dst), "#!/bin/sh\nexit 0\n")
+        self.assertFalse(os.path.exists(self.rules_json()))
+
+    def test_import_global_is_empty(self):
+        self.assertEqual(rules.OpenCodeRenderer().import_global(), [])
+
+
+class OpenCodeProjectTest(OpenCodeBase):
+    def test_rules_json_for_two_projects(self):
+        repo1, _ = self.project()
+        repo2, _ = self.project(setup_line="- setup rules: `Bash(sudo *)` (deny), "
+                                "`Agent(Explore)` (deny)\n")
+        rules.apply("opencode", "project", project=repo1)
+        rules.apply("opencode", "project", project=repo2)
+        data = read_json(self.rules_json())
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(sorted(data["projects"]), sorted([os.path.realpath(repo1),
+                                                           os.path.realpath(repo2)]))
+        p1 = data["projects"][os.path.realpath(repo1)]["permissions"]
+        self.assertIn({"action": "shell", "resource": "gh pr merge*", "effect": "deny"}, p1)
+        self.assertIn({"action": "read", "resource": "*/.env*", "effect": "deny"}, p1)
+        self.assertIn({"action": "edit", "resource": "*/.env*", "effect": "deny"}, p1)
+        self.assertIn({"action": "shell", "resource": "git reset --hard*", "effect": "ask"}, p1)
+        self.assertEqual(data["projects"][os.path.realpath(repo2)]["permissions"],
+                         [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        self.assertEqual(rules.OPENCODE_SKIPPED, [("project", "deny", "Agent(Explore)")])
+        self.assertFalse(os.path.exists(os.path.join(repo1, ".opencode")))
+        self.assertFalse(os.path.exists(os.path.join(repo1, "opencode.json")))
+        self.assertEqual(rules.apply("opencode", "project", project=repo1), [])
+        backups = [n for n in os.listdir(os.path.dirname(self.rules_json())) if ".bak-" in n]
+        self.assertEqual(len(backups), 1)                  # the second project changed it
+
+    def test_out_of_scope_project_rules_stay_out_of_rules_json(self):
+        repo, _ = self.project(setup_line="- setup rules: `Bash(sudo *)` (deny), "
+                               "`WebFetch(domain:example.com)` (deny), `WebSearch` (ask)\n")
+        rules.apply("opencode", "project", project=repo)
+        perms = read_json(self.rules_json())["projects"][os.path.realpath(repo)]["permissions"]
+        self.assertEqual(perms, [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        self.assertEqual(rules.OPENCODE_NATIVE_ONLY, [
+            ("project", "deny", "WebFetch(domain:example.com)"), ("project", "ask", "WebSearch")])
+        self.assertFalse(os.path.exists(self.config()))
+
+    def test_project_and_global_share_one_rules_json_change(self):
+        repo, _ = self.project()
+        write(os.path.join(self.store, "rules", "guards", "g.sh"), "#!/bin/sh\n")
+        rules.add_global({"kind": "guard", "match": "Bash", "script": "g.sh"})
+        changes = rules.apply("opencode", "all", project=repo)
+        self.assertEqual([c.path for c in changes].count(self.rules_json()), 1)
+        data = read_json(self.rules_json())
+        self.assertEqual(len(data["guards"]), 1)
+        self.assertIn(os.path.realpath(repo), data["projects"])
+
+    def test_unknown_rules_json_shape_refused(self):
+        repo, _ = self.project()
+        for text in ('{"version": 2}', '{"other": 1}', '[]', '{"projects": []}',
+                     '{"projects": {"/x": {"permissions": [1]}}}', '{oops',
+                     '{"projects": {"/x": {"permissions": {"action": "shell", '
+                     '"resource": "*", "effect": "deny"}}}}',
+                     '{"projects": {"/x": {"permissions": [{"action": "shell", '
+                     '"resource": "*", "effect": "deny", "x": 1}]}}}',
+                     '{"projects": {"rel": {"permissions": []}}}',
+                     '{"global": []}',
+                     '{"global": {"permissions": [{"action": "shell", "resource": "*", '
+                     '"effect": "ask"}]}}'):
+            with self.subTest(text=text):
+                write(self.rules_json(), text)
+                with self.assertRaises(rules.RulesError):
+                    rules.apply("opencode", "project", project=repo)
+                self.assertEqual(read(self.rules_json()), text)
+
+    def test_cli_dry_run_writes_nothing(self):
+        repo, _ = self.project()
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "opencode", "--project", repo,
+                                      "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn(self.rules_json(), out)
+        self.assertIn('"sudo *"', out)
+        self.assertFalse(os.path.exists(self.oc))
+        code, out, err = self.run_cli("apply", "--harness", "opencode", "--project", repo)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isfile(self.rules_json()))
+        self.assertTrue(os.path.isfile(self.config()))
+
+    def test_cli_reports_skipped(self):
+        repo, _ = self.project(setup_line="- setup rules: `Agent(Explore)` (deny)\n")
+        code, out, err = self.run_cli("apply", "--harness", "opencode", "--scope", "project",
+                                      "--project", repo)
+        self.assertEqual(code, 0, err)
+        self.assertIn("no OpenCode form", out)
+        self.assertIn("Agent(Explore)", out)
+
+
+class OpenCodeInstalledTest(OpenCodeBase):
+    def test_detection_needs_the_manifest(self):
+        self.assertEqual(rules.installed_harnesses(), [])
+        self.assertEqual(rules.installed_harnesses("opencode"), ["opencode"])
+        os.makedirs(self.oc)                                 # a config dir alone is not enough
+        self.assertEqual(rules.installed_harnesses(), [])
+        write(rules.opencode_manifest(), "{}\n")
+        self.assertEqual(rules.installed_harnesses(), ["opencode"])
+        os.makedirs(self.claude)
+        self.assertEqual(rules.installed_harnesses(), ["claude", "opencode"])
+
+    def test_all_installed_reaches_opencode(self):
+        os.makedirs(self.claude)
+        write(rules.opencode_manifest(), "{}\n")
+        repo, _ = self.project()
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current",
+                                      "claude", "--project", repo)
+        self.assertEqual(code, 0, err)
+        self.assertIn("harnesses: claude, opencode", out)
+        self.assertIn(os.path.realpath(repo), read_json(self.rules_json())["projects"])
+        self.assertIn({"action": "shell", "resource": "sudo *", "effect": "deny"},
+                      read_json(self.config())["permissions"])
 
 
 if __name__ == "__main__":
