@@ -121,6 +121,11 @@ patch, grep and glob. Every other tool (webfetch, websearch, subagents, skills, 
 OpenCode's native permissions only: a global rule for it goes to the OpenCode config, and a project
 rule for it stays Claude-only. Neither is a sandbox.
 
+Project rules in OpenCode also apply when OpenCode starts in a subfolder of the project or in a
+linked git worktree outside the project root: the plugin maps the worktree to its main checkout
+(`git rev-parse --git-common-dir`) and uses that project's rules, with paths relative to the
+worktree root. A git error blocks only inside a git folder while project rules exist.
+
 Project shell rules in OpenCode are at least as strict as OpenCode's own engine, but they are not
 a sandbox. The devkit plugin reads each command as the shell does: it removes quotes (`'...'`,
 `"..."`, `$'...'`, `$"..."`, backslashes), redirections (`2>/dev/null`, `>out`, `&>f`, `<in`),
@@ -145,6 +150,14 @@ with a field of the wrong type blocks every tool call until it is fixed.
 
 `tools/smoke/opencode.sh` runs OpenCode on the Mac. Kiro CLI runs in a Linux VM, so
 `tools/smoke/kiro.sh --remote <host>` copies the build there and runs the test.
+
+Result rule: a check that is SKIPPED because the model returned an error (for example the
+OpenCode free-model limit, `provider.free-limit`) is not tested. The run is then not a pass: the
+last line gives the number of checks not tested and why, and the exit code is 3 (INCONCLUSIVE),
+never 0. The same applies to a provider error on any prompt sent, also a prompt with no check
+(the unhappy prompt without the Jev key); an error event of another type gives exit 1. A check
+SKIPPED for a planned reason (no Jev key) does not change the result. In
+`kiro.sh`, a model error gives FAIL or INCONCLUSIVE, never SKIPPED.
 
 ## Flow
 
