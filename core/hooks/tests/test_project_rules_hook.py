@@ -177,6 +177,44 @@ class WrapperTest(Base):
                 self.assertAllowed(self.sub, "execute_bash", {"command": command})
 
 
+class ShellSyntaxTest(Base):
+    """Backslash-newline, nesting depth and single quotes, as bash reads them."""
+
+    def test_table(self):
+        deep = "eval " * 12 + "ls"
+        cases = [
+            # (command, blocked)
+            ("ec\\\nho SMOKEDENY1", True),                 # continuation joins the word
+            ("echo \\\nSMOKEDENY1", True),
+            ('bash -c "ec\\\nho SMOKEDENY1"', True),       # also inside double quotes
+            ("echo 'ec\\\nho SMOKEDENY1'", False),         # literal in single quotes
+            ("eval eval eval eval eval 'echo SMOKEDENY1'", True),
+            ("eval eval eval eval eval eval eval 'echo SMOKEDENY1'", True),
+            (deep, True),                                  # deeper than MAX_NESTING: block
+            ("echo '$(echo SMOKEDENY1)'", False),          # single quotes: literal text
+            ("echo '`echo SMOKEDENY1`'", False),
+            ("echo \"it's\" '$(echo SMOKEDENY1)'", False),
+            ('echo "$(echo SMOKEDENY1)"', True),           # double quotes: substitution runs
+            ("echo \"it's $(echo SMOKEDENY1)\"", True),
+            ("echo $(true $(echo SMOKEDENY1))", True),     # nested substitution
+            ("echo $(echo ')' ; echo SMOKEDENY1)", True),  # a quoted ) inside the body
+            ("ls <(echo SMOKEDENY1)", True),
+            ("echo $'x' $(echo SMOKEDENY1)", True),
+            ("echo 'open $(echo SMOKEDENY1)", True),       # no closing quote: still checked
+            ("echo $(echo SMOKEDENY1", True),              # no closing ): still checked
+        ]
+        for command, blocked in cases:
+            with self.subTest(command=command):
+                if blocked:
+                    self.assertBlocked(self.sub, "execute_bash", {"command": command})
+                else:
+                    self.assertAllowed(self.sub, "execute_bash", {"command": command})
+
+    def test_too_deep_message(self):
+        self.assertBlocked(self.sub, "execute_bash", {"command": "eval " * 12 + "ls"},
+                           "deeper than %d levels" % hook.MAX_NESTING)
+
+
 class AskTest(Base):
     def test_ask_blocks_with_a_message_in_a_subfolder(self):
         self.assertBlocked(self.sub, "execute_bash", {"command": "git push --force origin x"},

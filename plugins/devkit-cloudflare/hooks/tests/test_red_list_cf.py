@@ -655,6 +655,123 @@ class EnvPrefixScriptTest(ProjectCase):
                 self.assert_deny(cmd)
 
 
+class ScriptFileDecisionTest(ProjectCase):
+    """One decision for a local script file: any runner, behind any stripped wrapper, a fixed
+    production env in the file or helper wins over the caller's env, multi-line calls."""
+
+    def setUp(self):
+        super().setUp()
+        cp = "import { execSync, spawnSync } from 'node:child_process';\n"
+        self.write("ship.mjs", cp + 'execSync("wrangler deploy --env production");\n')
+        self.write("ship-dev.mjs", cp + 'execSync("wrangler deploy --env dev");\n')
+        self.write("release.mjs", cp + 'spawnSync("wrangler", [\n  "deploy",\n  "--env",\n'
+                   '  "production",\n]);\n')
+        self.write("release-stg.mjs", cp + 'spawnSync("wrangler", [\n  "deploy",\n'
+                   '  "--env", "staging",\n]);\n')
+        self.write("release-var.mjs", cp + 'spawnSync("wrangler", [\n  "deploy", "--env", target,\n]);\n')
+        self.write("lib/cf.mjs", "import { spawnSync } from 'node:child_process';\n"
+                   "export function shipProd(args) {\n"
+                   "  return spawnSync('wrangler', [...args, '--env', 'production']);\n}\n"
+                   "export function shipFixed(args) {\n"
+                   "  return spawnSync('wrangler', ['deploy', '--env', 'production']);\n}\n")
+        self.write("helper-env.mjs", "import { shipProd } from './lib/cf.mjs';\n"
+                   "shipProd(['deploy', '--env', 'staging']);\n")
+        self.write("helper-fixed.mjs", "import { shipFixed } from './lib/cf.mjs';\nshipFixed(['--env', 'dev']);\n")
+        self.write("ship.py", "import subprocess\n# wrangler deploy --env dev in a comment\n"
+                   "subprocess.run([\n    'wrangler', 'deploy',\n    '--env', 'production',\n])\n")
+        self.write("ship_dev.py", "import subprocess\nsubprocess.run(['wrangler', 'deploy', '--env', 'dev'])\n")
+        self.write("ship.sh", "#!/bin/sh\nwrangler deploy --env production\n")
+        # names wrangler.json and guarded words in messages, runs no wrangler: not a deploy
+        self.write("check.mjs", "// `wrangler secret put X --env production` is set by hand\n"
+                   "const p = new URL('../dist/server/wrangler.json', import.meta.url);\n"
+                   "assert.ok(x, 'Unexpected secret names before a deploy to production');\n")
+
+    def test_table(self):
+        cases = [
+            # wrappers before a local file (finding: env CI=1 node ship.mjs passed)
+            ("node ship.mjs", "deny"),
+            ("env CI=1 node ship.mjs", "deny"),
+            ("CI=1 node ship.mjs", "deny"),
+            ("cross-env CI=1 node ship.mjs", "deny"),
+            ("dotenv -e .env.dev -- node ship.mjs", "deny"),
+            ("npx tsx ship.mjs", "deny"),
+            ("pnpm exec tsx ship.mjs", "deny"),
+            ("bunx tsx ship.mjs", "deny"),
+            ("nohup node ship.mjs", "deny"),
+            ("time env -u X deno run -A ship.mjs", "deny"),
+            ("env CI=1 bun ship.mjs", "deny"),
+            ("env CI=1 python3 ship.py", "deny"),
+            ("env CI=1 bash ship.sh", "deny"),
+            ("env CI=1 node ship-dev.mjs", "allow"),
+            ("python3 ship_dev.py", "allow"),
+            # multi-line calls (finding: release.mjs passed)
+            ("node release.mjs", "deny"),
+            ("node release-stg.mjs", "allow"),
+            ("node release-var.mjs", "ask"),
+            # a fixed production env in a helper wins over the caller's env
+            ("node helper-env.mjs", "deny"),
+            ("node helper-fixed.mjs", "deny"),
+            ("env CI=1 node check.mjs", "allow"),
+        ]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                {"deny": self.assert_deny, "allow": self.assert_allow, "ask": self.assert_ask}[want](cmd)
+
+
+class PackageTargetTest(ProjectCase):
+    """--prefix/-C/--dir/--cwd and workspace selectors pick the target package.json; only that
+    package's script is checked (npm options also after the script name)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("package.json", json.dumps({"name": "root", "workspaces": ["app", "web"],
+                                               "scripts": {"release": "vite build",
+                                                           "ship": "wrangler deploy --env production"}}))
+        self.write("app/package.json", json.dumps({"name": "@acme/app", "scripts": {
+            "release": "wrangler deploy --env production", "ship": "wrangler deploy --env staging"}}))
+        self.write("web/package.json", json.dumps({"name": "@acme/web", "scripts": {
+            "release": "vite build", "ship": "wrangler deploy --env staging"}}))
+
+    def test_table(self):
+        cases = [
+            # the app release deploys to production (finding: post-script --prefix was dropped)
+            ("npm run release --prefix app", "deny"),
+            ("npm run release --prefix=app", "deny"),
+            ("npm run release -C app", "deny"),
+            ("npm --prefix app run release", "deny"),
+            ("npm run release -w app", "deny"),
+            ("npm run release --workspace=@acme/app", "deny"),
+            ("pnpm --filter @acme/app release", "deny"),
+            ("pnpm -C app release", "deny"),
+            ("pnpm --dir app run release", "deny"),
+            ("yarn --cwd app release", "deny"),
+            ("yarn workspace @acme/app release", "deny"),
+            ("bun run --filter '@acme/a*' release", "deny"),
+            ("bun --cwd app run release", "deny"),
+            ("npm run release --workspaces", "deny"),          # every package
+            ("pnpm -r release", "deny"),
+            ("pnpm --filter '...@acme/web' release", "deny"),  # not plain: every package
+            ("npm run release", "allow"),                      # root: vite build
+            ("npm run release --prefix web", "allow"),
+            ("pnpm --filter @acme/web release", "allow"),
+            # only the target's script (finding: the root production ship denied)
+            ("npm --prefix app run ship", "allow"),
+            ("npm run ship --prefix app", "allow"),
+            ("pnpm -C web ship", "allow"),
+            ("yarn workspace @acme/web ship", "allow"),
+            ("npm run ship", "deny"),                          # root ship: production
+        ]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                {"deny": self.assert_deny, "allow": self.assert_allow}[want](cmd)
+
+    def test_options_after_the_script_go_to_the_script(self):
+        # pnpm, yarn and bun pass options after the script name to the script
+        # (https://pnpm.io/cli/run "Options", https://bun.com/docs/cli/run): root release
+        self.assert_allow("pnpm run release --filter @acme/app")
+        self.assert_allow("bun run release --cwd app")
+
+
 class UnreadablePackageTest(ProjectCase):
     def test_no_package_json(self):
         for cmd in ["npm run deploy:main", "pnpm deploy:prod", "bun run rollback:production"]:

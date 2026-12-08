@@ -26,7 +26,10 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    nice -n 5), with a program path such as /bin/rm also as its base name. Extra suffixes only
    add matches: this fails toward blocking. A command whose name is built at run time (`$X`,
    `"$X"`, `$'\145cho'`, `$(...)` or a backtick in the command word) matches every Bash rule
-   with a pattern: devkit cannot see the program. Read/Edit/Write path rules against the file path: `/x` is
+   with a pattern: devkit cannot see the program. As in bash, a backslash-newline pair is
+   removed before the split (not in single quotes), and text in single quotes is literal (no
+   substitution scan). Nesting (sh -c, eval, env -S, substitutions) deeper than MAX_NESTING
+   levels matches every Bash rule with a pattern too. Read/Edit/Write path rules against the file path: `/x` is
    relative to the git top level of the event cwd and to the main checkout, `//x` is absolute,
    `~/x` is below HOME, any other pattern matches at any depth below those roots. A path-scoped
    Read deny also blocks writes (as the Kiro renderer does). WebFetch(domain:x), bare tool
@@ -128,8 +131,99 @@ _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPER_ARG = re.compile(r"^(-.*|\d+(\.\d+)?[smhd]?)$")
 _OPS = set(";&|()")
 _REDIRECT = re.compile(r"^[<>]+&?$")
-_SUBST = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(([^()]*)\)")
 _RAW_SEP = re.compile(r"\|\||&&|\|&|[;&|\n()`]|\$\(")
+
+
+MAX_NESTING = 8          # levels of sh -c, eval, env -S and substitution bodies
+# A command that devkit cannot resolve: shell nesting deeper than MAX_NESTING.
+TOO_DEEP = ["\x00too-deep"]
+
+
+def join_continuations(text: str) -> str:
+    """Remove each backslash-newline pair outside single quotes, as bash does before it splits
+    words (https://www.gnu.org/software/bash/manual/html_node/Escape-Character.html; also
+    inside double quotes: Double-Quotes). Inside single quotes the pair stays literal."""
+    out, i, quote = [], 0, ""
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            if text[i + 1:i + 2] == "\n":
+                i += 2
+                continue
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _close(text: str, i: int, stop: str) -> int:
+    """The index of the `stop` character (`)` at depth 0, or a backtick) that closes a
+    substitution body starting at text[i]; quotes and backslash escapes inside are skipped.
+    No close: len(text) (the rest of the text is the body: fail toward blocking)."""
+    depth, quote = 0, ""
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            i += 2
+            continue
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif c in "'\"" and stop == ")":
+            quote = c
+        elif c == stop and depth == 0:
+            return i
+        elif c == "(" and stop == ")":
+            depth += 1
+        elif c == ")" and stop == ")":
+            depth -= 1
+        i += 1
+    return len(text)
+
+
+def substitutions(text: str) -> list:
+    """The bodies of `$(...)`, backticks and `<(...)`/`>(...)` that the shell runs. Text in
+    single quotes (and in `$'...'`) is literal (Single-Quotes in the bash manual), so it is not
+    scanned. An unclosed quote or body is scanned as if it were closed (fail toward blocking)."""
+    out, i, dquote = [], 0, False
+    while i < len(text):
+        c, nxt = text[i], text[i + 1:i + 2]
+        if c == "\\":
+            i += 2
+            continue
+        if not dquote and (c == "'" or (c == "$" and nxt == "'")):
+            start = i + (2 if c == "$" else 1)
+            j = start
+            while j < len(text) and text[j] != "'":
+                j += 2 if (c == "$" and text[j] == "\\") else 1
+            if j >= len(text):
+                i += 1                       # no closing quote: scan on (fail toward blocking)
+                continue
+            i = j + 1
+            continue
+        if c == '"':
+            dquote = not dquote
+        elif c == "`":
+            end = _close(text, i + 1, "`")
+            out.append(text[i + 1:end])
+            i = end + 1
+            continue
+        elif nxt == "(" and (c == "$" or (c in "<>" and not dquote)):
+            end = _close(text, i + 2, ")")
+            out.append(text[i + 2:end])
+            i = end + 1
+            continue
+        i += 1
+    return out
 
 
 def _segments_shlex(text: str) -> list:
@@ -207,10 +301,21 @@ def _dynamic(word: str) -> bool:
     return "$" in word or "`" in word
 
 
+def opaque(cmds: list) -> str:
+    """Why devkit cannot see the program of a command in cmds, or ""."""
+    if any(c is TOO_DEEP for c in cmds):
+        return "the command nests sh -c, eval or substitutions deeper than %d levels" % MAX_NESTING
+    if any(c and _dynamic(c[0]) for c in cmds):
+        return "the command name is built at run time"
+    return ""
+
+
 def commands(text: str, depth: int = 0) -> list:
-    """Every command (a list of words) that the shell text can run, as far as devkit can see."""
-    if depth > 4:
-        return []
+    """Every command (a list of words) that the shell text can run, as far as devkit can see.
+    Nesting deeper than MAX_NESTING adds TOO_DEEP (fail toward blocking)."""
+    if depth > MAX_NESTING:
+        return [TOO_DEEP]
+    text = join_continuations(text)
     try:
         segs = _segments_shlex(text)
     except ValueError:
@@ -231,8 +336,7 @@ def commands(text: str, depth: int = 0) -> list:
                         break
             elif name == "eval" and len(form) > 1:
                 out += commands(" ".join(form[1:]), depth + 1)
-    for m in _SUBST.finditer(text):
-        body = next(g for g in m.groups() if g is not None)
+    for body in substitutions(text):
         out += commands(body, depth + 1)
     return out
 
@@ -249,9 +353,9 @@ def bash_matches(rule: str, command: str) -> bool:
     """True if the Bash rule specifier matches the command or any of its subcommands."""
     rx = _bash_regex(rule.strip())
     cmds = commands(command)
-    if any(c and _dynamic(c[0]) for c in cmds):
-        return True                          # the program is built at run time: fail closed
-    texts = [" ".join(command.split())] + [" ".join(c) for c in cmds]
+    if opaque(cmds):
+        return True                          # devkit cannot see the program: fail closed
+    texts = [" ".join(join_continuations(command).split())] + [" ".join(c) for c in cmds]
     return any(rx.fullmatch(t) for t in texts if t)
 
 
@@ -392,9 +496,9 @@ def decide(event: dict, cwd: str) -> str:
     hits = [r for r in records if rule_matches(r, names, tool_input, roots)]
     command = tool_input.get("command")
     note = ""
-    if "Bash" in names and isinstance(command, str) and any(
-            c and _dynamic(c[0]) for c in commands(command)):
-        note = " (the command name is built at run time, so devkit cannot see the program)"
+    why = opaque(commands(command)) if "Bash" in names and isinstance(command, str) else ""
+    if why:
+        note = " (%s, so devkit cannot see the program)" % why
     for rec in hits:
         if rec["kind"] == "deny":
             return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (

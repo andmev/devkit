@@ -34,11 +34,18 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
 4. Package scripts and script files: `<pm> run <script>` and the shorthand forms of npm, pnpm,
    yarn and bun (npm run|run-script|rum|urn, npm start|test|stop|restart, pnpm|yarn|bun
    <script> unless it is a built-in) resolve the script from package.json (the nearest one
-   above the cwd, the git root, a --prefix/-C/--dir/--cwd folder, a `cd <dir>` before it, and
-   every package of the repository for a workspace selection), with its pre/post scripts and the
-   arguments after it. The script body is checked as a command, up to MAX_DEPTH levels. A local
-   file run by node, bun, tsx, sh, bash and similar is scanned: the string literals of each line
-   that names wrangler or a package manager are checked as a command (a shell file: the line).
+   above the cwd and the git root, a `cd <dir>` before it), with its pre/post scripts and the
+   arguments after it. An explicit target (--prefix/-C/--dir/--cwd, also after the script name
+   for npm; a workspace selector -w/--workspace/--filter/yarn workspace that names packages)
+   checks only that package's script; a selection of all workspaces, or a selector the guard
+   cannot resolve, checks every package. The script body is checked as a command, up to
+   MAX_DEPTH levels. A local file run by node, bun, deno, tsx, python, sh, bash and similar
+   (also behind NAME=value, env, cross-env, dotenv, npx, bunx, pnpm exec, time, nohup) has one
+   decision (file_reason): if its code and helpers name a wrangler deploy-class call, a fixed
+   production env anywhere in the file or helper denies, whatever env the caller passes; the
+   string literals of each line that names wrangler or a package manager (a call over several
+   lines is joined) are checked as a command (a shell file: the line); a deploy-class file with
+   no readable passing wrangler call is unresolved (stage 5).
    A JS/TS file that imports a function from a local module (one level) whose code names
    wrangler (for example `runWrangler(args)`) is a wrangler helper: each call line is checked as
    `wrangler <string literals of the call>`, plus a literal `--env X` that the helper adds itself.
@@ -61,6 +68,7 @@ The hook prints a "deny" or "ask" decision, or nothing. It never prints "allow".
 prints nothing (fail open) and exits 0. Python 3 standard library only; each plugin is
 installed on its own.
 """
+import fnmatch
 import json
 import os
 import re
@@ -120,13 +128,17 @@ LIFECYCLE = {"npm": {"start": "start", "test": "test", "t": "test", "tst": "test
              "pnpm": {"start": "start", "test": "test", "t": "test", "tst": "test"},
              "yarn": {"start": "start", "test": "test"}, "bun": {}}
 PM_VALUE_OPTIONS = {
-    "npm": {"-w", "--workspace", "--prefix", "--loglevel", "--registry", "--userconfig"},
+    # npm: -C is the shorthand of --prefix (https://github.com/npm/cli/blob/latest/workspaces/
+    # config/lib/definitions/definitions.js, `prefix` short 'C').
+    "npm": {"-w", "--workspace", "--prefix", "-C", "--loglevel", "--registry", "--userconfig"},
     "pnpm": {"--filter", "-F", "-C", "--dir", "--loglevel", "--reporter"},
     "yarn": {"--cwd", "--mutex", "--modules-folder"},
     "bun": {"--cwd", "--filter", "-F", "--elide-lines", "--shell"},
 }
 DIR_OPTIONS = {"--prefix", "-C", "--dir", "--cwd"}
 WORKSPACE_OPTIONS = {"-w", "--workspace", "--filter", "-F", "--workspaces", "-ws", "-r", "--recursive"}
+# Options whose value selects packages (a name, a glob or a path); the others select every package.
+SELECT_OPTIONS = {"-w", "--workspace", "--filter", "-F"}
 # Built-in commands win over a same-named script in the shorthand form (npm has no shorthand).
 _BUILTINS = {"install", "i", "add", "a", "remove", "rm", "uninstall", "update", "up", "upgrade",
              "link", "unlink", "publish", "pack", "init", "create", "exec", "dlx", "x", "why",
@@ -141,13 +153,16 @@ BUILTINS = {"npm": set(),
             "yarn": _BUILTINS,
             "bun": _BUILTINS | {"build", "repl", "test", "feedback", "completions"}}
 INTERPRETERS = {"node", "bun", "tsx", "ts-node", "zx", "deno", "sh", "bash", "zsh", "dash", "ksh",
-                "babel-node", "esno", "vite-node", "jiti"}
+                "babel-node", "esno", "vite-node", "jiti", "python", "python3"}
 INTERPRETER_VALUE_OPTIONS = {"-r", "--require", "--import", "--loader", "--env-file", "--conditions",
-                             "-C", "--tsconfig"}
-SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".sh", ".bash", ".zsh")
+                             "-C", "--tsconfig", "-m", "-c", "-W", "-X"}
+SHELL_EXTS = (".sh", ".bash", ".zsh")
+SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py") + SHELL_EXTS
+# Simple prefix commands before a script file (no options read).
+FILE_PREFIXES = {"time", "nohup", "exec", "command"}
 # Per hook run: the scripts and files being resolved (a cycle adds nothing new) and the count of
 # readable non-production deploys seen.
-STATE = {"active": set(), "clean_deploys": 0, "ask": [], "context": [], "files": []}
+STATE = {"active": set(), "clean_deploys": 0, "clean_calls": 0, "ask": [], "context": [], "files": []}
 # Env loaders before wrangler: name -> options that take the next word as their value.
 ENV_LOADERS = {"env": {"-u", "--unset", "-C", "--chdir"},
                "cross-env": set(),
@@ -335,11 +350,10 @@ def env_loader(name: str, words: list, envs: list):
     return []
 
 
-def wrangler_args(words: list):
-    """The wrangler arguments (redirections removed), or None if the shape is not plain.
-    Leading NAME=value words, plain runners and env loaders are skipped. A CLOUDFLARE_ENV value
-    becomes `--env <value>` when the arguments have no --env (--env wins)."""
-    envs = []
+def strip_prefix(words: list, envs: list, stop=frozenset(), prefixes=frozenset()):
+    """The words after leading shell keywords, NAME=value words, plain runners, env loaders
+    and the `prefixes` commands, or None if the shape is not plain. A word in `stop` ends the
+    scan. CLOUDFLARE_ENV values go to envs."""
     for _ in range(8):
         while words and words[0] in SHELL_KEYWORDS:
             words = words[1:]
@@ -348,6 +362,11 @@ def wrangler_args(words: list):
                 envs.append(words[0].split("=", 1)[1])
             words = words[1:]
         name = prog(words[0]) if words else ""
+        if name in stop:
+            break
+        if name in prefixes:
+            words = words[1:]
+            continue
         if name in RUNNERS:
             i = 1
             if i < len(words) and words[i] in RUNNERS[name]:
@@ -366,6 +385,15 @@ def wrangler_args(words: list):
                 return None
             continue
         break
+    return words
+
+
+def wrangler_args(words: list):
+    """The wrangler arguments (redirections removed), or None if the shape is not plain.
+    Leading NAME=value words, plain runners and env loaders are skipped. A CLOUDFLARE_ENV value
+    becomes `--env <value>` when the arguments have no --env (--env wins)."""
+    envs = []
+    words = strip_prefix(words, envs)
     if not words or not is_wrangler(words[0]):
         return None
     args, rest, k = [], words[1:], 0
@@ -494,6 +522,8 @@ def check_wrangler(command: str) -> str:
     if parsed is None:
         return UNREADABLE
     reason = red_list_reason(*parsed)
+    if not reason:
+        STATE["clean_calls"] += 1     # a readable guarded call that passes (see file_reason)
     if not reason and set(parsed[0][:2]) & DEPLOY_NAMES:
         STATE["clean_deploys"] += 1   # a readable non-production deploy (see script_reason)
     return reason
@@ -645,13 +675,53 @@ def all_packages(top: str) -> list:
     return found
 
 
-def package_dirs(cwd: str, extra: list, every: bool) -> list:
-    """Folders whose package.json can hold the script: option folders, the nearest package
-    above the cwd, the git root, and every package for a workspace selection."""
+def select_packages(top: str, cwd: str, selectors: list):
+    """The package folders that workspace selectors name (npm -w <name|path>, pnpm/bun --filter
+    <name glob|./path|{path}>, yarn workspace <name>), or None if a selector is not plain (a
+    dependency selector `...`/`^`, an exclusion `!`, a run-time value) or names no package."""
+    pkgs, out = all_packages(top), []
+    for sel in selectors:
+        if not sel or is_dynamic(sel) or "..." in sel or "^" in sel or sel.startswith("!"):
+            return None
+        if sel.startswith("{") and sel.endswith("}"):
+            sel = sel[1:-1]
+        found = []
+        if sel.startswith((".", "/")) or "/" in sel and not sel.startswith("@"):
+            for base in (cwd, top):
+                pat = os.path.normpath(os.path.join(base, sel))
+                found += [d for d in pkgs if fnmatch.fnmatchcase(d, pat)]
+        else:
+            for d in pkgs:
+                name = (read_json(os.path.join(d, "package.json")) or {}).get("name")
+                if (isinstance(name, str) and fnmatch.fnmatchcase(name, sel)) or (
+                        fnmatch.fnmatchcase(os.path.basename(d), sel)):
+                    found.append(d)
+        if not found:
+            return None
+        out += [d for d in found if d not in out]
+    return out
+
+
+def package_dirs(cwd: str, call) -> list:
+    """Folders whose package.json can hold the script. An explicit target (a --prefix/-C/--dir/
+    --cwd folder, a workspace selector that names packages) gives only those packages. Else:
+    the nearest package above the cwd and the git root, plus every package for a selection of
+    all workspaces or a selector that the guard cannot resolve."""
+    _, _, extra, selectors, every = call
     if not cwd or not os.path.isabs(cwd):
         return []
     root = git_root(cwd)
-    dirs = [os.path.normpath(os.path.join(cwd, d)) for d in extra if not is_dynamic(d)]
+    if any(is_dynamic(d) for d in extra):
+        extra, every = [], True
+    bases = [os.path.normpath(os.path.join(cwd, d)) for d in extra]
+    if selectors:
+        picked = select_packages(bases[-1] if bases else (root or cwd), cwd, selectors)
+        if picked is not None:
+            return picked
+        every = True
+    elif bases and not every:
+        return bases
+    dirs = list(bases)
     d = cwd
     while True:
         if os.path.isfile(os.path.join(d, "package.json")):
@@ -676,40 +746,53 @@ def looks_like_file(word: str) -> bool:
     return "/" in word or word.endswith(SCRIPT_EXTS)
 
 
-def pm_options(words: list, j: int, value_opts: set, dirs: list):
-    """Skip the options at words[j:]; return (next index, workspace selection seen)."""
+def pm_option(words: list, j: int, value_opts: set, dirs: list, selectors: list):
+    """Read the package-manager option at words[j]; return (next index, every package)."""
+    name, eq, val = words[j].partition("=")
+    if name in value_opts and not eq and j + 1 < len(words):
+        val = words[j + 1]
+        j += 1
+    if name in DIR_OPTIONS:
+        dirs.append(val)
+    elif name in SELECT_OPTIONS and name in value_opts:
+        selectors.append(val)
+    return j + 1, name in WORKSPACE_OPTIONS and name not in value_opts
+
+
+def pm_options(words: list, j: int, value_opts: set, dirs: list, selectors: list):
+    """Skip the options at words[j:]; return (next index, every package)."""
     every = False
     while j < len(words) and words[j].startswith("-") and words[j] != "--":
-        name, eq, val = words[j].partition("=")
-        if name in value_opts and not eq and j + 1 < len(words):
-            val = words[j + 1]
-            j += 1
-        if name in DIR_OPTIONS:
-            dirs.append(val)
-        every = every or name in WORKSPACE_OPTIONS
-        j += 1
+        j, more = pm_option(words, j, value_opts, dirs, selectors)
+        every = every or more
     return j, every
 
 
 def pm_call(words: list):
-    """(script, args, dirs, every) for a package-manager script run, or None."""
+    """(script, args, dirs, selectors, every) for a package-manager script run, or None.
+    npm reads its own options anywhere before `--`, also after the script name (npm-run docs:
+    https://docs.npmjs.com/cli/v11/commands/npm-run, "Use -- to pass --prefixed flags ... which
+    would otherwise be parsed by npm"). pnpm, yarn and bun pass options after the script name to
+    the script (https://pnpm.io/cli/run "Options"; https://bun.com/docs/cli/run "bun [bun flags]
+    run <script> [script flags]"; https://yarnpkg.com/cli/run)."""
     pm = prog(words[0])
     value_opts = PM_VALUE_OPTIONS[pm]
-    dirs = []
-    i, every = pm_options(words, 1, value_opts, dirs)
+    dirs, selectors = [], []
+    i, every = pm_options(words, 1, value_opts, dirs, selectors)
     if i >= len(words):
         return None
     first, after = words[i], words[i + 1:]
     if pm == "yarn" and first == "workspace":
         if len(after) < 2:
             return None
-        every, first, after = True, after[1], after[2:]
+        selectors.append(after[0])
+        first, after = after[1], after[2:]
     elif pm == "yarn" and first == "workspaces":
         if "run" not in after:
             return None
         every, first, after = True, "run", after[after.index("run") + 1:]
     if first in RUN_WORDS[pm]:
-        j, more = pm_options(after, 0, value_opts, dirs)
+        j, more = pm_options(after, 0, value_opts, dirs, selectors)
         every = every or more
         if j >= len(after):
             return None
@@ -731,17 +814,15 @@ def pm_call(words: list):
                 kept.extend(args[k + 1:])
                 break
             if a.startswith("-"):
-                name, eq, _ = a.partition("=")
-                every = every or name in WORKSPACE_OPTIONS
-                if name in value_opts and not eq:
-                    k += 1
-            else:
-                kept.append(a)
+                k, more = pm_option(args, k, value_opts, dirs, selectors)
+                every = every or more
+                continue
+            kept.append(a)
             k += 1
         args = kept
     elif args and args[0] == "--":
         args = args[1:]
-    return script, args, dirs, every
+    return script, args, dirs, selectors, every
 
 
 def script_names(script: str) -> list:
@@ -750,8 +831,8 @@ def script_names(script: str) -> list:
 
 def find_scripts(call, cwd: str):
     """(folder, scripts dict) for each package.json that has the script."""
-    script, _, dirs, every = call
-    for d in package_dirs(cwd, dirs, every):
+    script = call[0]
+    for d in package_dirs(cwd, call):
         scripts = (read_json(os.path.join(d, "package.json")) or {}).get("scripts")
         if isinstance(scripts, dict) and isinstance(scripts.get(script), str):
             yield d, scripts
@@ -819,12 +900,21 @@ ENV_IN_TEXT = re.compile(r"(?:^|\s)--env(?:=|\s+)([^\s'\"`]+)")
 CF_ENV_SET = re.compile(r"CLOUDFLARE_ENV['\"]?\s*[:=]\s*['\"`]?([\w.-]+)")
 
 
+def hash_comments(path: str) -> bool:
+    """True for a file whose comments start with `#` (shell, Python)."""
+    return path.endswith(SHELL_EXTS + (".py",))
+
+
 def file_prod_env(path: str) -> bool:
     """True if a script file read in this check passes a production env to wrangler: string
     literals `'--env', 'prod'` or `'--env=prod'`, a literal wrangler command with `--env prod`,
     or CLOUDFLARE_ENV set to a production name (comments removed)."""
-    shell = path.endswith((".sh", ".bash", ".zsh"))
-    code = "\n".join(code_lines(read_text(path), shell))
+    return text_prod_env(read_text(path), path.endswith(SHELL_EXTS), hash_comments(path))
+
+
+def text_prod_env(text: str, shell: bool = False, hashes: bool = False) -> bool:
+    """file_prod_env for a text (a file or a helper body)."""
+    code = "\n".join(code_lines(text, shell or hashes))
     lits = literals(code)
     for k, lit in enumerate(lits):
         if lit == "--env" and k + 1 < len(lits) and is_prod_name(lits[k + 1]):
@@ -874,8 +964,8 @@ def literals(text: str) -> list:
 
 
 def wrangler_helpers(path: str, text: str) -> dict:
-    """Local names of imported functions whose code names wrangler -> the env that the helper
-    adds itself ("" if none)."""
+    """Local names of imported functions whose code names wrangler -> (the env that the helper
+    adds itself ("" if none), the helper code)."""
     helpers = {}
     code = "\n".join(code_lines(text, False))
     for pattern in (IMPORT_NAMED, REQUIRE_NAMED):
@@ -898,18 +988,19 @@ def wrangler_helpers(path: str, text: str) -> dict:
                         env = lits[k + 1]
                     elif lit.startswith("--env="):
                         env = lit[len("--env="):]
-                helpers[local] = env
+                helpers[local] = (env, body)
     return helpers
 
 
 def helper_reason(line: str, helpers: dict, label: str) -> str:
     """Check each helper call on a line as `wrangler <string literals after the call>`."""
-    for name, env in helpers.items():
+    for name, (env, _) in helpers.items():
         m = re.search(r"(?<![\w$.])%s\s*\(" % re.escape(name), line)
         if not m:
             continue
         cmd = "wrangler " + " ".join(literals(line[m.end():]))
-        if env and not ENV_FLAG.search(cmd):
+        # a production env that the helper adds itself wins over the caller's env
+        if env and (not ENV_FLAG.search(cmd) or is_prod_name(env)):
             cmd += " --env " + shlex.quote(env)
         reason = check_wrangler(cmd)
         if not reason:
@@ -926,7 +1017,23 @@ def deploy_named(name: str) -> bool:
 
 
 def script_file(words: list, cwd: str) -> str:
-    """The local file that the command runs (node x.mjs, bash x.sh, ./x.sh), or ""."""
+    """The local file that the command runs (node x.mjs, bash x.sh, python x.py, ./x.sh), also
+    behind the wrappers that the guard strips (NAME=value, env, cross-env, dotenv, npx, bunx,
+    pnpm exec, time, nohup, exec, command), or "". If the wrappers are not plain, the first
+    interpreter word starts the command (fail toward checking the file)."""
+    tries = [strip_prefix(words, [], stop=INTERPRETERS, prefixes=FILE_PREFIXES)]
+    k = next((k for k, w in enumerate(words) if prog(w) in INTERPRETERS), None)
+    if k is not None:
+        tries.append(words[k:])
+    for t in tries:
+        path = script_file_of(t, cwd) if t else ""
+        if path:
+            return path
+    return ""
+
+
+def script_file_of(words: list, cwd: str) -> str:
+    """script_file for words that start with the interpreter or the file."""
     target = ""
     if prog(words[0]) in INTERPRETERS:
         rest = words[1:]
@@ -975,9 +1082,44 @@ def code_lines(text: str, shell: bool):
             yield line
 
 
+ENV_NO_VALUE = re.compile(r"(^|\s)(--env|-e)\s*($|\s-)")
+SHELL_WRANGLER = re.compile(r"(^|[\s;&|(])(\S*/)?wrangler(@\S*)?(\s|$)")
+
+
+def is_deploy_class(code: str, shell: bool, helpers: dict) -> bool:
+    """True if code (no comments) calls wrangler with a guarded word (is_guarded): a shell line
+    that runs wrangler; in other code, a string literal with a `wrangler` command word (not
+    `wrangler.json`) or a call of a wrangler helper, and a guarded word in the string literals
+    of the code or the helpers. Messages and file names alone do not count."""
+    if shell:
+        return any(SHELL_WRANGLER.search(line) and is_guarded(words_of(line))
+                   for line in code.splitlines())
+    lits = literals(code)
+    called = any(re.search(r"(?<![\w$.])%s\s*\(" % re.escape(n), code) for n in helpers)
+    if not called and not any(is_wrangler(t) for lit in lits for t in lit.split()):
+        return False
+    words = {"wrangler"}
+    for lit in lits + [x for _, body in helpers.items() for x in literals(body[1])]:
+        words |= set(WORD.findall(lit))
+    return is_guarded(words)
+
+
+def paren_balance(line: str) -> int:
+    """Open minus closed parentheses outside string literals."""
+    code = LITERAL.sub("", line)
+    return code.count("(") - code.count(")")
+
+
 def file_reason(path: str, cwd: str, depth: int) -> str:
-    """Check the commands that a local script file names (see stage 4). The commands run in
-    the cwd of the command that started the file."""
+    """The one decision for a local script file, however it is started (see stage 4). The
+    commands run in the cwd of the command that started the file.
+    1. Deploy class: the code (no comments) and its wrangler helpers name wrangler and a guarded
+       word (is_guarded). Then a fixed production env anywhere in the file or a helper
+       (file_prod_env) denies, whatever env the caller passes.
+    2. Each line (a call that spans lines is joined until its parentheses close) is checked:
+       string literals as a command, helper calls as `wrangler <literals>`.
+    3. A deploy-class or deploy-named file with no readable passing wrangler call is
+       unresolved: ask (deny if the chain names a production env)."""
     key = ("file", path)
     if depth >= MAX_DEPTH or key in STATE["active"]:
         return ""
@@ -986,18 +1128,38 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
         STATE["files"].append(path)
     watch = {"wrangler"} | set(PMS)
     first = text.split("\n", 1)[0]
-    shell = path.endswith((".sh", ".bash", ".zsh")) or (
+    shell = path.endswith(SHELL_EXTS) or (
         first.startswith("#!") and re.search(r"\b(ba|z|da|k)?sh\b", first) is not None)
-    helpers = {} if shell else wrangler_helpers(path, text)
-    if not words_of(text) & watch and not helpers and not deploy_named(os.path.basename(path)):
-        return ""
+    hashes = shell or hash_comments(path) or (first.startswith("#!") and "python" in first)
+    helpers = {} if hashes else wrangler_helpers(path, text)
+    label = os.path.basename(path)
     if shell:
         text = text.replace("\\\r\n", " ").replace("\\\n", " ")
-    label = os.path.basename(path)
-    before = STATE["clean_deploys"]
+    lines = list(code_lines(text, hashes))
+    code = "\n".join(lines)
+    scope = words_of(code)
+    for _, body in helpers.values():
+        scope |= words_of(body)
+    deploy_class = is_deploy_class(code, shell, helpers)
+    if deploy_class and (text_prod_env(text, shell, hashes) or any(
+            (env and is_prod_name(env)) or text_prod_env(body) for env, body in helpers.values())):
+        return "production deploy (%s passes a production env to wrangler)" % label
+    if not scope & watch and not helpers and not deploy_named(label):
+        return ""
+    before, calls = STATE["clean_deploys"], STATE["clean_calls"]
     STATE["active"].add(key)
     try:
-        for line in code_lines(text, shell):
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            calls_helper = any(re.search(r"(?<![\w$.])%s\s*\(" % re.escape(n), line) for n in helpers)
+            if not shell and ("wrangler" in WORD.findall(line) or calls_helper):
+                bal, n = paren_balance(line), 0
+                while bal > 0 and i < len(lines) and n < 40:
+                    line += "\n" + lines[i]
+                    bal += paren_balance(lines[i])
+                    i, n = i + 1, n + 1
             if helpers:
                 reason = helper_reason(line, helpers, label)
                 if reason:
@@ -1011,12 +1173,16 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
             if not cmd.strip():
                 continue
             reason = check_command(cmd, cwd, depth + 1)
+            if reason and not shell and ENV_NO_VALUE.search(cmd):
+                # `--env` without a literal value: the code sets the env at run time
+                reason = unresolved("%s: a wrangler call whose --env is set at run time" % label)
             if reason:
                 return "%s in %s" % (reason, label)
     finally:
         STATE["active"].discard(key)
-    if deploy_named(label) and STATE["clean_deploys"] == before:
-        return unresolved("%s (it does not run a non-production wrangler deploy that the guard can read)" % label)
+    if (deploy_named(label) and STATE["clean_deploys"] == before) or (
+            deploy_class and STATE["clean_calls"] == calls):
+        return unresolved("%s (it does not run a non-production wrangler call that the guard can read)" % label)
     return ""
 
 
@@ -1073,7 +1239,7 @@ def decide(event: dict) -> dict:
         return {}
     command = (event.get("tool_input") or {}).get("command") or ""
     cwd = event.get("cwd")
-    STATE.update(active=set(), clean_deploys=0, ask=[], context=[], files=[])
+    STATE.update(active=set(), clean_deploys=0, clean_calls=0, ask=[], context=[], files=[])
     reason = check_command(command, cwd if isinstance(cwd, str) else "") if command.strip() else ""
     if not reason and STATE["ask"]:
         return {
