@@ -34,7 +34,7 @@ All devkit data lives in one store folder per project, outside the repository:
 
 `<key>` comes from the origin remote: `host/owner/repo`. A repository without a remote gets
 `local/<folder>-<root12>` (the first 12 characters of the root commit). devkit is active in a project
-when `project.md` exists. `python3 plugins/devkit/hooks/devkitlib.py project-dir` prints the folder
+when `project.md` exists. `python3 core/hooks/devkitlib.py project-dir` prints the folder
 (exit 0: active; exit 3: not set up). If the remote changes, setup finds the old folder by the root
 commit and the repo name, asks you, and adds the new key under `aliases:`. A fork is a separate
 project.
@@ -111,14 +111,15 @@ Store a key with `scripts/keychain-set <service>` (services: `dev-kit-context7`,
 
 ## Reference rules
 
-`plugins/devkit/references/` holds planning, development, quality, security and performance rules. They are
+`src/references/` holds planning, development, quality, security and performance rules. They are
 not loaded by default. The agent reads the matching file when a task needs it.
 
 ## Checks
 
 ```bash
-claude plugin validate . && claude plugin validate plugins/devkit
-python3 -m unittest discover -s plugins/devkit/hooks/tests
+claude plugin validate . && claude plugin validate plugins/devkit && claude plugin validate plugins/devkit-cloudflare
+python3.12 tools/build.py --harness claude   # the hook tests read the generated plugins/devkit
+python3 -m unittest discover -s core/hooks/tests
 python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests
 shellcheck $(find . -name '*.sh' -not -path './.git/*')
 uv run --with pyyaml python3 .github/scripts/check-frontmatter.py .

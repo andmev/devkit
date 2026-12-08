@@ -67,11 +67,14 @@ skills also read the base keys `base branch:`, `dev site:` and `tests targeted:`
 4. Optional guard hook: `hooks/hooks.json` (`PreToolUse` only), the script, and tests in
    `hooks/tests/` (success, deny or ask, bad stdin prints nothing and exits 0, never prints
    `allow`).
-5. Teach `setup` the stack signal (config files) so it can offer the layer. A layer is a plugin
-   named `devkit-*` in the marketplace.
+5. Teach `setup` the stack signal (config files) so it can offer the layer: edit
+   `src/skills/setup/SKILL.md`, then run `python3.12 tools/build.py --harness claude`
+   (`plugins/devkit` is generated; never edit it by hand). A layer is a plugin named `devkit-*`
+   in the marketplace. A layer folder under `plugins/devkit-<stack>/` is hand-written; the build
+   does not touch it.
 6. Run the checks: `python3 -m unittest discover -s plugins/devkit-<stack>/hooks/tests`,
    `python3 .github/scripts/check-frontmatter.py .`,
-   `claude plugin validate plugins/devkit-<stack>`, `claude plugin validate .`. CI runs the tests
-   of every `plugins/*/hooks/tests` folder.
+   `claude plugin validate plugins/devkit-<stack>`, `claude plugin validate .`. Add a CI step
+   for the new layer's tests to `.github/workflows/ci.yml` (see the devkit-cloudflare step).
 7. Enable it per project in local scope:
    `claude plugin install devkit-<stack>@devkit --scope local`.

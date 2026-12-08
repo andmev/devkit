@@ -1,0 +1,9 @@
+[placeholders]
+ask = "AskUserQuestion"
+todo = "TaskCreate"
+
+[placeholders.subagent]
+template = "Task tool with subagent_type={arg}"
+
+[placeholders.skill]
+template = "/devkit:{arg}"

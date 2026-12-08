@@ -14,7 +14,11 @@ import sys
 import tempfile
 from unittest import mock
 
-HOOKS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The tests run the hooks from the generated Claude output (plugins/devkit/hooks), not from
+# core/hooks: the hooks read their assets (hooks.json, ../references/routing.md) relative to
+# their own folder. Run `python3.12 tools/build.py --harness claude` after a change in core/.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HOOKS = os.path.join(REPO, "plugins", "devkit", "hooks")
 sys.path.insert(0, HOOKS)
 
 os.environ["DEVKIT_HOME"] = os.path.realpath(tempfile.mkdtemp(prefix="devkit-home-"))
