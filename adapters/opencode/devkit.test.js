@@ -1,7 +1,18 @@
 // Tests of the devkit OpenCode plugin. Run: node --test adapters/opencode/
 // The Python calls are faked, except in the last group, which runs the real harness_io.py.
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, describe, test } from "node:test"
@@ -16,6 +27,7 @@ import plugin, {
   guardInput,
   machinePath,
   permissionChecks,
+  projectDecision,
   ruleEffect,
   runCommand,
   searchWildcards,
@@ -950,6 +962,24 @@ describe("external review findings 5", () => {
     // Global read denies apply too; a broken rules.json denies.
     const g = await setup({ rules: { version: 1, projects: {}, global: { permissions: [{ action: "read", resource: "~/.ssh/*", effect: "deny" }] }, guards: [] } })
     assert.match((await evaluate(g, "read", [join(homedir(), ".ssh", "id_rsa")])).message, /global rule denies read/)
+    // A project ask does not hide a global deny: an agent read allow plus a recovered file
+    // name (NBSP -> space) that a global rule denies stays denied (external review case).
+    const both = await setup({
+      directory,
+      rules: {
+        version: 1,
+        projects: { [directory]: { permissions: [{ action: "read", resource: "secret*", effect: "ask" }] } },
+        global: { permissions: [{ action: "read", resource: "*secret file.txt", effect: "deny" }] },
+        guards: [],
+      },
+    })
+    const b = await evaluate(both, "read", ["secret file.txt"])
+    assert.equal(b.effect, "deny")
+    assert.match(b.message, /global rule denies read/)
+    assert.equal((await evaluate(both, "read", [join(directory, "secret file.txt")])).effect, "deny")
+    assert.equal((await evaluate(both, "read", ["secret-other.txt"])).effect, "ask")
+    // A deny of a later resource wins over an ask of an earlier one.
+    assert.equal((await evaluate(both, "read", ["secret-other.txt", "secret file.txt"])).effect, "deny")
     const broken = await setup({ directory, rules: "{not json" })
     assert.equal((await evaluate(broken, "read", ["a.txt"])).effect, "deny")
   })
@@ -1175,5 +1205,44 @@ describe("with the real Python runner (harness_io.py guard)", () => {
     const h = await realSetup("exit 0", "*")
     rmSync(join(h.root, "guard.sh"))
     await assert.rejects(before(h, "shell", { command: "ls" }), /did not run/)
+  })
+})
+
+describe("devkit's own OpenCode skills pass the shell rules", () => {
+  // External review (PR3-6): the plugin blocks a shell command that it cannot analyze (a
+  // here-document, eval, sh -c, ...) while a shell deny or ask rule exists. Every fenced shell
+  // command of the generated OpenCode skills, references and agents must pass the standard
+  // setup deny rules (src/skills/setup/SKILL.md), else devkit blocks its own skills.
+  const SETUP_DENIES = [
+    "git push * main*",
+    "git push * HEAD:main*",
+    "gh pr merge*",
+    "git push --force*",
+    "git push -f*",
+    "git push * --force*",
+    "git push * -f*",
+    "git reset --hard*",
+  ].map((resource) => ({ action: "shell", resource, effect: "deny" }))
+  const out = join(here, "..", "..", "opencode")
+  const markdown = (dir) =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name)
+      if (statSync(path).isDirectory()) return markdown(path)
+      return name.endsWith(".md") ? [path] : []
+    })
+
+  test("no fenced shell command is blocked", () => {
+    const directory = tempDir()
+    const projects = { [directory]: { permissions: SETUP_DENIES } }
+    let count = 0
+    for (const file of ["skills", "references", "agents"].flatMap((d) => markdown(join(out, d)))) {
+      const fence = /^([ \t]*)```(bash|sh|shell|zsh)[^\n]*\n([\s\S]*?)^\1```/gm
+      for (const m of readFileSync(file, "utf8").matchAll(fence)) {
+        count++
+        const found = projectDecision(projects, "shell", { command: m[3] }, directory)
+        assert.equal(found, undefined, `${file}: ${found?.text}\n${m[3]}`)
+      }
+    }
+    assert.ok(count >= 5, `only ${count} fenced shell commands found`)
   })
 })

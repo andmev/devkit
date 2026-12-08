@@ -220,8 +220,14 @@ class OpenCodeGoldenTest(unittest.TestCase):
     def test_config_dir_env_in_learn_reader_and_ask_codex(self):
         # External review (PR3): the feedback reader and the Codex preamble must honour
         # OPENCODE_CONFIG_DIR, as the plugin, install.py and rules.py do.
+        # External review (PR3-6): the reader is a script file, not a here-document (the
+        # plugin blocks a here-document while a shell rule exists).
+        learn = self.text("skills/devkit-learn/SKILL.md")
+        self.assertIn('python3 -I "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}'
+                      '/devkit/hooks/learn_unhandled.py"', learn)
+        self.assertNotIn("<<'EOF'", learn)
         self.assertIn('os.environ.get("OPENCODE_CONFIG_DIR") or',
-                      self.text("skills/devkit-learn/SKILL.md"))
+                      self.text("hooks/learn_unhandled.py"))
         ask = self.text("skills/devkit-ask-codex/SKILL.md")
         self.assertIn('echo "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"', ask)
         self.assertIn("<ABS_HOME>/.claude/CLAUDE.md", ask)

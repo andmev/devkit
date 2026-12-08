@@ -341,8 +341,10 @@ The record id is `<ts>-<first 12 hex chars of sha256(prompt)>`. This command pri
 records with their id and strength:
 
 ```bash
+{{if:claude,kiro}}
 python3 -I - <<'EOF'
 import hashlib, json, os
+{{end}}
 {{if:claude}}
 d = os.path.expanduser("~/.claude/feedback")
 {{end}}
@@ -350,8 +352,9 @@ d = os.path.expanduser("~/.claude/feedback")
 d = os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"), "feedback")
 {{end}}
 {{if:opencode}}
-d = os.path.join(os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode"), "devkit", "feedback")
+python3 -I "{{devkit_root}}/hooks/learn_unhandled.py"
 {{end}}
+{{if:claude,kiro}}
 def rid(r): return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
 done = set()
 if os.path.exists(os.path.join(d, "handled.jsonl")):
@@ -367,6 +370,7 @@ if os.path.exists(os.path.join(d, "unhappy.jsonl")):
             if not r.get("strength"): r["strength"] = "medium"
             print(json.dumps(r, ensure_ascii=False))
 EOF
+{{end}}
 ```
 
 {{if:claude}}

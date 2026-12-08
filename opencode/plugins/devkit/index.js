@@ -1437,23 +1437,34 @@ export function createPlugin(options = {}) {
        * can read another file than the one in its input (filename recovery: "a b.txt" reads
        * "a b.txt", S/core/src/tool/plugin/read.ts alternatePath) and asks for that file's read
        * permission again; execute.before saw only the input. Project and global read rules apply
-       * to each resource (relative to the session folder, else absolute). Errors set deny. */
+       * to each resource (relative to the session folder, else absolute). A deny of any level
+       * and of any resource wins over every ask; the global rules come first. Errors set deny. */
       const readEvaluation = (e) => {
         try {
           const rules = loadRules(rulesPath)
+          let ask
           for (const resource of e.resources ?? []) {
             const text = String(resource)
             if (text.startsWith("skill://")) continue // a skill file, not a path (S/core/src/skill.ts)
-            let decision = projectDecision(rules.projects, "read", { path: text }, directory)
-            let scope = "project"
-            if (!decision) {
-              decision = globalDecision(rules.global, "read", { path: text }, directory)
-              scope = "global"
+            const levels = [
+              ["global", () => globalDecision(rules.global, "read", { path: text }, directory)],
+              ["project", () => projectDecision(rules.projects, "read", { path: text }, directory)],
+            ]
+            for (const [scope, decide] of levels) {
+              const decision = decide()
+              if (!decision) continue
+              const message = `devkit: ${scope} rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
+              if (decision.effect === "deny") {
+                e.effect = "deny"
+                e.message = message
+                return
+              }
+              ask ??= { effect: decision.effect, message }
             }
-            if (!decision) continue
-            e.effect = decision.effect
-            e.message = `devkit: ${scope} rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
-            if (decision.effect === "deny") return
+          }
+          if (ask) {
+            e.effect = ask.effect
+            e.message = ask.message
           }
         } catch (error) {
           e.effect = "deny"

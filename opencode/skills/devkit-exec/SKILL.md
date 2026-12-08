@@ -414,6 +414,6 @@ With the work rules, this report is the only place for the decisions, deviations
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
 - Ask about `ci:` and `dev site:` only when a step needs them and `<store>/project.md` does not have them with a value (see "Project settings")
 - Never write devkit files (plan, progress, backlog, notes, settings) into the repository or the worktree, and never commit them. The branch has only code commits. Commit messages follow the project's style and have no devkit notes
-- Subagents run with NO human available — they must NEVER ask the user a question (no the `question` tool, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, AGENTS.md, CLAUDE.md and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
+- Subagents run with NO human available — they must NEVER ask the user a question (no the `question` tool, no pausing for input). They decide judgment calls the plan does not settle from the project's lint rules, AGENTS.md (CLAUDE.md only when the project has no AGENTS.md) and code conventions, and log each as a `[decision]`/`[deviation]` line for the completion report
 - The main working directory is never touched — no branch is created or checked out there and no changes land there; all git operations run inside the worktree
 - Never merge the PR and never push to the default branch, unless the project permissions allow it

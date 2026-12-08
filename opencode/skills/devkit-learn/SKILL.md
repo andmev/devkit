@@ -210,24 +210,7 @@ The record id is `<ts>-<first 12 hex chars of sha256(prompt)>`. This command pri
 records with their id and strength:
 
 ```bash
-python3 -I - <<'EOF'
-import hashlib, json, os
-d = os.path.join(os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode"), "devkit", "feedback")
-def rid(r): return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
-done = set()
-if os.path.exists(os.path.join(d, "handled.jsonl")):
-    for line in open(os.path.join(d, "handled.jsonl")):
-        try: done.add(json.loads(line)["id"])
-        except Exception: pass
-if os.path.exists(os.path.join(d, "unhappy.jsonl")):
-    for line in open(os.path.join(d, "unhappy.jsonl")):
-        try: r = json.loads(line)
-        except Exception: continue
-        if rid(r) not in done:
-            r["id"] = rid(r)
-            if not r.get("strength"): r["strength"] = "medium"
-            print(json.dumps(r, ensure_ascii=False))
-EOF
+python3 -I "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/learn_unhandled.py"
 ```
 
 If it prints nothing, report "no new unhappy records" and stop this job.

@@ -1945,10 +1945,77 @@ def _oc_ignores_case(action: str, platform=None) -> bool:
     return platform == "darwin" and any(_oc_intersects(action, a) for a in _OC_PATH_ACTIONS)
 
 
-def _oc_expand_home(action: str, resource: str) -> str:
-    """The resource as OpenCode uses it: for a path action, "~", "$HOME", "~/x", "$HOME/x"
-    and "$HOME\\x" become paths in the home folder (S/core/src/config/plugin/agent.ts
-    expandHome, path.join normalizes). Other actions keep the text."""
+# -- OpenCode config text -> rule text (copied from OpenCode v2.4.5) ----------------
+# Sources, tag v2.4.5: packages/core/src/config/variable.ts (replaceEnv, substituteEnv) and
+# packages/core/src/config/plugin/agent.ts (expandPermissions, expandHome), with Node's
+# path.posix.join/normalize. Where devkit cannot know the exact text, the item has no forms
+# (None) and overlaps every item.
+
+_OC_ENV_REF = re.compile(r"\{env:([^}]+)\}")
+_OC_PLAIN_JSON = re.compile(r'[\\"\x00-\x1f]')
+
+
+def _oc_has_file_ref(item: dict) -> bool:
+    """True when the action or resource holds a {file:path} reference. Its text is known only
+    when OpenCode loads the config, so the item can match any call."""
+    return any(isinstance(item.get(k), str) and "{file:" in item[k] for k in ("action", "resource"))
+
+
+def _oc_substitute(text, raw=False):
+    """The parsed string after OpenCode's {env:VAR} substitution (variable.ts replaceEnv): the
+    value of VAR, or "" when it is unset or empty. OpenCode substitutes in the config text
+    before it parses the JSON. It inserts the raw value when the whole text still parses
+    (raw=True: JSON escapes in the value are decoded, "\\u002a" becomes "*"), else the value
+    escaped for JSON (raw=False: the value as it is). Return None when the raw value is not
+    a valid JSON string part by itself (a quote, a control character or a broken escape):
+    the parsed text is then unknown."""
+    if not isinstance(text, str) or "{env:" not in text:
+        return text
+    unknown = []
+
+    def value(m):
+        v = os.environ.get(m.group(1)) or ""
+        if not raw or not _OC_PLAIN_JSON.search(v):
+            return v
+        try:
+            return json.loads('"' + v + '"')
+        except ValueError:
+            unknown.append(v)
+            return ""
+    out = _OC_ENV_REF.sub(value, text)
+    return None if unknown else out
+
+
+def _node_posix_normalize(p: str) -> str:
+    """Node's path.posix.normalize: no "." or empty segments, ".." removes the segment before
+    it (not above the root), one leading "/", a trailing "/" stays."""
+    if not p:
+        return "."
+    absolute, trailing = p.startswith("/"), p.endswith("/")
+    out = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if out and out[-1] != "..":
+                out.pop()
+            elif not absolute:
+                out.append("..")
+            continue
+        out.append(seg)
+    body = "/".join(out)
+    if not body:
+        return "/" if absolute else ("./" if trailing else ".")
+    if trailing:
+        body += "/"
+    return "/" + body if absolute else body
+
+
+def _oc_expand_home(action: str, resource: str):
+    """The resource as OpenCode uses it (agent.ts expandHome): for a path action, "~" and
+    "$HOME" are the home folder; "~/x", "$HOME/x" and "$HOME\\x" become path.join(home, x),
+    which joins with "/" and normalizes ("~//s/*" is <home>/s/*). Other actions keep the
+    text. None when home is not a POSIX path (OpenCode then uses path.win32)."""
     if action not in _OC_PATH_ACTIONS or not isinstance(resource, str):
         return resource
     if resource in ("~", "$HOME"):
@@ -1959,53 +2026,51 @@ def _oc_expand_home(action: str, resource: str) -> str:
         rest = resource[6:]
     else:
         return resource
-    return posixpath.normpath(posixpath.join(home(), rest))
+    base = home()
+    if not base.startswith("/"):
+        return None
+    return _node_posix_normalize("/".join(p for p in (base, rest) if p))
 
 
-_OC_ENV_REF = re.compile(r"\{env:([^}]+)\}")
-
-
-def _oc_has_file_ref(item: dict) -> bool:
-    """True when the action or resource holds a {file:path} reference. Its text is known only
-    when OpenCode loads the config, so the item can match any call."""
-    return any(isinstance(item.get(k), str) and "{file:" in item[k] for k in ("action", "resource"))
-
-
-def _oc_substitute(text):
-    """The text after OpenCode's config substitution (S/core/src/config/variable.ts):
-    {env:VAR} becomes the value of VAR, or "" when it is unset or empty. Escaping for JSON
-    gives the same parsed value, so it is not modelled."""
-    if not isinstance(text, str) or "{env:" not in text:
-        return text
-    return _OC_ENV_REF.sub(lambda m: os.environ.get(m.group(1)) or "", text)
-
-
-def _oc_action(item: dict) -> str:
+def _oc_forms(item: dict):
+    """The (action, resource) pairs that OpenCode can match for this config item: {env:VAR}
+    substituted (raw or escaped, see _oc_substitute: devkit does not parse the whole text, so
+    both forms count), then home expanded. None when the text is unknown: a {file:path}
+    reference, a value that is not a JSON string part, or a home that is not a POSIX path."""
     if _oc_has_file_ref(item):
-        return "*"
-    return _oc_substitute(item.get("action", ""))
-
-
-def _oc_resource(item: dict) -> str:
-    """The resource as OpenCode matches it: {env:VAR} substituted, then home expanded. An item
-    with a {file:path} reference is "*" (it can match anything of any action)."""
-    if _oc_has_file_ref(item):
-        return "*"
-    return _oc_expand_home(_oc_action(item), _oc_substitute(item.get("resource", "")))
+        return None
+    forms = []
+    for raw in (False, True):
+        act = _oc_substitute(item.get("action", ""), raw)
+        res = _oc_substitute(item.get("resource", ""), raw)
+        if act is None or res is None:
+            return None
+        res = _oc_expand_home(act, res)
+        if res is None:
+            return None
+        if (act, res) not in forms:
+            forms.append((act, res))
+    return forms
 
 
 def _oc_overlap(a: dict, b: dict, platform=None) -> bool:
     """True when items a and b can match the same call (action and resource overlap). Paths
     compare after {env:VAR} substitution and home expansion (~/x is /Users/u/x) and without
-    case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on macOS. An item with
-    a {file:path} reference overlaps every item."""
-    act_a, act_b = _oc_action(a), _oc_action(b)
-    if not _oc_intersects(act_a, act_b):
-        return False
-    res_a, res_b = _oc_resource(a), _oc_resource(b)
-    if _oc_ignores_case(act_a, platform) or _oc_ignores_case(act_b, platform):
-        res_a, res_b = res_a.lower(), res_b.lower()
-    return _oc_intersects(res_a, res_b)
+    case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on macOS. An item
+    whose text devkit cannot know (_oc_forms None) overlaps every item."""
+    forms_a, forms_b = _oc_forms(a), _oc_forms(b)
+    if forms_a is None or forms_b is None:
+        return True
+    for act_a, res_a in forms_a:
+        for act_b, res_b in forms_b:
+            if not _oc_intersects(act_a, act_b):
+                continue
+            x, y = res_a, res_b
+            if _oc_ignores_case(act_a, platform) or _oc_ignores_case(act_b, platform):
+                x, y = x.lower(), y.lower()
+            if _oc_intersects(x, y):
+                return True
+    return False
 
 
 def _oc_covered(items: list, want: dict) -> bool:
@@ -2014,12 +2079,10 @@ def _oc_covered(items: list, want: dict) -> bool:
     weaker item that can match any of the same calls (last match wins)."""
     level = STRICTNESS[want["effect"]]
     last = None
-    res = _oc_resource(want)
-    act = _oc_action(want)
+    forms = _oc_forms(want)
     for i, it in enumerate(items):
-        # An item with a {file:path} reference is never the same rule: its text is unknown.
-        if (not _oc_has_file_ref(it) and not _oc_has_file_ref(want)
-                and _oc_action(it) == act and _oc_resource(it) == res):
+        # An item whose text is unknown is never the same rule.
+        if forms is not None and _oc_forms(it) == forms:
             last = i
     if last is None or STRICTNESS.get(items[last].get("effect"), 0) < level:
         return False

@@ -1996,6 +1996,76 @@ class OpenCodeSubstitutionTest(unittest.TestCase):
         self.assertEqual(rules._oc_add(items, [dict(ask)]), [ask, fdeny])
 
 
+class OpenCodeExactTextTest(unittest.TestCase):
+    """External review (PR3-6): home expansion and {env:VAR} substitution follow OpenCode
+    v2.4.5 exactly (agent.ts expandHome with path.posix.join; variable.ts replaceEnv)."""
+
+    def test_home_expansion_table(self):
+        cases = [
+            ("read", "~", "/home/u"),
+            ("read", "$HOME", "/home/u"),
+            ("read", "~/", "/home/u"),
+            ("read", "~//secrets/*", "/home/u/secrets/*"),
+            ("edit", "~/a/../b", "/home/u/b"),
+            ("read", "~/../../../etc/x", "/etc/x"),
+            ("read", "~/a/./b/", "/home/u/a/b/"),
+            ("read", "$HOME\\a", "/home/u/a"),
+            ("external_directory", "$HOME//x//y", "/home/u/x/y"),
+            ("read", "~x", "~x"),
+            ("shell", "~/x", "~/x"),
+            ("read", "/abs/~/x", "/abs/~/x"),
+        ]
+        with mock.patch.object(rules, "home", return_value="/home/u"):
+            for action, resource, want in cases:
+                self.assertEqual(rules._oc_expand_home(action, resource), want, resource)
+        with mock.patch.object(rules, "home", return_value="C:\\Users\\u"):
+            self.assertIsNone(rules._oc_expand_home("read", "~/x"))
+            self.assertTrue(rules._oc_overlap({"action": "read", "resource": "~/x"},
+                                              {"action": "shell", "resource": "ls"}, "linux"))
+
+    def test_substitution_table(self):
+        env = {"STAR": "/secrets/\\u002a", "PLAIN": "/p", "QUOTE": 'a"b', "TAB": "a\tb",
+               "BROKEN": "a\\", "SLASH": "\\/x"}
+        cases = [
+            # (text, escaped form, raw form)
+            ("{env:PLAIN}/*", "/p/*", "/p/*"),
+            ("{env:STAR}", "/secrets/\\u002a", "/secrets/*"),
+            ("{env:SLASH}", "\\/x", "/x"),
+            ("{env:NOPE}x", "x", "x"),
+            ("{env:QUOTE}", 'a"b', None),
+            ("{env:TAB}", "a\tb", None),
+            ("{env:BROKEN}", "a\\", None),
+        ]
+        with mock.patch.dict(rules.os.environ, env, clear=True):
+            for text, escaped, raw in cases:
+                self.assertEqual(rules._oc_substitute(text), escaped, text)
+                self.assertEqual(rules._oc_substitute(text, raw=True), raw, text)
+
+    def test_reviewer_cases_keep_the_deny_last(self):
+        env = {"S": "/secrets/\\u002a", "Q": 'x"y'}
+        with mock.patch.dict(rules.os.environ, env, clear=True), \
+                mock.patch.object(rules, "home", return_value="/home/u"):
+            cases = [
+                # ~//secrets/* is <home>/secrets/* natively: the ask overrides it.
+                ({"action": "read", "resource": "~//secrets/*", "effect": "deny"},
+                 {"action": "read", "resource": "/home/u/secrets/key.txt", "effect": "ask"}),
+                # {env:S} decodes to /secrets/* natively.
+                ({"action": "read", "resource": "{env:S}", "effect": "deny"},
+                 {"action": "read", "resource": "/secrets/key.txt", "effect": "ask"}),
+                # A value that is not a JSON string part: unknown text, overlaps everything.
+                ({"action": "read", "resource": "{env:Q}", "effect": "deny"},
+                 {"action": "read", "resource": "/anything", "effect": "ask"}),
+            ]
+            for deny, ask in cases:
+                text = json.dumps({"permissions": [deny]})
+                new = json.loads(rules._oc_config_with(text, [dict(ask)], "f"))
+                self.assertEqual(new["permissions"], [deny, ask, deny], deny["resource"])
+            # The same rule in its escaped form is still the same rule (no change).
+            deny = {"action": "read", "resource": "{env:S}", "effect": "deny"}
+            text = json.dumps({"permissions": [deny]})
+            self.assertEqual(rules._oc_config_with(text, [dict(deny)], "f"), text)
+
+
 class OpenCodeJsoncTest(unittest.TestCase):
     item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
 

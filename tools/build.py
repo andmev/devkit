@@ -43,6 +43,7 @@ ADAPTERS = {
     "opencode": (
         ("adapters/opencode/devkit.js", "plugins/devkit/index.js"),
         ("adapters/opencode/package.json", "plugins/devkit/package.json"),
+        ("adapters/opencode/learn_unhandled.py", "hooks/learn_unhandled.py"),
     ),
 }
 # Dev-only source folders that never go into an output

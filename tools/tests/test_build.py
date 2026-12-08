@@ -389,6 +389,7 @@ sonnet = "model-sonnet"
         oc.mkdir(parents=True, exist_ok=True)
         (oc / "devkit.js").write_text("export default {}\n")
         (oc / "package.json").write_text('{"name": "devkit"}\n')
+        (oc / "learn_unhandled.py").write_text("print()\n")
 
     def build(self):
         build.build(self.root, ["kiro"])
