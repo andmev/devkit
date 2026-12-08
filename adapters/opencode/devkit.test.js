@@ -255,13 +255,23 @@ describe("project rules", () => {
     assert.match(await blocked(ask, "shell", { command: "npm publish" }), /cannot ask/)
   })
 
-  test("file tools use absolute paths; edit, write and patch share the edit action", async () => {
-    const deny = [{ action: "edit", resource: "*/.env", effect: "deny" }]
-    assert.match(await blocked(deny, "write", { path: ".env", content: "x" }), /denies edit/)
-    assert.match(await blocked(deny, "edit", { path: "sub/.env", oldString: "a", newString: "b" }), /denies edit/)
+  test("file tools use paths relative to the project as OpenCode does; edit, write and patch share the edit action", async () => {
+    const deny = [{ action: "edit", resource: ".env", effect: "deny" }, { action: "edit", resource: "*/.env", effect: "deny" }]
+    assert.match(await blocked(deny, "write", { path: ".env", content: "x" }), /denies edit .env$/)
+    assert.match(await blocked(deny, "edit", { path: "sub/.env", oldString: "a", newString: "b" }), /denies edit sub\/.env/)
     assert.match(await blocked(deny, "patch", { patchText: "*** Begin Patch\n*** Update File: .env\n*** End Patch" }), /denies edit/)
     assert.equal(await blocked(deny, "read", { path: ".env" }), false)
-    assert.match(await blocked([{ action: "read", resource: "*/.env", effect: "deny" }], "read", { path: ".env" }), /denies read/)
+    assert.match(await blocked([{ action: "read", resource: ".env", effect: "deny" }], "read", { path: ".env" }), /denies read/)
+  })
+
+  test("a project rule from rules.py (Read(/.env*) -> read .env*) blocks an absolute path in the project (smoke run 1)", async () => {
+    const directory = tempDir()
+    const perms = [{ action: "read", resource: ".env*", effect: "deny" }, { action: "edit", resource: ".env*", effect: "deny" }]
+    const h = await setup({ directory, rules: rulesFor(directory, perms) })
+    await assert.rejects(before(h, "read", { path: join(directory, ".env") }), /denies read .env$/)
+    await assert.rejects(before(h, "write", { path: join(directory, ".env.local"), content: "x" }), /denies edit .env.local/)
+    await before(h, "read", { path: join(directory, "src", ".env") })
+    await before(h, "read", { path: "/elsewhere/.env" })
   })
 
   test("whole-tool rules", async () => {
@@ -303,7 +313,11 @@ describe("project rules", () => {
     assert.ok(!wildcardMatches("a.c", "abc"))
     assert.equal(ruleEffect([{ action: "a", resource: "*", effect: "deny" }], "b", "x"), undefined)
     assert.deepEqual(permissionChecks("glob", { pattern: "*" }, "/w"), [])
-    assert.deepEqual(permissionChecks("read", { path: "a" }, "/w"), [["read", "/w/a"]])
+    assert.deepEqual(permissionChecks("read", { path: "a" }, "/w"), [["read", "a"]])
+    assert.deepEqual(permissionChecks("read", { path: "/w/s/a" }, "/w"), [["read", "s/a"]])
+    assert.deepEqual(permissionChecks("read", { path: "/w" }, "/w"), [["read", "."]])
+    assert.deepEqual(permissionChecks("read", { path: "/wx/a" }, "/w"), [["read", "/wx/a"]])
+    assert.deepEqual(permissionChecks("edit", { path: "../b" }, "/w/s"), [["edit", "/w/b"]])
   })
 })
 

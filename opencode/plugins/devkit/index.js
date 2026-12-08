@@ -29,7 +29,7 @@
 import { spawn } from "node:child_process"
 import { readFileSync, realpathSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, sep } from "node:path"
+import { isAbsolute, join, relative, sep } from "node:path"
 
 const SHORT_TIMEOUT_MS = 8000
 const GUARD_TIMEOUT_MS = 15000
@@ -104,6 +104,27 @@ function absolute(path, directory) {
   return path.startsWith("/") ? path : join(directory, path)
 }
 
+/** The resource of a path, as OpenCode forms it (S/core/src/file-access.ts resolve): a path
+ * inside the working directory is relative to it ("src/x.py", "." for the folder itself);
+ * any other path is absolute. rules.py writes project rules in this form (".env*"), so an
+ * absolute resource would never match them. The directory is also tried as its realpath
+ * (macOS /var -> /private/var). */
+function pathResource(path, directory) {
+  const abs = absolute(path, directory)
+  if (abs === undefined) return ""
+  const bases = [directory]
+  try {
+    const real = realpathSync(directory)
+    if (real !== directory) bases.push(real)
+  } catch {}
+  for (const base of bases) {
+    const rel = relative(base, abs)
+    if (rel === "") return "."
+    if (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) return rel
+  }
+  return abs
+}
+
 function patchPaths(text) {
   const paths = []
   for (const line of String(text ?? "").split("\n")) {
@@ -124,12 +145,12 @@ export function permissionChecks(tool, input, directory) {
       return [command, ...parts].map((resource) => ["shell", resource])
     }
     case "read":
-      return [["read", absolute(data.path, directory) ?? ""]]
+      return [["read", pathResource(data.path, directory)]]
     case "edit":
     case "write":
-      return [["edit", absolute(data.path, directory) ?? ""]]
+      return [["edit", pathResource(data.path, directory)]]
     case "patch":
-      return patchPaths(data.patchText).map((p) => ["edit", absolute(p, directory)])
+      return patchPaths(data.patchText).map((p) => ["edit", pathResource(p, directory)])
     case "websearch":
       return [["websearch", "*"]]
     case "webfetch":
