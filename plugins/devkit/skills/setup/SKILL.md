@@ -241,8 +241,9 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    `deploy dev:`, `deploy prod:`, `rollback:`, `databases:` and `migrations:` (the keys that the
    stack skills read). Detect the values from the wrangler config (`env` blocks, `d1_databases`,
    `migrations_dir`) and the CI workflows (deploy steps). `dev branch:` is the branch whose push
-   starts the CI workflow that deploys with `--env <dev env>` (its `on.push.branches`, or the
-   `branches` of the `workflow_run` that starts it). Never write the base branch there only
+   starts the CI workflow that deploys with `--env <dev env>` (its `on.push.branches`, the
+   `branches` of the `workflow_run` that starts it, or, for a `workflow_call`, the branch in the
+   `if:` of the calling job). Never write the base branch there only
    because it is the base branch, and never a production branch. Write only what you found. Do not
    guess: if a value is not in the files, ask once in the final questions of the report (not
    now) and write `unknown` until the user answers. Keep the stack keys of a picked layer that
