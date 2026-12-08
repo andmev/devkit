@@ -247,14 +247,33 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    | `medium` | One dated rule line. | `~/.claude/CLAUDE.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A memory note (`type: feedback`) and one index line in `MEMORY.md`. | `~/.claude/projects/<project>/memory/` |
 
-   - **Deny rule.** Global: copy `~/.claude/settings.json` to `settings.json.bak-<YYYYMMDD>` first. Edit the
-     JSON with a script (load, append to `permissions.deny`, dump), never by hand. Load it again to
-     prove that it is valid JSON. Syntax: https://code.claude.com/docs/en/permissions
-     Project: write the rule to `<cwd>/.claude/settings.local.json` (Claude Code reads it; the global
-     gitignore ignores it), never to `.claude/settings.json`. Setup protects this file with the deny
-     rule `Edit(/.claude/settings.local.json)` (an `Edit` rule covers Write too). Never write a
-     `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. Do not go around
-     them with another write path: if the write is blocked, use the last item of **Limits**.
+   - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
+     guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
+     to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
+     Claude files. Use only these commands (`R` is `python3 "{{devkit_root}}/hooks/rules.py"`;
+     put each text in single quotes):
+
+     ```bash
+     R migrate --harness claude      # once, only if ~/.devkit/rules/global.md does not exist
+     R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
+     R add --scope project --project "<cwd>" --kind deny --match '<rule>'
+     R apply --harness claude --scope global                       # or:
+     R apply --harness claude --scope project --project "<cwd>"
+     ```
+
+     `migrate` imports the rules that learn wrote before (deny and ask rules of
+     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`) and
+     changes no Claude file. `apply` adds or makes stricter only, keeps every other rule and
+     key, writes atomically, makes a backup (`<file>.bak-<YYYYMMDD>`; project: in
+     `<store>/backups/`) and stops with exit 1 and no change if a file is not valid JSON.
+   - **Deny rule.** Global (`~/.claude/settings.json`): `add --scope global --kind deny`, then
+     `apply --scope global`. Syntax: https://code.claude.com/docs/en/permissions
+     Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore
+     ignores it; never `.claude/settings.json`): `add --scope project`, then `apply --scope
+     project`. Setup protects this file with the deny rule `Edit(/.claude/settings.local.json)`
+     (an `Edit` rule covers Write too). Never write a `Write(...)`, `Glob(...)` or `Grep(...)`
+     rule: they never match. If the apply command is blocked, do not go around it with another
+     write path: use the last item of **Limits**.
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
      ```starlark
@@ -269,15 +288,23 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
      Prove it: `codex execpolicy check --rules ~/.codex/rules/devkit.rules <command tokens>` must
      show `forbidden`. Syntax: https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md
-   - **Hook.** Write a small script `~/.claude/hooks/devkit-guard-<slug>.sh` that reads the tool
-     input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2 to block;
-     it exits 0 in all other cases. Add it to `hooks.PreToolUse` in `~/.claude/settings.json` with a
-     `matcher` for the tool name (same backup and script edit as for a deny rule). Prove it: send one
-     sample input that must be blocked (exit 2) and one that must pass (exit 0).
-     Docs: https://code.claude.com/docs/en/hooks
+   - **Hook.** Write a small script `~/.devkit/rules/guards/devkit-guard-<slug>.sh` that reads
+     the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
+     to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
+     '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
+     apply --harness claude --scope global`. The renderer copies the script to
+     `~/.claude/hooks/` and adds it to `hooks.PreToolUse` in `~/.claude/settings.json` with a
+     `matcher` for the tool name. Prove it: send one sample input to
+     `~/.claude/hooks/devkit-guard-<slug>.sh` that must be blocked (exit 2) and one that must
+     pass (exit 0). Docs: https://code.claude.com/docs/en/hooks
    - **Rule line.** Use the style of the target file. Keep it to one line where possible: what to do,
      then the incident date and the cause in brackets. Example for `~/.claude/CLAUDE.md`:
      `23. **Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
+     For a global rule, run `R add --scope global --kind line --match '<line without its
+     number>'` and `R apply --harness claude --scope global`: the renderer adds the line to
+     `~/.claude/CLAUDE.md` with the next number (or as a bullet, in the style of the file). To
+     merge into an existing global line, edit the line in `~/.devkit/rules/global.md` and in
+     `~/.claude/CLAUDE.md` to the same text.
      For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
      worktree, branch or commit is necessary.
    - **Memory note.** Use the format of the notes that are in the folder: front matter `name`,

@@ -172,15 +172,26 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    `git check-ignore -q .claude/settings.local.json`. If git does not ignore it, do not write
    any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
    gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
-   there only after the user's yes. Then read the JSON (no file: `{}`). Remove the old setup
-   rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, keep every
-   other key and rule, no duplicates. Write the whole file in ONE Write call: after it the
-   self-protect deny rule is active. Validate it with `python3 -m json.tool`.
+   there only after the user's yes. Then let the devkit rules renderer write the file from the
+   `setup rules` line of project.md:
 
-Rerun. Find the old setup rules on the old `setup rules` line of project.md (no line: make them
-from the old values with the table in step 4). Remove only these from settings.local.json, then
-add the new rules. Keep the self-protect rules and all other rules. If a deny rule blocks the
-write, do not try other write paths: show the full new JSON and tell the user to paste it.
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness claude --scope project --project "<checkout>"
+   ```
+
+   It adds the rules to `permissions.deny` and `permissions.ask`, keeps every other key and
+   rule, adds no duplicates and never makes a rule weaker. It writes atomically and puts a
+   backup of the old file into `<store>/backups/`. After it the self-protect deny rule is
+   active. Exit 1: a file is not valid JSON; nothing changed. Show the error and stop. Validate
+   the file with `python3 -m json.tool`.
+
+Rerun. Before step 5.2 overwrites project.md, copy the value of the old `setup rules` line (no
+line: make the value from the old values with the table in step 4, same format). Add it to the
+apply command in single quotes: `--previous-setup-rules '<old value>'`. The renderer then
+removes only the old setup rules that the new line does not have, and an old
+`Write(/.claude/settings.local.json)` rule. It keeps the self-protect rules and all other rules.
+If the command is blocked, do not try other write paths: run it again with `--dry-run`, show the
+full new JSON and tell the user to paste it.
 
 ## 6. Activation
 
