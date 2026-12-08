@@ -92,6 +92,13 @@ class SessionGuideTest(unittest.TestCase):
             else:
                 self.assertNotIn("Project rules", out)
 
+    def test_route_line_is_a_hint(self):
+        d = self.project()
+        for text in (self.run_main(io.StringIO(json.dumps({"cwd": d}))), self.run_kiro(d)):
+            self.assertNotIn("one-line change", text)
+            self.assertIn("hint", text)
+        self.assertLessEqual(len(self.run_kiro(d)), 2800)
+
     def test_kiro_long_rules_cut_with_pointer(self):
         d = self.project(rules="- 2026-12-08: lesson\n" * 2000)
         out = self.run_kiro(d)
