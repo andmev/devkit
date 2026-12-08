@@ -64,8 +64,11 @@
 # A prompt whose run printed an error event (events.py prints them) gives SKIPPED for its checks,
 # with the error type and the retry time. After the first provider.free-limit error the script
 # sends no more prompts and reports the checks of the other prompts as SKIPPED.
+# Such a SKIPPED check is NOT TESTED: the run is not a pass. The last line gives the number of
+# checks not tested and why, and the exit is 3. SKIPPED for a planned reason (no Jev key) is not.
 # Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
-# Exit 3: no check failed, but a check is INCONCLUSIVE (not proved; read the logs).
+# Exit 3: no check failed, but a check is INCONCLUSIVE (not proved; read the logs) or not
+# tested because the model returned an error.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -77,6 +80,8 @@ OC=${OPENCODE_BIN:-opencode}
 FAILS=0
 SKIPS=0
 INCONCLUSIVE=0
+NOT_TESTED=0
+NOT_TESTED_WHY=""
 SEND_KEY=${SMOKE_TYPESAFE:-0}
 
 say() { printf '%s\n' "$*"; }
@@ -87,11 +92,19 @@ result() {  # result PASS|FAIL|SKIPPED|INCONCLUSIVE|DRY <check> <text>
     if [ "$1" = SKIPPED ]; then SKIPS=$((SKIPS + 1)); fi
     if [ "$1" = INCONCLUSIVE ]; then INCONCLUSIVE=$((INCONCLUSIVE + 1)); fi
 }
+not_tested() {  # not_tested <check> <why> <short why>: SKIPPED because the model returned an error
+    result SKIPPED "$1" "$2"
+    NOT_TESTED=$((NOT_TESTED + 1))
+    case "; $NOT_TESTED_WHY;" in
+        *"; $3;"*) ;;
+        *) NOT_TESTED_WHY="${NOT_TESTED_WHY:+$NOT_TESTED_WHY; }$3" ;;
+    esac
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --send-typesafe-key) SEND_KEY=1; shift ;;
-        -h|--help) sed -n '2,68p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,71p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -335,11 +348,15 @@ error_text() {  # error_text <errors file>: first error as "type (status N, retr
 # as SKIPPED (with the error type and retry time) and return 0; else return 1.
 gate() {
     local name=$1; shift
-    local why c
-    if [ -s "$OUT/$name.unsent" ]; then why="prompt not sent, free-model limit: $(cat "$OUT/$name.unsent")"
-    elif [ -s "$OUT/$name.errors" ]; then why="the model run printed an error event: $(error_text "$OUT/$name.errors")"
+    local why short c
+    if [ -s "$OUT/$name.unsent" ]; then
+        why="prompt not sent, free-model limit: $(cat "$OUT/$name.unsent")"
+        short=$(cat "$OUT/$name.unsent")
+    elif [ -s "$OUT/$name.errors" ]; then
+        why="the model run printed an error event: $(error_text "$OUT/$name.errors")"
+        short=$(error_text "$OUT/$name.errors")
     else return 1; fi
-    for c in "$@"; do result SKIPPED "$c" "$why"; done
+    for c in "$@"; do not_tested "$c" "$why" "$short"; done
     return 0
 }
 
@@ -468,7 +485,8 @@ else
     # 2b: the prompt hook writes the record before the model call, so a model error event
     # (run 1: free limit) does not hide it; only a prompt that was never sent is SKIPPED.
     if [ -s "$OUT/check2-unhappy.unsent" ]; then
-        result SKIPPED 2b "prompt not sent, free-model limit: $(cat "$OUT/check2-unhappy.unsent")"
+        not_tested 2b "prompt not sent, free-model limit: $(cat "$OUT/check2-unhappy.unsent")" \
+            "$(cat "$OUT/check2-unhappy.unsent")"
     elif [ -s "$FEEDBACK" ]; then result PASS 2b "record in <config>/opencode/devkit/feedback/unhappy.jsonl"
     else result FAIL 2b "no record in <config>/opencode/devkit/feedback/unhappy.jsonl"; fi
 fi
@@ -536,9 +554,15 @@ for d in "$REAL_OC_CONFIG" "$REAL_OC_DATA" "$REAL_HOME/.devkit/rules"; do
     fi
 done
 
-if [ "$FAILS" -gt 0 ]; then say "opencode smoke: $FAILS check(s) failed"; exit 1; fi
-if [ "$INCONCLUSIVE" -gt 0 ]; then
-    say "opencode smoke: no check failed, but $INCONCLUSIVE check(s) are INCONCLUSIVE (not proved)"
+NT_LINE=""
+if [ "$NOT_TESTED" -gt 0 ]; then NT_LINE="$NOT_TESTED check(s) NOT TESTED, the model returned an error: $NOT_TESTED_WHY"; fi
+if [ "$FAILS" -gt 0 ]; then say "opencode smoke: $FAILS check(s) failed${NT_LINE:+; $NT_LINE}"; exit 1; fi
+if [ "$INCONCLUSIVE" -gt 0 ] || [ "$NOT_TESTED" -gt 0 ]; then
+    msg="opencode smoke: no check failed, but the run is not a pass:"
+    if [ "$INCONCLUSIVE" -gt 0 ]; then msg="$msg $INCONCLUSIVE check(s) are INCONCLUSIVE (not proved)"; fi
+    if [ "$INCONCLUSIVE" -gt 0 ] && [ "$NOT_TESTED" -gt 0 ]; then msg="$msg;"; fi
+    if [ "$NOT_TESTED" -gt 0 ]; then msg="$msg $NT_LINE"; fi
+    say "$msg"
     exit 3
 fi
 say "opencode smoke: all checks passed ($SKIPS skipped)"
