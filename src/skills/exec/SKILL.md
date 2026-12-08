@@ -224,7 +224,7 @@ First check where the session is:
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Copy the project's permission rules here too: `main_tree=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`; if `$main_tree/.claude/settings.local.json` exists and `.claude/settings.local.json` of this worktree is missing or older (`[ "$main_tree/.claude/settings.local.json" -nt .claude/settings.local.json ]`), run `mkdir -p .claude` and `cp "$main_tree/.claude/settings.local.json" .claude/`. This only reads the main checkout. Go to Step 3.
 {{end}}
 {{if:kiro}}
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. The project's permission rules already apply here: the devkit hook `project_rules_hook.py` checks them before each tool call in every folder and worktree of the project. Go to Step 3.
 {{end}}
 {{if:opencode}}
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (the devkit plugin keeps OpenCode project rules per checkout path, in `~/.config/opencode/devkit/rules.json`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness opencode --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
@@ -244,10 +244,9 @@ First check where the session is:
    gitignore keeps it out of git).
 {{end}}
 {{if:kiro}}
-   Kiro CLI keeps project rules per workspace path. This session keeps its workspace, so its
-   rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
-   that starts there:
-   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+   The project's permission rules need no copy for the new worktree: the devkit hook
+   `project_rules_hook.py` checks them before each tool call in every folder and worktree of
+   the project.
 {{end}}
 {{if:opencode}}
    The devkit plugin keeps OpenCode project rules per checkout path. Apply them to the new

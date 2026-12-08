@@ -20,7 +20,9 @@ EXCLUDED = ("hooks/tests/",)  # dev-only files, moved to core/hooks/tests
 # devkitlib.py: only its docstring changed (no Claude name in the Kiro output, Task 8).
 SCRIPTS = ("hooks/session_guide.py", "hooks/jev_prompt.py", "hooks/jev_router.py",
            "hooks/devkitlib.py")
-NEW = ("hooks/harness_io.py", "hooks/rules.py", "hooks/sessions.py")
+# project_rules_hook.py: the Kiro project rules hook (Claude Code does not run it).
+NEW = ("hooks/harness_io.py", "hooks/rules.py", "hooks/sessions.py",
+       "hooks/project_rules_hook.py")
 # Skill text that changed on purpose: setup and learn plan rules through hooks/rules.py
 # (Task 6, one rule set) and make the Claude edits with the Edit tool. rules.py tests check
 # that the planned Claude files are the same.

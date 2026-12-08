@@ -140,6 +140,39 @@ class KiroReader(Base):
         found = sessions.find_sessions("kiro", CWD)
         self.assertEqual([f["session_id"] for f in found], ["sess_abc", "sess_nousage"])
 
+    def kiro_session(self, launch, name, workspace=None):
+        """A Kiro V3 session started in launch: sessions/<sha256(launch)[:16]>/<name>/ with
+        session.json `workspacePaths` (https://zenn.dev/zenogawa/articles/kiro-cli-credit)."""
+        d = os.path.join(self.kiro, "sessions", kiro_hash(launch), name)
+        os.makedirs(d)
+        with open(os.path.join(d, "session.json"), "w") as f:
+            json.dump({"schemaVersion": "1.0.0", "id": name,
+                       "workspacePaths": [workspace or launch]}, f)
+        shutil.copy(os.path.join(FIX, "kiro", "sess_abc", "messages.jsonl"), d)
+        return os.path.join(d, "messages.jsonl")
+
+    def test_find_sessions_started_in_subfolders_and_worktrees(self):
+        from _util import git, make_repo
+        repo = make_repo(remote="https://github.com/acme/app.git")
+        self.addCleanup(shutil.rmtree, repo, True)
+        wt = os.path.join(self.tmp, "wt")
+        git(repo, "worktree", "add", "-q", wt, "-b", "feat")
+        self.kiro_session(repo, "sess_root")
+        self.kiro_session(os.path.join(repo, "sub"), "sess_sub")
+        self.kiro_session(os.path.join(wt, "deep"), "sess_wt")
+        self.kiro_session(repo + "-other", "sess_other")       # a sibling folder, not inside
+        self.kiro_session(os.path.join(self.tmp, "x"), "sess_bad")  # not in the project
+        want = {"sess_root", "sess_sub", "sess_wt"}
+        for cwd in (repo, os.path.join(repo, "sub"), wt):
+            with self.subTest(cwd=cwd):
+                found = {f["session_id"] for f in sessions.find_sessions("kiro", cwd)}
+                self.assertEqual(found, want)
+
+    def test_find_outside_a_repo_keeps_the_exact_folder(self):
+        self.kiro_session(os.path.join(CWD, "sub"), "sess_sub")
+        found = [f["session_id"] for f in sessions.find_sessions("kiro", CWD)]
+        self.assertEqual(sorted(found), ["sess_abc", "sess_nousage", "sess_sub"])
+
     def test_subagents_from_sub_executions(self):
         subs = sessions.read_subagents("kiro", self.kpath)
         self.assertEqual(len(subs), 1)

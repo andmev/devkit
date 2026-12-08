@@ -170,7 +170,7 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. The project's permission rules already apply here: the devkit hook `project_rules_hook.py` checks them before each tool call in every folder and worktree of the project. Go to Step 3.
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
@@ -179,10 +179,9 @@ First check where the session is:
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
-   Kiro CLI keeps project rules per workspace path. This session keeps its workspace, so its
-   rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
-   that starts there:
-   `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+   The project's permission rules need no copy for the new worktree: the devkit hook
+   `project_rules_hook.py` checks them before each tool call in every folder and worktree of
+   the project.
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard** — Kiro CLI has no worktree tool, so run the guard now. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then enter the new worktree: start every shell command with `cd "<worktree>" &&`, and capture its absolute path as `worktree_path`. Never edit files or run git in the main checkout.
 6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.
