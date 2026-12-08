@@ -106,15 +106,16 @@ class SmokeVerdictTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_smoke(self, errors=None, key=False):
+    def run_smoke(self, errors=None, key=False, extra=None, args=()):
         env = {k: v for k, v in os.environ.items()
                if k not in ("SMOKE_DRY_RUN", "SMOKE_KEEP", "SMOKE_TYPESAFE", "TYPESAFE_API_KEY",
-                            "TYPESAFE_API_KEY_FILE", "SMOKE_MODEL")}
+                            "TYPESAFE_API_KEY_FILE", "SMOKE_MODEL", "SMOKE_COPILOT")}
         env.update(OPENCODE_BIN=self.fake, SMOKE_PYTHON=sys.executable, TMPDIR=self.tmp,
                    FAKE_ERRORS=json.dumps(errors or {}))
         if key:
             env.update(SMOKE_TYPESAFE="1", TYPESAFE_API_KEY="fake-key-not-sent")
-        p = subprocess.run(["bash", SMOKE], env=env, stdin=subprocess.DEVNULL,
+        env.update(extra or {})
+        p = subprocess.run(["bash", SMOKE, *args], env=env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
         return p.returncode, p.stdout
 
@@ -129,6 +130,37 @@ class SmokeVerdictTest(unittest.TestCase):
 
     def test_all_good_with_key_passes(self):
         self.check(0, key=True)
+
+    def fake_login(self, entry=True):
+        data = os.path.join(self.tmp, "real-data")
+        os.makedirs(os.path.join(data, "opencode"))
+        auth = {"github-copilot": {"type": "oauth", "access": "fake", "refresh": "fake",
+                                   "expires": 0}} if entry else {"other": {}}
+        with open(os.path.join(data, "opencode", "auth.json"), "w") as f:
+            json.dump(auth, f)
+        return {"XDG_DATA_HOME": data}
+
+    def test_copilot_with_login_passes(self):
+        code, out = self.run_smoke(extra=self.fake_login(), args=("--copilot",))
+        self.assertEqual(code, 0, out[-3000:])
+        self.assertIn("all checks passed", out)
+        self.assertNotIn("fake-key", out)
+
+    def test_copilot_without_login_stops(self):
+        code, out = self.run_smoke(extra=self.fake_login(entry=False), args=("--copilot",))
+        self.assertEqual(code, 2, out[-3000:])
+        self.assertIn("no github-copilot login", out)
+
+    def test_paid_model_without_copilot_flag_stops(self):
+        code, out = self.run_smoke(extra={"SMOKE_MODEL": "github-copilot/claude-haiku-5.5"})
+        self.assertEqual(code, 2, out[-3000:])
+        self.assertIn("free opencode/ model", out)
+
+    def test_copilot_flag_rejects_other_provider(self):
+        code, out = self.run_smoke(extra={"SMOKE_MODEL": "anthropic/claude-haiku-5.5"},
+                                   args=("--copilot",))
+        self.assertEqual(code, 2, out[-3000:])
+        self.assertIn("github-copilot/ model", out)
 
     def test_last_prompt_free_limit_without_key_is_not_tested(self):
         out = self.check(3, {"check2-unhappy": "provider.free-limit"})

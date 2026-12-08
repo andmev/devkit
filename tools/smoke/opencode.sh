@@ -9,13 +9,21 @@
 #
 #   tools/smoke/opencode.sh                         run the test
 #   --send-typesafe-key                             opt in to check 2 (see TYPESAFE_API_KEY)
+#   --copilot                                       use the GitHub Copilot login (see below)
 #
 # Environment:
 #   SMOKE_DRY_RUN=1   do the setup and the free static checks for real (all in temporary
 #                     folders), but only PRINT the opencode commands. No model call.
 #   SMOKE_KEEP=1      keep the temporary folder (for a look at the logs).
 #   OPENCODE_BIN      the OpenCode binary (default: opencode on PATH).
-#   SMOKE_MODEL       the model (default: opencode/big-pickle, free). Never a paid provider.
+#   SMOKE_MODEL       the model (default: opencode/big-pickle, free). Without --copilot only a
+#                     free opencode/ model. With --copilot only a github-copilot/ model
+#                     (default github-copilot/claude-haiku-5.5).
+#   SMOKE_COPILOT=1   the same as --copilot. Use it when the free models hit their limit
+#                     (provider.free-limit). The run uses your Copilot subscription. The script
+#                     copies only the github-copilot entry of the real OpenCode auth.json into a
+#                     0600 auth.json in the scratch folder (removed after the run); the token is
+#                     never in the env, in a command line or in a log.
 #   SMOKE_PYTHON      python for install.py and rules.py (default: python3).
 #   SMOKE_TYPESAFE=1  the same as --send-typesafe-key.
 #   TYPESAFE_API_KEY  a personal secret, used only with --send-typesafe-key (check 2, the Jev
@@ -81,7 +89,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
 DRY=${SMOKE_DRY_RUN:-0}
 PY=${SMOKE_PYTHON:-python3}
-MODEL=${SMOKE_MODEL:-opencode/big-pickle}
+MODEL=${SMOKE_MODEL:-}
+COPILOT=${SMOKE_COPILOT:-0}
 OC=${OPENCODE_BIN:-opencode}
 FAILS=0
 SKIPS=0
@@ -111,12 +120,19 @@ not_tested() {  # not_tested <check> <why> <short why>: SKIPPED because the mode
 while [ $# -gt 0 ]; do
     case "$1" in
         --send-typesafe-key) SEND_KEY=1; shift ;;
-        -h|--help) sed -n '2,77p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --copilot) COPILOT=1; shift ;;
+        -h|--help) sed -n '2,85p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
-case "$MODEL" in opencode/*) ;; *) die "SMOKE_MODEL must be a free opencode/ model: $MODEL" ;; esac
+if [ "$COPILOT" = 1 ]; then
+    MODEL=${MODEL:-github-copilot/claude-haiku-5.5}
+    case "$MODEL" in github-copilot/*) ;; *) die "with --copilot, SMOKE_MODEL must be a github-copilot/ model: $MODEL" ;; esac
+else
+    MODEL=${MODEL:-opencode/big-pickle}
+    case "$MODEL" in opencode/*) ;; *) die "SMOKE_MODEL must be a free opencode/ model (or use --copilot): $MODEL" ;; esac
+fi
 [ -f "$REPO/opencode/plugins/devkit/index.js" ] || die "no OpenCode build in $REPO/opencode (run tools/build.py)"
 [ -f "$REPO/tools/install.py" ] || die "missing $REPO/tools/install.py"
 if [ "$DRY" != 1 ]; then
@@ -170,6 +186,23 @@ MARKS="$WORK/marks"
 OUT="$WORK/out"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" \
     "$DEVKIT_HOME/rules/guards" "$PROJ" "$MARKS" "$OUT"
+# --copilot: copy only the github-copilot login into the scratch data folder (0600).
+if [ "$COPILOT" = 1 ] && [ "$DRY" != 1 ]; then
+    mkdir -p "$XDG_DATA_HOME/opencode"
+    (umask 077 && "$PY" - "$REAL_OC_DATA/auth.json" "$XDG_DATA_HOME/opencode/auth.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        entry = json.load(f).get("github-copilot")
+except (OSError, ValueError):
+    entry = None
+if not isinstance(entry, dict):
+    sys.exit("no github-copilot login in " + sys.argv[1] + " (run: opencode auth login)")
+with open(sys.argv[2], "w") as f:
+    json.dump({"github-copilot": entry}, f)
+PYEOF
+    ) || die "--copilot: cannot copy the Copilot login"
+fi
 touch "$WORK/stamp"
 CODE="smoke$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
