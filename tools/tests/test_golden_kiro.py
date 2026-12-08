@@ -203,6 +203,16 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertNotIn("EnterWorktree", exec_text)
         self.assertNotIn("TaskCreate", exec_text)
 
+    def test_exec_always_runs_the_stats_step(self):
+        """Step 9 runs before Step 10 also when the push or the PR fails; Step 11 shows the
+        stats or the failure reason."""
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn("Always run this step before Step 10, also when the push or the PR will "
+                      "fail. Step 10 does not decide whether this step runs.", text)
+        self.assertIn('record "stats failed: <reason>" and continue with Step 10', text)
+        self.assertIn('- Show the Stats report from Step 9 here, or "stats failed: <reason>".', text)
+        self.assertNotIn("best-effort — if the stats agent fails", text)
+
     def test_exec_worker_briefs_name_the_worktree(self):
         """Kiro subagents start in the session workspace, not the worktree: every code
         subagent brief names the worktree path and the cd rule."""
