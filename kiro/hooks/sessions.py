@@ -12,7 +12,13 @@ Logs that it reads (read only; it never writes):
   project's sessions are the bucket of `--cwd` plus every session whose `session.json`
   `workspacePaths` is inside the project (a subfolder or any worktree); subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
-  Usage: credits from `usage_summary` (Kiro has no token counts). A subagent log is matched
+  Usage: credits from `usage_summary` (Kiro has no token counts), plus `usage.lines`: labelled
+  values that Kiro wrote, one per turn ("turn N: usage_summary ..."), for the stats report to
+  print verbatim. Kiro 3.9.0 writes a turn's `usage_summary` only at the turn end: when the
+  last `turn_start` of a main log has no `usage_summary` yet (the run is live), `lines` ends
+  with a "current turn" line: the `creditSplit` values of that turn (`session_metadata`, see
+  _kiro_split_text), else the KIRO_PENDING note. A sub-execution log has no live line, and
+  gives `usage: null` when it has no usage_summary. A subagent log is matched
   to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
   `subAgentName`, `explanation`) or an `invoke_sub_agent` tool call (`toolCallId`,
   `{name, prompt, explanation}`) - by that ID or else by the same first prompt: `agent_type` is the
@@ -36,7 +42,8 @@ Common record (a harness or a log without usage data gives `"usage": null`, not 
      "usage": null
               | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                  "output_tokens", "total_tokens"}          (claude)
-              | {"credits", "unit": "credit"}               (kiro)
+              | {"credits", "unit": "credit"}               (kiro; "lines": labelled strings,
+                 one per turn, and a "current turn" line while a turn is live)
               | {"input_tokens", "output_tokens", "reasoning_tokens",
                  "cache_read_input_tokens", "cache_creation_input_tokens", "total_tokens",
                  "cost" (USD, when OpenCode stored it)}      (opencode)}
@@ -255,13 +262,50 @@ def _find_claude(cwd):
 
 # ---------------------------------------------------------------- kiro
 
-def _kiro_usage(credits):
-    return {"credits": round(credits, 6), "unit": "credit"}
+KIRO_PENDING = "credits: pending (Kiro writes usage at turn end)"
+
+
+def _kiro_num(value):
+    text = "%.6f" % round(float(value), 6)
+    return text.rstrip("0").rstrip(".") or "0"
+
+
+def _kiro_turn(payload):
+    for key in ("turnId", "executionId"):
+        if isinstance(payload.get(key), str) and payload[key]:
+            return payload[key]
+    return None
+
+
+def _kiro_split(payload):
+    """(main, delegated) of a `creditSplit` record as Kiro wrote them, else None. Real shape
+    (kiro-cli 3.9.0, fixtures/sessions/kiro/sess_v3_real): `{"type": "session_metadata",
+    "key": "creditSplit", "value": {"main", "delegated", "auxiliary"}, "executionId": ""}`,
+    written after each model call. Kiro does not document what the values mean across turns
+    (per turn or a running total), so the reader only copies the last record of a turn and
+    never adds, subtracts or compares values."""
+    if payload.get("key") != "creditSplit" or not isinstance(payload.get("value"), dict):
+        return None
+    parts = [payload["value"].get(k) for k in ("main", "delegated")]
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in parts):
+        return None
+    return tuple(parts)
+
+
+def _kiro_split_text(split):
+    return "creditSplit main %s, delegated %s" % (_kiro_num(split[0]), _kiro_num(split[1]))
 
 
 def _read_kiro(path, max_chars, session_id=None):
+    """session_id is given for a sub-execution log (no live or pending line for it).
+    usage: {credits (the sum of the usage_summary values), unit, lines}. `lines` are labelled
+    values that Kiro wrote, one per turn, for the stats report to print verbatim."""
     rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
     credits, has_usage = 0.0, False
+    lines = []
+    turns = 0
+    open_turn = None          # the last turn_start without its usage_summary (True: no ID)
+    turn_split = None         # the last creditSplit (main, delegated) of the open turn
     tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
@@ -288,14 +332,39 @@ def _read_kiro(path, max_chars, session_id=None):
                 "ts": ts, "id": ident, "tool": tool_names.get(ident),
                 "error": (not success) if isinstance(success, bool) else None,
                 "text": _cut_marked(_block_text(payload.get("content")))})
+        elif kind == "turn_start":
+            open_turn = _kiro_turn(payload) or True
+            turn_split = None
+        elif kind == "session_metadata":
+            split = _kiro_split(payload)
+            if split is not None and open_turn is not None:
+                turn_split = split
         elif kind == "usage_summary":
+            values = []
             for turn in payload.get("promptTurnSummaries") or []:
                 value = turn.get("usage") if isinstance(turn, dict) else None
-                if isinstance(value, (int, float)):
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
                     credits += value
                     has_usage = True
-    if has_usage:
-        rec["usage"] = _kiro_usage(credits)
+                    values.append(_kiro_num(value))
+            ident = _kiro_turn(payload)
+            closes = open_turn is True or ident is None or ident == open_turn
+            turns += 1
+            line = "turn %d: usage_summary %s (Kiro)" % (
+                turns, " + ".join(values) if values else "none")
+            if closes and turn_split is not None:
+                line += "; %s (Kiro)" % _kiro_split_text(turn_split)
+            lines.append(line)
+            if closes:
+                open_turn, turn_split = None, None
+    if open_turn is not None and session_id is None:
+        if turn_split is not None:
+            lines.append("current turn: %s (Kiro, live)" % _kiro_split_text(turn_split))
+        else:
+            lines.append("current turn: " + KIRO_PENDING)
+        rec["usage"] = {"credits": round(credits, 6), "unit": "credit", "lines": lines}
+    elif has_usage:
+        rec["usage"] = {"credits": round(credits, 6), "unit": "credit", "lines": lines}
     return rec
 
 

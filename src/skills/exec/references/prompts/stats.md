@@ -46,11 +46,14 @@ Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/
 For each subagent record:
 
 - `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
-{{if:claude,kiro}}
-- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+{{if:claude}}
+- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
 {{end}}
 {{if:opencode}}
 - `usage` is the sum for that subagent. For OpenCode it has `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `total_tokens` and `cost`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
+{{end}}
+{{if:kiro}}
+- Kiro CLI credits: report only what Kiro wrote. A `usage` that is not `null` has `lines`: labelled values from the log, one per turn ("turn N: usage_summary X (Kiro)", with "; creditSplit main X, delegated Y (Kiro)" when that turn has creditSplit records), and for this run's live turn "current turn: creditSplit main X, delegated Y (Kiro, live)" or "current turn: credits: pending (Kiro writes usage at turn end)". Print every line verbatim, for every main log and every sub-execution record that has them; do not add, subtract or combine values. Add this sentence once: "Kiro does not document what creditSplit values mean across turns." When `usage` is `null`, write "n/a (<reason>)": "n/a (Kiro logs no per-agent usage)" for a sub-execution record, "n/a (no usage_summary in the session log)" for the main log. Every "n/a" for credits gives its reason.
 {{end}}
 - `tool_uses` is the number of tool calls.
 
@@ -101,7 +104,14 @@ Emit ONLY this markdown report — no preamble, no commentary:
 ```
 ## Run summary
 
+{{if:claude,opencode}}
 **Wall-clock:** <Xm Ys>   **Tokens:** <N>   **Agents:** <N>   **Tool uses:** <N>
+{{end}}
+{{if:kiro}}
+**Wall-clock:** <Xm Ys>   **Agents:** <N>   **Tool uses:** <N>
+**Credits** (Kiro does not document what creditSplit values mean across turns):
+<each line of the main log `usage.lines`, verbatim, or n/a (reason)>
+{{end}}
 
 ### Per-phase
 

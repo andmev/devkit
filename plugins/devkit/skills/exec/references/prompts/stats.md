@@ -20,7 +20,7 @@ Read the logs only through the session reader. `S` is `python3 "${CLAUDE_PLUGIN_
 For each subagent record:
 
 - `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
-- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
 - `tool_uses` is the number of tool calls.
 
 Group subagents by phase using the `description` field:

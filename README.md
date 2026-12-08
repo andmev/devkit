@@ -63,6 +63,18 @@ Kiro cuts hook output at about 3,000 characters, so the Kiro session guide stays
 starts with the project folder, the session ID and the project rules (cut with a pointer to
 `rules.md` when too long), then gives the path of the full routing guide.
 
+The Kiro `code` tool edits files too. In the devkit hooks, only known read-only operations
+(for example `search_symbols`, `find_references`, `get_diagnostics`, and `pattern_rewrite`, which
+only previews) count as reads. `rename_symbol`, `format_code`, `format` and every unknown operation
+count as writes: a project Edit/Write deny or ask rule blocks them, because a rename can change
+other files than `file_path`.
+
+Kiro exec stats show only the credit values that Kiro wrote, with labels: per completed turn the
+`usage_summary` value and the last `creditSplit` (main, delegated) of that turn; for the current
+turn the last `creditSplit` (live), else the note "credits: pending (Kiro writes usage at turn
+end)". Kiro does not document what `creditSplit` values mean across turns, so the stats add no
+values. The lead pastes the stats block verbatim into the final report.
+
 ### OpenCode (v2.4.5)
 
 OpenCode has a native install for a plugin alone (`opencode plugin add <npm or git spec>`). It

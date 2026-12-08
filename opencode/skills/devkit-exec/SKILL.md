@@ -328,7 +328,7 @@ Also replace `SESSION_CWD` with `session_cwd` from Step 2, `SESSION_ID` with `se
 
 The stats agent reads this session's main log + subagent logs through the session reader (`sessions.py --harness opencode`; OpenCode keeps them in its SQLite database `~/.local/share/opencode/opencode.db`), aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 
-Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
+Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary. Keep this block unchanged: Step 11 pastes the same block verbatim into the final report, and a one-line summary of it is not enough.
 
 The stats are a report, not a gate. If the stats agent fails or it cannot find the session logs, record "stats failed: <reason>" and continue with Step 10. Step 11 shows the stats or this failure line.
 
@@ -394,7 +394,7 @@ With the work rules, this report is the only place for the decisions, deviations
 
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
 - **Report the backlog items** this run added in `<store>/backlog/` (one line each, absolute path and title), or "no backlog items added".
-- Show the Stats report from Step 9 here, or "stats failed: <reason>". Do this also when the push or the PR failed. With the work rules, this is the only place for the stats (they are not in the PR).
+- Show the Stats report from Step 9 here, or "stats failed: <reason>". Paste the full Stats markdown block verbatim, as the stats agent returned it (all its headings, lines and tables); a one-line summary is not enough. Do this also when the push or the PR failed. With the work rules, this is the only place for the stats (they are not in the PR).
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
 - Report the progress file path (`<store>/runs/progress-<plan-name>.txt`).
 - Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to <store>/plans/completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero

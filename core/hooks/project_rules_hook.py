@@ -36,7 +36,12 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    every path input of a read-class tool (read_file, list_directory, file_search,
    grep_search, code: folders, files, operations[].path, include globs and the Glob pattern;
    a folder also stands for the files below it, a glob blocks when it can select a file of
-   the rule); a read-class call without any path input matches (devkit cannot see the reads). WebFetch(domain:x), bare tool
+   the rule); a read-class call without any path input matches (devkit cannot see the reads).
+   The `code` tool is a read for its read-only operations (rules.KIRO_CODE_READ_OPS;
+   pattern_rewrite only previews in kiro-cli 3.9.0) and a write for every other operation
+   (rename_symbol, format_code, an unknown or a missing one): a rename or format can change
+   files beyond its file_path, so every Edit/Write path rule and every path Read deny matches
+   it (fail toward blocking). WebFetch(domain:x), bare tool
    names and mcp__ names are supported; other forms are skipped, as the Kiro renderer reports
    them.
 5. A deny match: exit 2. An ask match: Kiro hooks cannot ask, so exit 2 with a message that
@@ -294,6 +299,13 @@ def _host(url: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def code_wide_write(names: list) -> bool:
+    """True for a Kiro `code` call that can write (rename_symbol, format_code, an unknown
+    operation; the runner keeps the write names for it): a rename or format changes files
+    beyond its file_path (https://kiro.dev/docs/tools/code-intelligence/, Permissions)."""
+    return "code" in names and bool(_WRITE_NAMES & set(names))
+
+
 def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str = "") -> bool:
     match = rec["match"].strip()
     if "(" not in match and (match.startswith("mcp__") or "*" in match):
@@ -321,6 +333,10 @@ def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str
         if not covered & set(names):
             return False
         if arg is None:
+            return True
+        if code_wide_write(names) and (tool in _WRITE_NAMES or rec["kind"] == "deny"):
+            # a rename or format can touch any file: every Edit/Write path rule and every path
+            # Read deny (it blocks writes too) matches (fail toward blocking)
             return True
         if tool == "Read" and covered & _READ_NAMES & set(names):
             # a read-class tool: every path input; none at all = devkit cannot see the reads
@@ -385,7 +401,7 @@ def decide(event: dict, cwd: str) -> str:
     tool_input = event.get("tool_input")
     tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
     run["claude_input"](tool, tool_input, cwd)
-    names = run["candidates"](tool)
+    names = run["candidates"](tool, tool_input)
     main_root = devkitlib.main_worktree_root(cwd)
     roots = [r for r in dict.fromkeys((devkitlib.git_toplevel(cwd), main_root)) if r]
     source = os.path.join(folder, "project.md")
@@ -395,16 +411,34 @@ def decide(event: dict, cwd: str) -> str:
     why = opaque_reason(command) if "Bash" in names and isinstance(command, str) else ""
     if why:
         note = " (%s, so devkit cannot see the program)" % why
+    wide = not why and code_wide_write(names)
+    op = tool_input.get("operation")
+
+    def note_for(rec):
+        if not wide:
+            return note
+        m = rules._TOOL_RULE.match(rec["match"].strip())
+        op_text = op if isinstance(op, str) and op else "(none)"
+        if m and m.group(1) == "Read" and rec["kind"] != "deny":
+            return (" (the code operation %s matches this path Read %s rule by its file_path; "
+                    "use fs_write or str_replace for a file outside the rule)"
+                    % (op_text, rec["kind"]))
+        kind = ("path Read deny rule (a Read deny also blocks writes)"
+                if m and m.group(1) == "Read" else "Edit/Write path rule")
+        return (" (the code operation %s can change files beyond its file_path, so every %s "
+                "of the project applies; use fs_write or str_replace for a file outside the "
+                "rule)" % (op_text, kind))
     for rec in hits:
         if rec["kind"] == "deny":
             return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (
-                rec["match"], tool, note, source)
+                rec["match"], tool, note_for(rec), source)
     for rec in hits:
-        if note or not native_asks(cwd, rec):    # Kiro cannot see a run-time name either
+        if wide or note or not native_asks(cwd, rec):    # Kiro cannot see a run-time name either
             return PREFIX + ("the rule `%s` (ask) needs your approval%s, and a Kiro hook cannot "
                              "ask. Start Kiro in the project root %s (Kiro asks there), or "
                              "run it yourself. Source: %s" % (
-                                 rec["match"], note, main_root or (roots[0] if roots else cwd),
+                                 rec["match"], note_for(rec),
+                                 main_root or (roots[0] if roots else cwd),
                                  source))
     return ""
 

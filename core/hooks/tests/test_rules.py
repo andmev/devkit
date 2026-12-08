@@ -1601,6 +1601,91 @@ KIRO_INPUTS = (
 )
 
 
+class CodeOperationTest(unittest.TestCase):
+    """The Kiro `code` tool: a read-only operation has only the Read name; a write operation
+    (rename_symbol, format_code) and an unknown or missing operation keep the write names
+    (fail toward blocking). pattern_rewrite always previews in kiro-cli 3.9.0, unless an
+    apply flag asks for a write."""
+
+    def setUp(self):
+        self.ns = {"__name__": "runner_under_test"}
+        exec(compile(rules.kiro_guard_runner_text(), rules.KIRO_GUARD_RUNNER, "exec"), self.ns)
+
+    def names(self, tool_input):
+        return self.ns["candidates"]("code", tool_input)
+
+    def test_read_only_operations(self):
+        for op in rules.KIRO_CODE_READ_OPS:
+            with self.subTest(op=op):
+                self.assertEqual(self.names({"operation": op, "file_path": "a.py"}),
+                                 ["Read", "code"])
+        for op in ("search_symbols", "lookup_symbols", "get_document_symbols",
+                   "pattern_search", "pattern_rewrite", "find_references", "goto_definition",
+                   "get_diagnostics", "get_hover", "get_completions"):
+            self.assertIn(op, rules.KIRO_CODE_READ_OPS)
+
+    def test_write_unknown_and_missing_operations(self):
+        full = ["Edit", "Write", "MultiEdit", "Read", "code"]
+        for tool_input in ({"operation": "rename_symbol", "file_path": "a.py"},
+                           {"operation": "format_code", "file_path": "a.py"},
+                           {"operation": "format"}, {"operation": "apply_edits"},
+                           {"operation": 5}, {}, None):
+            with self.subTest(tool_input=tool_input):
+                self.assertEqual(self.names(tool_input), full)
+        self.assertEqual(self.ns["candidates"]("code"), full)
+        # generate_codebase_overview, search_codebase_map: only a third-party cheat sheet
+        # names them, so they are not proven reads
+        for op in ("rename_symbol", "format_code", "format", "generate_codebase_overview",
+                   "search_codebase_map"):
+            self.assertNotIn(op, rules.KIRO_CODE_READ_OPS)
+            self.assertEqual(self.names({"operation": op}), full)
+
+    def test_pattern_rewrite_apply_flag_is_a_write(self):
+        full = ["Edit", "Write", "MultiEdit", "Read", "code"]
+        for flags in ({"apply": True}, {"write": True}, {"dry_run": False},
+                      {"preview": False}, {"apply": "true"}, {"apply": "TRUE"},
+                      {"write": "1"}, {"dry_run": "false"}, {"dry_run": "False"},
+                      {"preview": "0"}, {"apply": "yes"}, {"apply": 1}):
+            with self.subTest(flags=flags):
+                tool_input = dict({"operation": "pattern_rewrite", "pattern": "a",
+                                   "replacement": "b"}, **flags)
+                self.assertEqual(self.names(tool_input), full)
+        self.assertEqual(self.names({"operation": "pattern_rewrite", "dry_run": True,
+                                     "apply": False}), ["Read", "code"])
+        for flags in ({"apply": "false"}, {"apply": "0"}, {"dry_run": "TRUE"},
+                      {"preview": "1"}, {"write": " False "}, {"apply": None}):
+            with self.subTest(flags=flags):
+                tool_input = dict({"operation": "pattern_rewrite"}, **flags)
+                self.assertEqual(self.names(tool_input), ["Read", "code"])
+
+    def test_guard_runner_uses_the_operation(self):
+        d = tempfile.mkdtemp(prefix="devkit-runner-")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        runner = os.path.join(d, rules.KIRO_GUARD_RUNNER)
+        with open(runner, "wb") as f:
+            f.write(rules.kiro_guard_runner_text())
+        guard = os.path.join(d, "guard.py")
+        write(guard, RECORD_GUARD)
+        os.chmod(guard, 0o755)
+        log = os.path.join(d, "log")
+
+        def run(op):
+            if os.path.exists(log):
+                os.unlink(log)
+            r = subprocess.run([sys.executable, runner, guard, "Edit"],
+                               input=json.dumps({"tool_name": "code", "tool_input": {
+                                   "operation": op, "file_path": "src/app.py"}}),
+                               universal_newlines=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE,
+                               env=dict(os.environ, GUARD_LOG=log, GUARD_BLOCK="Edit"))
+            return r.returncode
+        self.assertEqual(run("rename_symbol"), 2)
+        self.assertEqual(run("format_code"), 2)
+        self.assertEqual(run("nobody_knows"), 2)
+        self.assertEqual(run("pattern_rewrite"), 0)
+        self.assertEqual(run("search_symbols"), 0)
+
+
 class RunnerInputTest(unittest.TestCase):
     """Each Kiro tool payload gets the Claude tool_input keys (the Kiro keys stay), and a
     guard that checks only Claude keys blocks the Kiro event."""
