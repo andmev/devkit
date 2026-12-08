@@ -436,6 +436,25 @@ class ScriptTest(unittest.TestCase):
         p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
         self.assertIn("in ~/.kiro/feedback/unhappy.jsonl", p.stdout.splitlines()[0])
 
+    def test_opencode_skill_mention_is_a_manual_override(self):
+        # External review (PR3): "@devkit-exec plan.md" in OpenCode is the manual override that
+        # "/devkit:exec" is in Claude: no reminder and no route line. A plain prompt gets both.
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        cfg = os.path.join(home, "oc")
+        os.makedirs(os.path.join(cfg, "devkit", "feedback"))
+        with open(os.path.join(cfg, "devkit", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
+        env = dict(os.environ, HOME=home, OPENCODE_CONFIG_DIR=cfg, TYPESAFE_API_KEY="short key")
+        env.pop("XDG_CONFIG_HOME", None)
+        cmd = [sys.executable, os.path.join(HOOKS, "jev_prompt.py"), "--harness", "opencode"]
+        for prompt, lines in (("@devkit-exec /tmp/plan.md", 0), ("hello there", 2)):
+            with self.subTest(prompt=prompt):
+                event = json.dumps({"prompt": prompt, "cwd": self.proj})
+                p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5,
+                                   env=env)
+                self.assertEqual(len(p.stdout.splitlines()), lines, p.stdout)
+
     def test_log_dir_per_harness(self):
         with mock.patch.dict(os.environ, {"KIRO_HOME": "/k"}):
             self.assertEqual(jev_prompt.log_dir("kiro"), "/k/feedback")

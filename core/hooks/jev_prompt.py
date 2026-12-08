@@ -319,7 +319,9 @@ def main() -> None:
     prompt = (event.get("prompt") or "").strip()
     if not prompt or prompt.startswith("/"):
         return                  # slash command: a manual override, no route
-    remind(harness)             # events logged by earlier prompts (one prompt later than the event)
+    if harness == "opencode" and prompt.startswith("@devkit-"):
+        return                  # an OpenCode skill mention: the same manual override
+    remind(harness)            # events logged by earlier prompts (one prompt later than the event)
     if len(prompt) < 4:
         print(UNKNOWN)          # too short to classify, for example "ok"
         return

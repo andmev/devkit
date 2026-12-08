@@ -7,7 +7,7 @@ Use this for the fixer agent after collecting review findings (replace `PLAN_FIL
 ```
 Code review found the following issues. Verify and fix them.
 
-First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md also applies (CLAUDE.md only when the project has no AGENTS.md); when two rules conflict, the stricter one wins.
 
 Plan file: PLAN_FILE_PATH (read it to find validation commands in the "## Validation Commands" section)
 Progress file: PROGRESS_FILE_PATH (read it for context on what previous iterations found and fixed)
@@ -16,7 +16,7 @@ FINDINGS:
 FINDINGS_LIST
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
-You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call the `question` tool, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, CLAUDE.md, and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
+You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call the `question` tool, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, AGENTS.md (CLAUDE.md only when the project has no AGENTS.md), and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
 
 STEP 1 - VERIFY:
 For each finding, read the actual code at the specified file:line. Check 20-30 lines of context. Classify as:

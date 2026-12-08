@@ -1962,15 +1962,44 @@ def _oc_expand_home(action: str, resource: str) -> str:
     return posixpath.normpath(posixpath.join(home(), rest))
 
 
+_OC_ENV_REF = re.compile(r"\{env:([^}]+)\}")
+
+
+def _oc_has_file_ref(item: dict) -> bool:
+    """True when the action or resource holds a {file:path} reference. Its text is known only
+    when OpenCode loads the config, so the item can match any call."""
+    return any(isinstance(item.get(k), str) and "{file:" in item[k] for k in ("action", "resource"))
+
+
+def _oc_substitute(text):
+    """The text after OpenCode's config substitution (S/core/src/config/variable.ts):
+    {env:VAR} becomes the value of VAR, or "" when it is unset or empty. Escaping for JSON
+    gives the same parsed value, so it is not modelled."""
+    if not isinstance(text, str) or "{env:" not in text:
+        return text
+    return _OC_ENV_REF.sub(lambda m: os.environ.get(m.group(1)) or "", text)
+
+
+def _oc_action(item: dict) -> str:
+    if _oc_has_file_ref(item):
+        return "*"
+    return _oc_substitute(item.get("action", ""))
+
+
 def _oc_resource(item: dict) -> str:
-    return _oc_expand_home(item.get("action", ""), item.get("resource", ""))
+    """The resource as OpenCode matches it: {env:VAR} substituted, then home expanded. An item
+    with a {file:path} reference is "*" (it can match anything of any action)."""
+    if _oc_has_file_ref(item):
+        return "*"
+    return _oc_expand_home(_oc_action(item), _oc_substitute(item.get("resource", "")))
 
 
 def _oc_overlap(a: dict, b: dict, platform=None) -> bool:
     """True when items a and b can match the same call (action and resource overlap). Paths
-    compare after home expansion (~/x is /Users/u/x) and without case where OpenCode ignores
-    it: allow ".ENV*" overlaps deny ".env*" on macOS."""
-    act_a, act_b = a.get("action", ""), b.get("action", "")
+    compare after {env:VAR} substitution and home expansion (~/x is /Users/u/x) and without
+    case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on macOS. An item with
+    a {file:path} reference overlaps every item."""
+    act_a, act_b = _oc_action(a), _oc_action(b)
     if not _oc_intersects(act_a, act_b):
         return False
     res_a, res_b = _oc_resource(a), _oc_resource(b)
@@ -1986,8 +2015,11 @@ def _oc_covered(items: list, want: dict) -> bool:
     level = STRICTNESS[want["effect"]]
     last = None
     res = _oc_resource(want)
+    act = _oc_action(want)
     for i, it in enumerate(items):
-        if it.get("action") == want["action"] and _oc_resource(it) == res:
+        # An item with a {file:path} reference is never the same rule: its text is unknown.
+        if (not _oc_has_file_ref(it) and not _oc_has_file_ref(want)
+                and _oc_action(it) == act and _oc_resource(it) == res):
             last = i
     if last is None or STRICTNESS.get(items[last].get("effect"), 0) < level:
         return False

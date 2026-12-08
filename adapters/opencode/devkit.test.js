@@ -1,8 +1,8 @@
 // Tests of the devkit OpenCode plugin. Run: node --test adapters/opencode/
 // The Python calls are faked, except in the last group, which runs the real harness_io.py.
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -550,7 +550,7 @@ describe("project rules: external review findings", () => {
     assert.equal((await evaluate(["eval x"], "ask", { reason: "dynamic" })).effect, "deny")
     const read = { sessionID: "s1", action: "read", resources: [".env"], effect: "allow" }
     await h.ctx.hooks["permission.evaluate"](read)
-    assert.equal(read.effect, "allow") // file actions stay with the tool hook
+    assert.equal(read.effect, "allow") // no read rule: the read event stays allowed
     // Another project's rules do not apply; a broken rules.json denies.
     const other = await setup({ rules: rulesFor(directory, [{ action: "shell", resource: "*", effect: "deny" }]) })
     const e = { sessionID: "s1", action: "shell", resources: ["ls"], effect: "allow" }
@@ -852,6 +852,106 @@ describe("external review findings 3", () => {
     }
     const good = await setup({ directory, rules: rulesFor(directory, []) })
     assert.equal(await outcome(good, "read", { path: "a.txt" }), false)
+  })
+})
+
+describe("external review findings 5", () => {
+  const rulesFor = (key, permissions, extra = {}) => ({ version: 1, projects: { [key]: { permissions } }, guards: [], ...extra })
+  const outcome = (h, tool, input) =>
+    before(h, tool, input).then(
+      () => false,
+      (error) => error.message,
+    )
+  const evaluate = async (h, action, resources) => {
+    const e = { sessionID: "s1", action, resources, effect: "allow" }
+    await h.ctx.hooks["permission.evaluate"](e)
+    return e
+  }
+
+  test("env -S and other precommand options that carry a command (table)", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    const blocked = [
+      "env -S'git push origin main'",
+      "env -S 'git push origin main'",
+      'env -S"git push origin main"',
+      "env -Sgit\\ push origin main",
+      "env -iS'git push origin main'",
+      "env -i -S 'git push' origin main",
+      "env --split-string='git push origin main'",
+      "env --split-string 'git push origin main'",
+      "env --sp='git push' origin main",
+      "/usr/bin/env -S'git push origin main'",
+      "env -S'FOO=1 git push' origin main",
+      "env -S'-i git push' origin main",
+      "sudo -u me env -S'git push' origin",
+      "env -S'env -S\"git push\"' origin",
+      "nohup /usr/bin/env -S'git push' origin &",
+    ]
+    for (const command of blocked) {
+      assert.match(await outcome(h, "shell", { command }), /denies shell git push/, command)
+      // OpenCode's scanner gives the command as written: the evaluate hook reads it again.
+      assert.equal((await evaluate(h, "shell", [command])).effect, "deny", command)
+    }
+    // A split string that env reads differently from the shell blocks while a shell rule exists.
+    const unsure = ["env -S'git\\_push origin'", 'env -S"$CMD"', "env -S'git push; ls'", "env -S'${X}push'", "env -S'#c'"]
+    for (const command of unsure) assert.match(await outcome(h, "shell", { command }), /cannot split|denies shell/, command)
+    // xargs adds arguments from stdin: a command after it can become any command of that name.
+    for (const command of ["echo push | xargs git", "xargs -n1 -I{} git {} origin", "printf x | /usr/bin/xargs git"])
+      assert.match(await outcome(h, "shell", { command }), /can make it git push/, command)
+    for (const command of ["env -S'git status'", "env FOO=1 git status", "env -- git status", "ls | xargs grep x", "env -u S git status"])
+      assert.equal(await outcome(h, "shell", { command }), false, command)
+  })
+
+  test("a path meets the rules in its lexical and its real form (symlinks)", async () => {
+    const directory = tempDir()
+    writeFileSync(join(directory, "AGENTS.md"), "x\n")
+    symlinkSync("AGENTS.md", join(directory, "CLAUDE.md"))
+    mkdirSync(join(directory, "secret"))
+    writeFileSync(join(directory, "secret", "k.txt"), "x\n")
+    symlinkSync("secret", join(directory, "link"))
+    const deny = (resource) => setup({ directory, rules: rulesFor(directory, [{ action: "read", resource, effect: "deny" }]) })
+    // As OpenCode matches it: CLAUDE.md stays CLAUDE.md.
+    const lexical = await deny("CLAUDE.md")
+    assert.match(await outcome(lexical, "read", { path: "CLAUDE.md" }), /denies read CLAUDE.md/)
+    assert.match(await outcome(lexical, "read", { path: join(directory, "CLAUDE.md") }), /denies read CLAUDE.md/)
+    assert.equal(await outcome(lexical, "read", { path: "AGENTS.md" }), false)
+    // The file that is read: AGENTS.md.
+    const real = await deny("AGENTS.md")
+    assert.match(await outcome(real, "read", { path: "CLAUDE.md" }), /denies read AGENTS.md/)
+    // A symlinked folder: both forms.
+    assert.match(await outcome(await deny("link/*"), "read", { path: "link/k.txt" }), /denies read link\/k.txt/)
+    assert.match(await outcome(await deny("secret/*"), "read", { path: "link/k.txt" }), /denies read secret\/k.txt/)
+    // The native read event of the same file also checks both forms.
+    assert.equal((await evaluate(lexical, "read", ["CLAUDE.md"])).effect, "deny")
+    assert.equal((await evaluate(real, "read", ["CLAUDE.md"])).effect, "deny")
+  })
+
+  test("native read events: the recovered file name meets the read rules", async () => {
+    const directory = tempDir()
+    writeFileSync(join(directory, "secret file.txt"), "x\n")
+    const h = await setup({
+      directory,
+      rules: rulesFor(directory, [
+        { action: "read", resource: "secret file.txt", effect: "deny" },
+        { action: "read", resource: "notes/*", effect: "ask" },
+      ]),
+    })
+    // execute.before sees only the name as typed (NBSP); OpenCode then reads "secret file.txt"
+    // (read.ts alternatePath) and asks for its read permission: that event is denied.
+    assert.equal(await outcome(h, "read", { path: "secret file.txt" }), false)
+    const e = await evaluate(h, "read", ["secret file.txt"])
+    assert.equal(e.effect, "deny")
+    assert.match(e.message, /project rule denies read secret file.txt/)
+    assert.equal((await evaluate(h, "read", [join(directory, "secret file.txt")])).effect, "deny")
+    assert.equal((await evaluate(h, "read", ["notes/a.md"])).effect, "ask")
+    assert.equal((await evaluate(h, "read", ["other.txt"])).effect, "allow")
+    assert.equal((await evaluate(h, "read", ["skill://devkit-exec/SKILL.md"])).effect, "allow")
+    // Global read denies apply too; a broken rules.json denies.
+    const g = await setup({ rules: { version: 1, projects: {}, global: { permissions: [{ action: "read", resource: "~/.ssh/*", effect: "deny" }] }, guards: [] } })
+    assert.match((await evaluate(g, "read", [join(homedir(), ".ssh", "id_rsa")])).message, /global rule denies read/)
+    const broken = await setup({ directory, rules: "{not json" })
+    assert.equal((await evaluate(broken, "read", ["a.txt"])).effect, "deny")
   })
 })
 

@@ -6,7 +6,12 @@ Use this for the fixer agent after collecting review findings (replace `PLAN_FIL
 ```
 Code review found the following issues. Verify and fix them.
 
+{{if:claude,kiro}}
 First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
+{{end}}
+{{if:opencode}}
+First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md also applies (CLAUDE.md only when the project has no AGENTS.md); when two rules conflict, the stricter one wins.
+{{end}}
 
 Plan file: PLAN_FILE_PATH (read it to find validation commands in the "## Validation Commands" section)
 Progress file: PROGRESS_FILE_PATH (read it for context on what previous iterations found and fixed)
@@ -15,8 +20,11 @@ FINDINGS:
 FINDINGS_LIST
 
 AUTONOMOUS MODE — NO HUMAN IS AVAILABLE:
-{{if:claude,opencode}}
+{{if:claude}}
 You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call {{ask}}, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, CLAUDE.md, and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
+{{end}}
+{{if:opencode}}
+You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT call {{ask}}, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, AGENTS.md (CLAUDE.md only when the project has no AGENTS.md), and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.
 {{end}}
 {{if:kiro}}
 You run unattended. NOBODY is watching to answer questions. NEVER ask the user anything — do NOT ask a question, do NOT pause for input or approval. Asking blocks the entire run. When a fix involves a judgment call the finding does not settle, decide it yourself from the project's lint rules, CLAUDE.md, and the surrounding code's dominant pattern; when genuinely 50/50, take the smaller, more reversible option. Record any non-obvious decision or plan deviation in STEP 5.

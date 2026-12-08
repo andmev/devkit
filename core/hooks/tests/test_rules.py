@@ -1953,6 +1953,49 @@ class OpenCodeHomeTest(unittest.TestCase):
             self.assertEqual(rules._oc_add(items, [dict(deny)]), [])
 
 
+class OpenCodeSubstitutionTest(unittest.TestCase):
+    """External review (PR3): OpenCode substitutes {env:VAR} and {file:path} in the config text
+    before it reads the rules (S/core/src/config/variable.ts)."""
+
+    def test_env_reference_expands_before_overlap(self):
+        env = {"HOME": "/home/u", "TEAM": "ops"}
+        with mock.patch.dict(rules.os.environ, env, clear=True), \
+                mock.patch.object(rules, "home", return_value="/home/u"):
+            deny = {"action": "read", "resource": "{env:HOME}/secrets/*", "effect": "deny"}
+            part = {"action": "read", "resource": "/home/u/secrets/k*", "effect": "ask"}
+            self.assertTrue(rules._oc_overlap(deny, part, "linux"))
+            items = [dict(deny)]
+            self.assertEqual(rules._oc_add(items, [dict(part)]), [part, deny])
+            self.assertEqual(items[-1], deny)
+            # The same path in the other form is covered by the deny.
+            ask = {"action": "read", "resource": "/home/u/secrets/*", "effect": "ask"}
+            self.assertEqual(rules._oc_add([dict(deny)], [dict(ask)]), [])
+            # An unset variable is "", as in OpenCode; an action may hold a reference too.
+            self.assertEqual(rules._oc_substitute("a{env:NOPE}b"), "ab")
+            self.assertTrue(rules._oc_overlap(
+                {"action": "{env:NOPE}shell", "resource": "git push *"},
+                {"action": "shell", "resource": "git push origin"}, "linux"))
+
+    def test_file_reference_overlaps_everything(self):
+        devkit = {"action": "shell", "resource": "git push *", "effect": "deny"}
+        loose = {"action": "shell", "resource": "{file:./allowed.txt}", "effect": "allow"}
+        other = {"action": "{file:./a.txt}", "resource": "x", "effect": "allow"}
+        self.assertTrue(rules._oc_overlap(loose, devkit, "linux"))
+        self.assertTrue(rules._oc_overlap(other, devkit, "linux"))
+        # deny, then a {file:} allow: the deny is appended again after it.
+        items = [dict(devkit), dict(loose)]
+        self.assertEqual(rules._oc_add(items, [dict(devkit)]), [devkit])
+        self.assertEqual(items[-1], devkit)
+        # A {file:} deny never counts as the same rule as the wanted deny.
+        items = [{"action": "shell", "resource": "{file:./d.txt}", "effect": "deny"}]
+        self.assertEqual(rules._oc_add(items, [dict(devkit)]), [devkit])
+        # A new ask after an existing {file:} deny: that deny follows the ask.
+        fdeny = {"action": "read", "resource": "{file:./d.txt}", "effect": "deny"}
+        ask = {"action": "read", "resource": "/x/*", "effect": "ask"}
+        items = [dict(fdeny)]
+        self.assertEqual(rules._oc_add(items, [dict(ask)]), [ask, fdeny])
+
+
 class OpenCodeJsoncTest(unittest.TestCase):
     item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
 

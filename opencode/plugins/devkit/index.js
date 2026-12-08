@@ -207,6 +207,17 @@ function realish(path) {
   }
 }
 
+/** The absolute forms of one file path that rules must see: the realpath (the file that is
+ * read or written), the lexical path as OpenCode resolves it (no symlink resolved), and the
+ * lexical name in the real parent folder and in the real session folder (rules are keyed by
+ * real checkout folders: /var/x/CLAUDE.md is also /private/var/x/CLAUDE.md). */
+export function pathVariants(path, directory, realDir = realish(directory)) {
+  const forms = [realish(path), join(realish(dirname(path)), basename(path))]
+  if (inside(path, directory)) forms.push(join(realDir, relative(directory, path)))
+  forms.push(path)
+  return [...new Set(forms)]
+}
+
 function inside(path, folder) {
   return path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep)
 }
@@ -613,26 +624,90 @@ export function tokenizeShell(src) {
 
 const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/
 
+/** The precommand name of a word ("/usr/bin/env" is env), or undefined. */
+function precommand(w) {
+  const name = w.val.includes("/") ? w.val.split("/").pop() : w.val
+  return PRECOMMANDS.has(name) ? name : undefined
+}
+
+// Characters that env -S reads differently from the shell (\ escapes, ${VAR}, # comments) or
+// that the shell tokenizer would read as operators: such a split string is not analyzed.
+const ENV_SPLIT_UNSURE = /[\\$#;&|<>()`\n\r]/
+
+/** The split string of an env option at words[k], or undefined when that word is no split
+ * option. env -S STRING, -SSTRING, -iS STRING, --split-string=STRING, --split-string STRING
+ * (and its unique prefixes --s, --sp, ...) split STRING into arguments that run as the command
+ * (GNU and BSD env). Returns {word, value, next}: word is the word that holds the string (for
+ * a dynamic check), next the index after the option. */
+function envSplit(words, k) {
+  const v = words[k].val
+  if (v.startsWith("--")) {
+    const [name, ...rest] = v.slice(2).split("=")
+    if (!name || !"split-string".startsWith(name)) return undefined
+    if (rest.length) return { word: words[k], value: rest.join("="), next: k + 1 }
+    return { word: words[k + 1], value: words[k + 1]?.val, next: k + 2 }
+  }
+  const s = v.indexOf("S")
+  if (!/^-[A-Za-z0-9]/.test(v) || s < 0) return undefined
+  if (s + 1 < v.length) return { word: words[k], value: v.slice(s + 1), next: k + 1 }
+  return { word: words[k + 1], value: words[k + 1]?.val, next: k + 2 }
+}
+
 /** The forms of one tokenized simple command that can run: leading VAR=value words, reserved
  * words and precommands (with their options) removed. After a precommand each later word is
- * also tried as the command (sudo -u root git push runs "git push"). */
-function commandForms(words) {
+ * also tried as the command (sudo -u root git push runs "git push"). Options that carry a
+ * command are read as that command: env -S 'git push' is "git push"; a split string that
+ * cannot be split as env does adds a reason to ctx.reasons. After xargs, a command also gets
+ * arguments from stdin: ctx.patterns gets "<command word> *". */
+function commandForms(words, ctx = { reasons: [], patterns: [] }, depth = 0) {
   let k = 0
   let firstPre = -1
+  let xargs = false
   for (;;) {
     while (k < words.length && ASSIGNMENT_WORD.test(words[k].raw)) k++
     const w = words[k]
     if (!w || w.dynamic) break
+    const pre = precommand(w)
     if (KEYWORDS.has(w.val) || w.val === "{" || w.val === "}") k++
-    else if (PRECOMMANDS.has(w.val)) {
+    else if (pre) {
       if (firstPre < 0) firstPre = k
+      if (pre === "xargs") xargs = true
+      const envAt = k
       k++
-      while (words[k] && words[k].val.startsWith("-")) k++
+      while (words[k] && words[k].val.startsWith("-")) {
+        if (words[k].val === "--") {
+          k++
+          break
+        }
+        const split = pre === "env" ? envSplit(words, k) : undefined
+        if (!split) {
+          k++
+          continue
+        }
+        if (!split.word || split.value === undefined) return [] // env -S without a string fails
+        const inner = split.word.dynamic || ENV_SPLIT_UNSURE.test(split.value) ? undefined : tokenizeShell(split.value)
+        if (!inner || inner.reasons.length || inner.commands.length > 1 || depth > 8) {
+          ctx.reasons.push("env -S with a string that devkit cannot split")
+          k = split.next
+          continue
+        }
+        // The split words take the place of the option: env reads them as its own arguments
+        // (more options, VAR=value, then the command), followed by the rest of the words.
+        const nested = [words[envAt], ...(inner.commands[0] ?? []), ...words.slice(split.next)]
+        return commandForms(nested, ctx, depth + 1)
+      }
     } else break
   }
   const forms = [words.slice(k)]
-  if (firstPre >= 0) for (let j = firstPre + 1; j < words.length; j++) if (j !== k) forms.push(words.slice(j))
-  return forms.filter((f) => f.length)
+  if (firstPre >= 0)
+    for (let j = firstPre + 1; j < words.length; j++) {
+      if (j !== k) forms.push(words.slice(j))
+      // A later precommand (sudo -u me env -S '...') is read as one too.
+      if (depth < 8 && !words[j].dynamic && precommand(words[j])) forms.push(...commandForms(words.slice(j), ctx, depth + 1))
+    }
+  const result = forms.filter((f) => f.length)
+  if (xargs) for (const f of result) ctx.patterns.push(`${f[0].pat} *`)
+  return result
 }
 
 /** The tokenized view of a command: {resources, patterns, reasons}. resources: each simple
@@ -645,7 +720,7 @@ export function tokenizedShell(text) {
   const resources = []
   const patterns = []
   for (const words of commands) {
-    for (const form of commandForms(words)) {
+    for (const form of commandForms(words, { reasons, patterns })) {
       const head = form[0]
       const name = head.val
       if (head.dynamic) reasons.push("a dynamic command word")
@@ -796,7 +871,11 @@ export function projectDecision(projects, tool, input, directory, platform = pro
       if (found) return found
       continue
     }
-    const abs = target.path === undefined ? undefined : realish(target.path)
+    // OpenCode matches the lexical path (S/core/src/file-access.ts path.resolve, no realpath):
+    // CLAUDE.md stays CLAUDE.md when it links to AGENTS.md. The file that is read is the
+    // realpath. Every form is checked (pathVariants); any deny or ask blocks.
+    const forms = target.path === undefined ? [undefined] : pathVariants(target.path, directory, realDir)
+    for (const abs of forms)
     for (const key of keys) {
       const perms = projects[key]?.permissions ?? []
       if (!perms.length || !(inside(realDir, key) || (abs && inside(abs, key)))) continue
@@ -1354,6 +1433,34 @@ export function createPlugin(options = {}) {
         return dirs ?? [directory]
       }
 
+      /** Native read permission events: the path that OpenCode reads in the end. The read tool
+       * can read another file than the one in its input (filename recovery: "a b.txt" reads
+       * "a b.txt", S/core/src/tool/plugin/read.ts alternatePath) and asks for that file's read
+       * permission again; execute.before saw only the input. Project and global read rules apply
+       * to each resource (relative to the session folder, else absolute). Errors set deny. */
+      const readEvaluation = (e) => {
+        try {
+          const rules = loadRules(rulesPath)
+          for (const resource of e.resources ?? []) {
+            const text = String(resource)
+            if (text.startsWith("skill://")) continue // a skill file, not a path (S/core/src/skill.ts)
+            let decision = projectDecision(rules.projects, "read", { path: text }, directory)
+            let scope = "project"
+            if (!decision) {
+              decision = globalDecision(rules.global, "read", { path: text }, directory)
+              scope = "global"
+            }
+            if (!decision) continue
+            e.effect = decision.effect
+            e.message = `devkit: ${scope} rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
+            if (decision.effect === "deny") return
+          }
+        } catch (error) {
+          e.effect = "deny"
+          e.message = String(error?.message ?? error)
+        }
+      }
+
       await ctx.tool.hook("execute.before", async (e) => {
         const rules = loadRules(rulesPath)
         // Guards, project rules and global denies apply to child sessions too, as in Claude Code.
@@ -1370,7 +1477,12 @@ export function createPlugin(options = {}) {
       // A permission hook may not throw (S/core/src/plugin/hooks.ts), so errors set deny.
       if (typeof ctx?.permission?.hook === "function") {
         await ctx.permission.hook("evaluate", (e) => {
-          if (!e || e.action !== "shell" || e.effect === "deny") return
+          if (!e || e.effect === "deny") return
+          if (e.action === "read") {
+            readEvaluation(e)
+            return
+          }
+          if (e.action !== "shell") return
           try {
             const rules = loadRules(rulesPath)
             let scope = "project"
