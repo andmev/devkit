@@ -203,6 +203,16 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertNotIn("EnterWorktree", exec_text)
         self.assertNotIn("TaskCreate", exec_text)
 
+    def test_exec_always_runs_the_stats_step(self):
+        """Step 9 runs before Step 10 also when the push or the PR fails; Step 11 shows the
+        stats or the failure reason."""
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn("Always run this step before Step 10, also when the push or the PR will "
+                      "fail. Step 10 does not decide whether this step runs.", text)
+        self.assertIn('record "stats failed: <reason>" and continue with Step 10', text)
+        self.assertIn('- Show the Stats report from Step 9 here, or "stats failed: <reason>".', text)
+        self.assertNotIn("best-effort — if the stats agent fails", text)
+
     def test_exec_worker_briefs_name_the_worktree(self):
         """Kiro subagents start in the session workspace, not the worktree: every code
         subagent brief names the worktree path and the cd rule."""
@@ -245,7 +255,11 @@ class KiroGoldenTest(unittest.TestCase):
         data = json.loads(self.text("hooks/devkit.json"))
         self.assertEqual(data["version"], "v1")
         triggers = {h["trigger"] for h in data["hooks"]}
-        self.assertEqual(triggers, {"SessionStart", "UserPromptSubmit"})
+        self.assertEqual(triggers, {"SessionStart", "UserPromptSubmit", "PreToolUse"})
+        # the project rules hook has no matcher: Kiro runs it for every tool
+        (pre,) = [h for h in data["hooks"] if h["trigger"] == "PreToolUse"]
+        self.assertNotIn("matcher", pre)
+        self.assertIn("/devkit/hooks/project_rules_hook.py", pre["action"]["command"])
         for hook in data["hooks"]:
             command = hook["action"]["command"]
             self.assertIn("--harness kiro", command)
@@ -278,9 +292,18 @@ class KiroGoldenTest(unittest.TestCase):
                     self.assertTrue(ok)
         self.assertGreater(count, 20)
 
+    def test_exec_does_not_write_workspace_roots_for_worktrees(self):
+        """The project rules hook covers worktrees and subfolders; exec no longer writes
+        workspace-roots files for worktree paths (they stayed after the worktree was gone)."""
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertNotIn("--harness kiro --scope project", text)
+        self.assertNotIn("workspace-roots", text)
+        self.assertIn("project_rules_hook.py", text)
+
     def test_session_guide_assets_exist(self):
         self.assertTrue((self.out / "references/routing.md").is_file())
         for script in ("session_guide.py", "jev_prompt.py", "jev_router.py", "rules.py",
+                       "project_rules_hook.py",
                        "sessions.py", "harness_io.py", "devkitlib.py"):
             self.assertTrue((self.out / "hooks" / script).is_file(), script)
         self.assertFalse((self.out / "hooks/tests").exists())

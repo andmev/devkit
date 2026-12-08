@@ -2,7 +2,8 @@
 """Build the devkit output for each harness from one source tree.
 
 Sources: src/skills, src/agents, src/references, core/hooks (without core/hooks/tests),
-plus harness-only files from adapters/<harness>/ (see ADAPTERS).
+plus harness-only files from adapters/<harness>/ (see ADAPTERS). Shared files for hand-written
+plugins (VENDORED, such as the shell analyzer of devkit-cloudflare) are built with any harness.
 Placeholders {{name}} or {{name:arg}} are replaced with the text from harness/<h>.toml.
 Harness blocks: a line {{if:kiro}} (or {{if:claude,kiro}}) up to a line {{end}} goes only into
 the named harnesses; the two marker lines go into no output. No nesting.
@@ -46,6 +47,12 @@ ADAPTERS = {
         ("adapters/opencode/learn_unhandled.py", "hooks/learn_unhandled.py"),
     ),
 }
+# Shared files copied into hand-written plugins that cannot import core/ at run time (each
+# plugin is installed on its own): (source, target). Built with every harness; --check covers
+# them. A missing source (a test fixture root) is skipped.
+VENDORED = (
+    ("core/hooks/shell_analyze.py", "plugins/devkit-cloudflare/hooks/shell_analyze.py"),
+)
 # Dev-only source folders that never go into an output
 EXCLUDED = ("core/hooks/tests",)
 PLACEHOLDER = re.compile(r"\{\{([a-z_]+)(?::([a-z0-9-]+))?\}\}")
@@ -383,9 +390,27 @@ def existing_files(out_root):
     return found
 
 
+def render_vendored(root):
+    """Return {target path: (bytes, executable)} of the VENDORED files whose source exists."""
+    result = {}
+    for src, target in VENDORED:
+        path = root / src
+        if not path.is_file():
+            continue
+        text = add_header(path.read_text(encoding="utf-8"), target, src)
+        result[target] = (text.encode("utf-8"), os.access(path, os.X_OK))
+    return result
+
+
 def check(root, harnesses):
     """Return a list of problems; empty means up to date. Writes nothing."""
     problems = []
+    for rel, (raw, exe) in sorted(render_vendored(root).items()):
+        target = root / rel
+        if not target.is_file():
+            problems.append(f"vendored: missing {rel}")
+        elif target.read_bytes() != raw or os.access(target, os.X_OK) != exe:
+            problems.append(f"vendored: stale {rel}")
     for harness in harnesses:
         out_root = root / OUTPUTS[harness]
         expected = render(root, harness)
@@ -402,6 +427,13 @@ def check(root, harnesses):
 
 
 def build(root, harnesses):
+    for rel, (raw, exe) in render_vendored(root).items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() or target.read_bytes() != raw:
+            target.write_bytes(raw)
+        mode = target.stat().st_mode
+        target.chmod(mode | 0o111 if exe else mode & ~0o111)
     for harness in harnesses:
         out_root = root / OUTPUTS[harness]
         expected = render(root, harness)

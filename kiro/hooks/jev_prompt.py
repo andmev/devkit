@@ -201,8 +201,9 @@ def log_dir(harness: str) -> str:
         return os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"),
                             "feedback")
     if harness == "opencode":       # OpenCode config folder, as rules.opencode_home()
-        config = os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(
-            os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode")
+        config, error = devkitlib.opencode_config_dir()
+        if error:
+            raise ValueError(error)
         return os.path.join(config, "devkit", "feedback")
     return os.path.expanduser("~/.claude/feedback")
 
@@ -310,7 +311,11 @@ def main() -> None:
     global LOG_DIR
     harness = harness_io.harness_from_argv()
     if harness != "claude":
-        LOG_DIR = log_dir(harness)
+        try:
+            LOG_DIR = log_dir(harness)
+        except ValueError as e:     # OPENCODE_CONFIG_DIR set but empty: warn, then fail open
+            sys.stderr.write("devkit: %s jev_prompt.py does nothing.\n" % e)
+            return
     event = harness_io.read_event(harness)
     if not event:
         return

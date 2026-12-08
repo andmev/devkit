@@ -455,6 +455,24 @@ class ScriptTest(unittest.TestCase):
                                    env=env)
                 self.assertEqual(len(p.stdout.splitlines()), lines, p.stdout)
 
+    def test_opencode_empty_config_dir_warns_and_skips(self):
+        # OPENCODE_CONFIG_DIR="" is a set value for OpenCode; devkit cannot follow it. The hook
+        # prints one warning on stderr, no reminder and no route line, and exits 0 (fail open).
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        xdg = os.path.join(home, "xdg")
+        os.makedirs(os.path.join(xdg, "opencode", "devkit", "feedback"))
+        with open(os.path.join(xdg, "opencode", "devkit", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n")
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=xdg, OPENCODE_CONFIG_DIR="",
+                   TYPESAFE_API_KEY="short key")
+        cmd = [sys.executable, os.path.join(HOOKS, "jev_prompt.py"), "--harness", "opencode"]
+        event = json.dumps({"prompt": "hello there", "cwd": self.proj})
+        p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, "")
+        self.assertEqual(p.stderr.count("OPENCODE_CONFIG_DIR is set but empty"), 1, p.stderr)
+
     def test_log_dir_per_harness(self):
         with mock.patch.dict(os.environ, {"KIRO_HOME": "/k"}):
             self.assertEqual(jev_prompt.log_dir("kiro"), "/k/feedback")
@@ -465,12 +483,17 @@ class ScriptTest(unittest.TestCase):
 
     def test_log_dir_opencode(self):
         """OpenCode: the devkit folder below the OpenCode config folder (XDG_CONFIG_HOME)."""
-        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": ""}):
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x"}):
+            os.environ.pop("OPENCODE_CONFIG_DIR", None)
             self.assertEqual(jev_prompt.log_dir("opencode"), "/x/opencode/devkit/feedback")
-        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": "",
-                                          "OPENCODE_CONFIG_DIR": ""}):
+        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": ""}):
+            os.environ.pop("OPENCODE_CONFIG_DIR", None)
             self.assertEqual(jev_prompt.log_dir("opencode"),
                              "/h/.config/opencode/devkit/feedback")
+        # Set but empty: OpenCode uses it (an empty path is the current folder); devkit stops.
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": ""}):
+            with self.assertRaises(ValueError):
+                jev_prompt.log_dir("opencode")
         # OPENCODE_CONFIG_DIR wins, as in OpenCode (S/util/src/global.ts) and rules.py
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": "/c"}):
             self.assertEqual(jev_prompt.log_dir("opencode"), "/c/devkit/feedback")

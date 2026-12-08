@@ -14,7 +14,8 @@
 //
 // The plugin runs the devkit Python scripts: python3 <devkit root>/hooks/<script> --harness
 // opencode (core/hooks/harness_io.py has the event format). Devkit root:
-// <OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode>/devkit.
+// <OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode>/devkit
+// (an empty OPENCODE_CONFIG_DIR: see the failure policy below).
 //   - session_guide.py: the guide text; read once per session and added to every context call.
 //   - jev_prompt.py: the route line; appended to the prompt text.
 //   - guards and project rules: <root>/rules.json (written by rules.py, format version 1):
@@ -34,6 +35,10 @@
 // Failure policy: the guide, the route line and the router fail open (a warning, the prompt and
 // the tool go on). Guards and rules.json fail toward blocking (a guard that does not run, or a
 // rules.json that cannot be read, blocks the tool call).
+// OPENCODE_CONFIG_DIR set but empty: OpenCode uses the empty value (?? in S/util/src/global.ts:79;
+// an empty path is the current folder), so devkit cannot know its root. The plugin warns once,
+// skips the guide and the route line (fail open) and blocks every tool call, because its rules
+// and guards cannot be read (fail toward blocking). install.py and rules.py stop on it too.
 import { spawn } from "node:child_process"
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
@@ -52,11 +57,39 @@ const NATIVE_SUBAGENTS = new Set(["general", "explore"])
 // _OC_PLUGIN_ACTIONS in core/hooks/rules.py.
 export const COVERED_TOOLS = Object.freeze(new Set(["shell", "read", "write", "edit", "patch", "grep", "glob"]))
 
+// Keep the text in sync with OPENCODE_EMPTY_CONFIG_DIR in core/hooks/devkitlib.py.
+export const OPENCODE_EMPTY_CONFIG_DIR =
+  "OPENCODE_CONFIG_DIR is set but empty. OpenCode uses an empty value as its config folder " +
+  "(an empty path is the current folder); devkit cannot follow that safely. Unset " +
+  "OPENCODE_CONFIG_DIR or set it to a folder."
+
+/** The OpenCode config folder: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else
+ * ~/.config/opencode. Throws when OPENCODE_CONFIG_DIR is set but empty. */
+export function opencodeConfigDir(env = process.env) {
+  if (env.OPENCODE_CONFIG_DIR === "") throw new Error(OPENCODE_EMPTY_CONFIG_DIR)
+  return env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "opencode")
+}
+
 export function devkitRoot(env = process.env) {
-  const config =
-    env.OPENCODE_CONFIG_DIR ||
-    join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "opencode")
-  return join(config, "devkit")
+  return join(opencodeConfigDir(env), "devkit")
+}
+
+/** The hooks of a plugin that cannot find its devkit root: no guide, no route line, and every
+ * tool call is blocked (the rules and guards cannot be read). */
+async function rootlessSetup(ctx, why, warn) {
+  const message = `devkit: ${why} devkit skips the guide and the route line and blocks every tool call.`
+  warn(message)
+  await ctx.tool.hook("execute.before", async () => {
+    throw new Error(message)
+  })
+  if (typeof ctx?.permission?.hook === "function") {
+    await ctx.permission.hook("evaluate", (e) => {
+      if (!e) return
+      e.effect = "deny"
+      e.message = message
+    })
+  }
+  return () => {}
 }
 
 /** Run a command, give it `input` on stdin. Never rejects: {code, stdout, stderr, error?}. */
@@ -1231,10 +1264,17 @@ export function createPlugin(options = {}) {
     id: "devkit",
     setup: async (ctx) => {
       const env = options.env ?? process.env
-      const root = options.root ?? devkitRoot(env)
+      const warn = options.warn ?? ((message) => console.error(message))
+      let root = options.root
+      if (root === undefined) {
+        try {
+          root = devkitRoot(env)
+        } catch (error) {
+          return rootlessSetup(ctx, String(error?.message ?? error), warn)
+        }
+      }
       const python = options.python ?? env.DEVKIT_PYTHON ?? "python3"
       const run = options.run ?? runCommand
-      const warn = options.warn ?? ((message) => console.error(message))
       const directory = localDirectory(options.directory ?? ctx?.location?.directory ?? process.cwd())
       const rulesPath = join(root, "rules.json")
       const hook = (script) => [join(root, "hooks", script), "--harness", "opencode"]

@@ -8,7 +8,9 @@ Logs that it reads (read only; it never writes):
 - claude: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<encoded cwd>/<session>.jsonl`; subagent logs in
   `<session>/subagents/agent-*.jsonl` with `agent-*.meta.json` (`agentType`, `description`).
   Usage: token counts of the assistant messages (each API message once).
-- kiro: `<KIRO_HOME or ~/.kiro>/sessions/<sha256(cwd)[:16]>/sess_<id>/messages.jsonl`; subagent logs
+- kiro: `<KIRO_HOME or ~/.kiro>/sessions/<sha256(launch cwd)[:16]>/sess_<id>/messages.jsonl`; a
+  project's sessions are the bucket of `--cwd` plus every session whose `session.json`
+  `workspacePaths` is inside the project (a subfolder or any worktree); subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
   Usage: credits from `usage_summary` (Kiro has no token counts). A subagent log is matched
   to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
@@ -67,6 +69,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import urllib.parse
 
@@ -361,13 +364,61 @@ def _kiro_subagents(path, max_chars):
     return out
 
 
+def _project_roots(cwd):
+    """The roots of the project that contains cwd: every worktree of its repository (main
+    checkout first), or [cwd] when cwd is not in a git repository."""
+    roots, at = [], cwd
+    while at and not os.path.isdir(at) and os.path.dirname(at) != at:
+        at = os.path.dirname(at)                   # git needs an existing folder
+    try:
+        out = subprocess.run(["git", "-C", at or cwd, "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True, timeout=3)
+        if out.returncode == 0:
+            roots = [os.path.realpath(line[len("worktree "):])
+                     for line in out.stdout.splitlines() if line.startswith("worktree ")]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return roots or [cwd]
+
+
+def _inside(path, roots):
+    return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+
+def _kiro_workspaces(session_dir):
+    """`workspacePaths` of session.json (the launch folder; Kiro V3 schema 1.0.0,
+    https://github.com/rimio-ai/rimz/blob/main/docs/externals/agent-adapter/kiro-reference.md),
+    or []."""
+    try:
+        with open(os.path.join(session_dir, "session.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    paths = data.get("workspacePaths") if isinstance(data, dict) else None
+    return [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
+
+
 def _find_kiro(cwd):
+    """Kiro hashes the LAUNCH folder (kiro-cli 3.9.0): a session started in a subfolder or a
+    worktree of the project is in another bucket. So: the bucket of cwd, plus every session
+    whose session.json workspace path is inside the project (any of its worktrees)."""
     root = os.path.join(kiro_home(), "sessions")
-    folders = ([os.path.join(root, hashlib.sha256(cwd.encode("utf-8")).hexdigest()[:16])]
-               if cwd is not None else glob.glob(os.path.join(root, "*")))
+    if cwd is None:
+        folders = glob.glob(os.path.join(root, "*"))
+    else:
+        folders = [os.path.join(root, hashlib.sha256(cwd.encode("utf-8")).hexdigest()[:16])]
     paths = []
     for d in folders:
         paths += glob.glob(os.path.join(d, "sess_*", "messages.jsonl"))
+    if cwd is not None:
+        roots = [os.path.realpath(r) for r in _project_roots(cwd)] + [cwd]
+        seen = set(paths)
+        for p in glob.glob(os.path.join(root, "*", "sess_*", "messages.jsonl")):
+            if p in seen:
+                continue
+            ws = _kiro_workspaces(os.path.dirname(p))
+            if any(_inside(w, roots) or _inside(os.path.realpath(w), roots) for w in ws):
+                paths.append(p)
     return paths, lambda p: os.path.basename(os.path.dirname(p))
 
 

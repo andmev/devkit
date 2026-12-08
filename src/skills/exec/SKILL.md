@@ -224,7 +224,7 @@ First check where the session is:
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Copy the project's permission rules here too: `main_tree=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`; if `$main_tree/.claude/settings.local.json` exists and `.claude/settings.local.json` of this worktree is missing or older (`[ "$main_tree/.claude/settings.local.json" -nt .claude/settings.local.json ]`), run `mkdir -p .claude` and `cp "$main_tree/.claude/settings.local.json" .claude/`. This only reads the main checkout. Go to Step 3.
 {{end}}
 {{if:kiro}}
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. The project's permission rules already apply here: the devkit hook `project_rules_hook.py` checks them before each tool call in every folder and worktree of the project. Go to Step 3.
 {{end}}
 {{if:opencode}}
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (the devkit plugin keeps OpenCode project rules per checkout path, in `~/.config/opencode/devkit/rules.json`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness opencode --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
@@ -244,10 +244,9 @@ First check where the session is:
    gitignore keeps it out of git).
 {{end}}
 {{if:kiro}}
-   Kiro CLI keeps project rules per workspace path. This session keeps its workspace, so its
-   rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
-   that starts there:
-   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+   The project's permission rules need no copy for the new worktree: the devkit hook
+   `project_rules_hook.py` checks them before each tool call in every folder and worktree of
+   the project.
 {{end}}
 {{if:opencode}}
    The devkit plugin keeps OpenCode project rules per checkout path. Apply them to the new
@@ -394,6 +393,8 @@ When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` 
 
 ### Step 9. Stats summary
 
+Always run this step before Step 10, also when the push or the PR will fail. Step 10 does not decide whether this step runs.
+
 Spawn one {{agent_tool}} call with `{{subagent_param}}: "{{worker}}"`, `{{subagent_label}}: "Stats"`, and the prompt from `prompts/stats.md`. Replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH` in the resolved content.
 
 {{if:claude}}
@@ -412,7 +413,7 @@ The stats agent reads this session's main log + subagent logs through the sessio
 
 Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
 
-The stats are a report, never a gate. This step is best-effort — if the stats agent fails or the session log path can't be resolved, report the failure but do not block completion.
+The stats are a report, not a gate. If the stats agent fails or it cannot find the session logs, record "stats failed: <reason>" and continue with Step 10. Step 11 shows the stats or this failure line.
 
 ### Step 10. Push, PR and CI
 
@@ -491,7 +492,7 @@ With the work rules, this report is the only place for the decisions, deviations
 
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
 - **Report the backlog items** this run added in `<store>/backlog/` (one line each, absolute path and title), or "no backlog items added".
-- With the work rules, also show the Stats report from Step 9 here (it is not in the PR).
+- Show the Stats report from Step 9 here, or "stats failed: <reason>". Do this also when the push or the PR failed. With the work rules, this is the only place for the stats (they are not in the PR).
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
 - Report the progress file path (`<store>/runs/progress-<plan-name>.txt`).
 - Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to <store>/plans/completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero

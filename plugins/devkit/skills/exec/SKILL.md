@@ -304,13 +304,15 @@ When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` 
 
 ### Step 9. Stats summary
 
+Always run this step before Step 10, also when the push or the PR will fail. Step 10 does not decide whether this step runs.
+
 Spawn one Agent tool call with `subagent_type: "general-purpose"`, `description: "Stats"`, and the prompt from `prompts/stats.md`. Replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH` in the resolved content.
 
 The stats agent reads this session's main log + subagent logs from `~/.claude/projects/<cwd-encoded>/`, aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 
 Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
 
-The stats are a report, never a gate. This step is best-effort — if the stats agent fails or the session log path can't be resolved, report the failure but do not block completion.
+The stats are a report, not a gate. If the stats agent fails or it cannot find the session logs, record "stats failed: <reason>" and continue with Step 10. Step 11 shows the stats or this failure line.
 
 ### Step 10. Push, PR and CI
 
@@ -374,7 +376,7 @@ With the work rules, this report is the only place for the decisions, deviations
 
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
 - **Report the backlog items** this run added in `<store>/backlog/` (one line each, absolute path and title), or "no backlog items added".
-- With the work rules, also show the Stats report from Step 9 here (it is not in the PR).
+- Show the Stats report from Step 9 here, or "stats failed: <reason>". Do this also when the push or the PR failed. With the work rules, this is the only place for the stats (they are not in the PR).
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
 - Report the progress file path (`<store>/runs/progress-<plan-name>.txt`).
 - Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to <store>/plans/completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero

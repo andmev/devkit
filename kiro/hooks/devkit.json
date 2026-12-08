@@ -12,6 +12,12 @@
       "trigger": "UserPromptSubmit",
       "action": { "type": "command", "command": "python3 \"${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/jev_prompt.py\" --harness kiro" },
       "timeout": 5
+    },
+    {
+      "name": "devkit-project-rules",
+      "trigger": "PreToolUse",
+      "action": { "type": "command", "command": "python3 \"${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/project_rules_hook.py\" --harness kiro" },
+      "timeout": 10
     }
   ]
 }

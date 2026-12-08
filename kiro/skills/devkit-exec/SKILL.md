@@ -170,7 +170,7 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. The project's permission rules already apply here: the devkit hook `project_rules_hook.py` checks them before each tool call in every folder and worktree of the project. Go to Step 3.
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
@@ -179,10 +179,9 @@ First check where the session is:
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
-   Kiro CLI keeps project rules per workspace path. This session keeps its workspace, so its
-   rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
-   that starts there:
-   `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+   The project's permission rules need no copy for the new worktree: the devkit hook
+   `project_rules_hook.py` checks them before each tool call in every folder and worktree of
+   the project.
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard** — Kiro CLI has no worktree tool, so run the guard now. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then enter the new worktree: start every shell command with `cd "<worktree>" &&`, and capture its absolute path as `worktree_path`. Never edit files or run git in the main checkout.
 6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.
@@ -316,6 +315,8 @@ When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` 
 
 ### Step 9. Stats summary
 
+Always run this step before Step 10, also when the push or the PR will fail. Step 10 does not decide whether this step runs.
+
 Spawn one invoke_sub_agent tool call with `name: "devkit-worker"`, `explanation: "Stats"`, and the prompt from `prompts/stats.md`. Replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH` in the resolved content.
 
 Also replace `SESSION_CWD` with `session_cwd` from Step 2, `SESSION_ID` with `session_id` from Step 2 (empty if unknown) and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
@@ -324,7 +325,7 @@ The stats agent reads this session's main log + sub-agent logs through the sessi
 
 Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
 
-The stats are a report, never a gate. This step is best-effort — if the stats agent fails or the session log path can't be resolved, report the failure but do not block completion.
+The stats are a report, not a gate. If the stats agent fails or it cannot find the session logs, record "stats failed: <reason>" and continue with Step 10. Step 11 shows the stats or this failure line.
 
 ### Step 10. Push, PR and CI
 
@@ -388,7 +389,7 @@ With the work rules, this report is the only place for the decisions, deviations
 
 - **Report autonomous decisions and deviations to the user.** The run had no human to answer questions, so subagents decided judgment calls themselves and logged them. Collect every such entry from the progress file — `grep -E '^(\[[^]]*\] )?\[(decision|deviation)\]' <progress-file>` — and present them in a dedicated section titled **"Decisions made autonomously / Deviations from the plan"**, one bullet per entry with its stated reason, so the user learns every question the run answered on its own and why. If there are none, state "no autonomous decisions or deviations were logged."
 - **Report the backlog items** this run added in `<store>/backlog/` (one line each, absolute path and title), or "no backlog items added".
-- With the work rules, also show the Stats report from Step 9 here (it is not in the PR).
+- Show the Stats report from Step 9 here, or "stats failed: <reason>". Do this also when the push or the PR failed. With the work rules, this is the only place for the stats (they are not in the PR).
 - Report `worktree_path` (when Step 2 created one), the branch `<name>`, the PR URL and the CI result.
 - Report the progress file path (`<store>/runs/progress-<plan-name>.txt`).
 - Report the final line "All N tasks completed, reviews done, PR <url>, CI <green | none | failing | unknown>". Append ", plan moved to <store>/plans/completed/" ONLY when move-plan.sh actually moved the file (it printed `moved plan to ...`); omit the suffix when the move was a no-op (already under `completed/` or missing) or exited non-zero
