@@ -1351,6 +1351,13 @@ def _kiro_wanted(records: list, scope: str) -> list:
             SKIPPED.append((scope, rec["kind"], rec["match"]))
             continue
         wanted.append((conv[0], conv[1], rec["kind"]))
+        # Claude Code: "A Read deny rule also blocks the Edit and Write tools on the same
+        # path" (https://code.claude.com/docs/en/permissions#read-and-edit). Kiro writes use
+        # fs_write, so a path-scoped Read deny also gets an fs_write deny. A bare Read deny
+        # only removes the Read tool, and Read ask rules do not cover writes.
+        if (rec["kind"] == "deny" and conv[0] == "fs_read" and conv[1] is not None
+                and rec["match"].strip().startswith("Read(")):
+            wanted.append(("fs_write", conv[1], "deny"))
     return wanted
 
 

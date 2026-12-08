@@ -20,7 +20,12 @@ These values are fixed:
 - task retries: 1
 - external review iterations: 10
 - plans directory: `<store>/plans/` (see "Store")
+{{if:claude}}
 - subagent model: {{harness_name}} default. Do not pass `model` on {{agent_calls}}.
+{{end}}
+{{if:kiro}}
+- subagent model: the static `model` of the `{{worker}}` agent file (the build sets it; `invoke_sub_agent` has no model field). Do not pass `model` on {{agent_calls}}.
+{{end}}
 - external reviewer: codex CLI through `run-external-review.sh` (reasoning effort `high`)
 
 Subagents run in the permission mode of this session. Do not pass `mode` on {{agent_calls}}.
@@ -167,7 +172,7 @@ Determine the default branch: use the `base branch:` line of `<store>/project.md
 Always run the plan in a git worktree. Do not ask the user. Never change the main checkout.
 
 {{if:kiro}}
-Before any other command of this step, record the folder where this Kiro CLI session started: `session_cwd=$(pwd)` (a plain `pwd`, no `cd` before it). Kiro CLI keeps the session logs under a hash of this folder, and the stats step of Step 9 needs it.
+Before any other command of this step, record the folder where this Kiro CLI session started: `session_cwd=$(pwd)` (a plain `pwd`, no `cd` before it). Kiro CLI keeps the session logs under a hash of this folder, and the stats step of Step 9 needs it. Also record `session_id`: the value of the `devkit session id:` line that the devkit session hook put into your context at the session start (for example `sess_084a22a5-...`). If there is no such line, `session_id` is empty.
 
 {{end}}
 First check where the session is:
@@ -341,7 +346,7 @@ Spawn one {{agent_tool}} call with `{{subagent_param}}: "{{worker}}"`, `{{subage
 The stats agent reads this session's main log + subagent logs from `~/.claude/projects/<cwd-encoded>/`, aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 {{end}}
 {{if:kiro}}
-Also replace `SESSION_CWD` with `session_cwd` from Step 2 and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
+Also replace `SESSION_CWD` with `session_cwd` from Step 2, `SESSION_ID` with `session_id` from Step 2 (empty if unknown) and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
 
 The stats agent reads this session's main log + sub-agent logs through the session reader (`sessions.py --harness kiro`; Kiro CLI keeps them in `~/.kiro/sessions/`), aggregates per-phase credit/duration/tool-use counts (Kiro logs have credits, no tokens), runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 {{end}}
@@ -435,7 +440,12 @@ With the work rules, this report is the only place for the decisions, deviations
 - A finding that blocks the task or stops a full implementation: fix it. A finding about unrelated code (not part of the task): do not fix it; record it in `<store>/backlog/` (one file per item, front matter `worth`/`where`/`added`; never in the repository, no commit) and list it in the final report
 - NEVER summarize or filter agent findings — pass the full output to the fixer agent verbatim
 - All `{{subagent_param}}` values must be `{{worker}}`
+{{if:claude}}
 - {{agent_calls}} pass neither `mode` nor `model` — subagents run in the session's permission mode on {{harness_name}}'s default model
+{{end}}
+{{if:kiro}}
+- {{agent_calls}} pass neither `mode` nor `model` — subagents run in the session's permission mode on the static model of the `{{worker}}` agent file
+{{end}}
 - After reading a prompt file, substitute all placeholders before passing to subagent (see Placeholder Substitution)
 - Ask about `ci:` and `dev site:` only when a step needs them and `<store>/project.md` does not have them with a value (see "Project settings")
 - Never write devkit files (plan, progress, backlog, notes, settings) into the repository or the worktree, and never commit them. The branch has only code commits. Commit messages follow the project's style and have no devkit notes

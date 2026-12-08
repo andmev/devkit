@@ -40,6 +40,14 @@ class SessionGuideTest(unittest.TestCase):
         self.assertIn(os.path.join(os.path.dirname(HOOKS), "hooks", "devkitlib.py"), out)
         self.assertNotIn("Project rules", out)
 
+    def test_session_id_only_for_kiro(self):
+        d = self.project()
+        ev = io.StringIO(json.dumps({"cwd": d, "session_id": "sess_1"}))
+        self.assertNotIn("session id", self.run_main(ev))                  # Claude: unchanged
+        with mock.patch.object(session_guide.sys, "argv", ["session_guide.py", "--harness", "kiro"]):
+            out = self.run_main(io.StringIO(json.dumps({"cwd": d, "session_id": "sess_1"})))
+        self.assertIn("devkit project folder: %s\ndevkit session id: sess_1\n" % self.folder, out)
+
     def test_prints_rules(self):
         d = self.project(rules="# Rules\n\n- 2026-12-08: run only targeted tests.\n")
         out = self.run_main(io.StringIO(json.dumps({"cwd": d})))

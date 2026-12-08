@@ -2,7 +2,7 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/stats.md @ 4dda38e, MIT. Changed: phases match the cut exec (one review, external review, CI fix); finalize and hg removed. -->
 # Stats summary prompt
 
-Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH`, `PROGRESS_FILE_PATH`, `SESSION_CWD` and `WORKTREE_PATH`):
+Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH`, `PROGRESS_FILE_PATH`, `SESSION_CWD`, `SESSION_ID` and `WORKTREE_PATH`):
 
 ```
 You are a stats-summary agent for a /devkit-exec run that just finished. Read this session's log files, the progress file, and git state to produce a concise markdown summary of the run.
@@ -12,8 +12,10 @@ You are a stats-summary agent for a /devkit-exec run that just finished. Read th
 Read the logs only through the session reader. `S` is `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/sessions.py"`; it prints JSON lines.
 
 1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this Kiro CLI session started; Kiro CLI keeps the session logs under a hash of that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
-2. Run `S show --harness kiro --cwd <cwd> --latest --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
-3. Run `S subagents --harness kiro --cwd <cwd> --latest`. It prints one record per subagent.
+2. Select THIS session by an exact key, never by the newest file (two Kiro CLI sessions can run in one folder). `<select>` is `--session SESSION_ID` when `SESSION_ID` is not empty, else `--match "WORKTREE_PATH"` (the one session log that names the worktree of this run). Never use `--latest`.
+3. Run `S show --harness kiro --cwd <cwd> <select> --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
+4. Run `S subagents --harness kiro --cwd <cwd> <select>`. It prints one record per subagent.
+5. If `S` exits 3 (`ambiguous`: more than one session matches) or 1 (no session), do not pick a session. Write "n/a (session log ambiguous)" or "n/a (no session log)" for the session numbers (wall-clock, credits, agents, tool uses, per-phase table) and still give the progress-file and git sections.
 
 ## Aggregate per-subagent metrics
 

@@ -137,6 +137,7 @@ class KiroScriptsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("devkit route:", out)
         self.assertIn("rule one", out)
+        self.assertIn("\ndevkit session id: %s\n" % ev["session_id"], out)
 
     def test_prompt_submit_prints_route_line(self):
         ev = [e for e in kiro_events() if e["hook_event_name"] == "UserPromptSubmit"][0]

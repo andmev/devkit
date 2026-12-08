@@ -350,6 +350,39 @@ class Cli(Base):
         self.assertEqual(out, "")
         self.assertTrue(err)
 
+    def test_show_by_session_id(self):
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD,
+                                    "--session", "sess_nousage", "--prompts-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_id"], "sess_nousage")    # not the newest
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", "/other",
+                                    "--session", "sess_nousage")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "sess_nousage"))
+        code, out, err = self.run_cli("subagents", "--harness", "kiro", "--cwd", CWD,
+                                      "--session", "sess_missing")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("sess_missing", err)
+
+    def test_match_picks_the_one_session_or_reports_ambiguous(self):
+        ws = os.path.dirname(os.path.dirname(self.kpath))
+        marker = "/wt/run-a"
+        with open(os.path.join(ws, "sess_nousage", "messages.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "m", "timestamp": "2026-12-08T00:00:00Z",
+                                "payload": {"type": "user", "content": "cd %s" % marker}}) + "\n")
+        os.utime(os.path.join(ws, "sess_nousage", "messages.jsonl"), (1000, 1000))
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD,
+                                    "--match", marker, "--prompts-only")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "sess_nousage"))
+        with open(self.kpath, "a", encoding="utf-8") as f:              # a second run names it too
+            f.write(json.dumps({"id": "n", "timestamp": "2026-12-08T00:00:01Z",
+                                "payload": {"type": "user", "content": "cd %s" % marker}}) + "\n")
+        for cmd in ("show", "subagents"):
+            code, out, err = self.run_cli(cmd, "--harness", "kiro", "--cwd", CWD, "--match", marker)
+            self.assertEqual((code, out), (3, ""), cmd)
+            self.assertIn("ambiguous", err)
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD, "--match", "nowhere")
+        self.assertEqual((code, out), (1, ""))
+
     def test_bad_harness_exits_2(self):
         with self.assertRaises(SystemExit) as cm, redirect_stderr(io.StringIO()):
             sessions.main(["list", "--harness", "nope", "--cwd", CWD])

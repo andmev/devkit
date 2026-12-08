@@ -33,10 +33,17 @@ Reply and result texts longer than REPLY_CHARS (4,000) are cut and end with
 
 CLI (skills run python3 "<devkit root>/hooks/sessions.py" <command>); output is JSON lines:
     list      --harness H [--cwd DIR] [--limit N]    sessions of a project, newest first
-    show      --harness H (--latest [--cwd DIR] | --file PATH) [--prompts-only] [--max-chars N]
-    subagents --harness H (--latest [--cwd DIR] | --file PATH)   one line per subagent
+    show      --harness H SELECT [--prompts-only] [--max-chars N]
+    subagents --harness H SELECT                    one line per subagent
+SELECT is one of:
+    --latest [--cwd DIR]       the newest session log by modification time
+    --session ID [--cwd DIR]   the session with this exact ID (Kiro: sess_<uuid>, the
+                               session_id of a hook event); other projects too if not in DIR
+    --match TEXT [--cwd DIR]   the one session log that contains TEXT (for example the
+                               worktree path of a run); two or more give "ambiguous"
+    --file PATH                this log file
 `--cwd` defaults to the current folder. Exit 0: done. Exit 1: no session or file not readable.
-Exit 2: bad arguments.
+Exit 2: bad arguments. Exit 3: ambiguous (--match found more than one session).
 
 Python 3.9, standard library only.
 """
@@ -383,14 +390,41 @@ def _emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
+AMBIGUOUS = 3
+
+
+def _contains(path, text):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return any(text in line for line in f)
+    except OSError:
+        return False
+
+
 def _resolve(args):
-    """The session log path from --file or --latest. None (and a message) if not found."""
+    """The session log path from --file, --session, --match or --latest, or an exit code
+    (int) after a message on stderr: 1 not found, AMBIGUOUS for more than one --match."""
     if args.file:
         return args.file
     found = find_sessions(args.harness, args.cwd)
+    if args.session:
+        rows = [r for r in found if r["session_id"] == args.session] or \
+            [r for r in find_sessions(args.harness) if r["session_id"] == args.session]
+        if not rows:
+            sys.stderr.write("no %s session with ID %s\n" % (args.harness, args.session))
+            return 1
+        return rows[0]["path"]
+    if args.match:
+        rows = [r for r in found if _contains(r["path"], args.match)]
+        if len(rows) > 1:
+            sys.stderr.write("ambiguous: %d %s sessions in %s contain %r: %s\n" % (
+                len(rows), args.harness, args.cwd, args.match,
+                ", ".join(r["session_id"] for r in rows)))
+            return AMBIGUOUS
+        found = rows
     if not found:
         sys.stderr.write("no %s session found for %s\n" % (args.harness, args.cwd))
-        return None
+        return 1
     return found[0]["path"]
 
 
@@ -406,6 +440,8 @@ def main(argv=None):
         else:
             group = p.add_mutually_exclusive_group(required=True)
             group.add_argument("--latest", action="store_true")
+            group.add_argument("--session")
+            group.add_argument("--match")
             group.add_argument("--file")
             p.add_argument("--max-chars", type=int, default=MAX_CHARS)
         if name == "show":
@@ -417,8 +453,8 @@ def main(argv=None):
             _emit(row)
         return 0
     path = _resolve(args)
-    if path is None:
-        return 1
+    if isinstance(path, int):
+        return path
     try:
         if args.command == "show":
             rec = read_session(args.harness, path, args.max_chars)

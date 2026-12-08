@@ -7,7 +7,7 @@ Claude Code and Kiro CLI add the plain stdout of a SessionStart hook to the agen
 agent how to use the "devkit route:" line that jev_prompt.py prints for each prompt (D28,
 D31). In the guide, the devkit root token of the harness (the Claude plugin root variable or
 the Kiro devkit folder expression) becomes the real folder, and a last line gives the project
-folder in the devkit store. The rules are
+folder in the devkit store (Kiro: also the session ID). The rules are
 the dated lessons of this project; they are in the devkit store, not in the repository.
 The output stays under MAX_CHARS: the hook output has a cap of 10000 characters.
 No network. All errors are silent; the hook always exits 0.
@@ -60,6 +60,11 @@ def main() -> None:
     text = ROOT_TOKEN.sub(lambda m: PLUGIN_ROOT, read(GUIDE))
     if text:
         text += "\n\ndevkit project folder: %s" % folder
+        sid = event.get("session_id")
+        if harness == "kiro" and isinstance(sid, str) and sid:
+            # Kiro: hooks get the session ID, the agent does not; exec stats need it to pick
+            # this session's log (sessions.py --session), not the newest one.
+            text += "\ndevkit session id: %s" % sid
     text = text[:MAX_CHARS]
     rules = rules_part(folder, MAX_CHARS - len(text) - 4)   # "\n\n" between, "\n" at the end, total < MAX_CHARS
     out = "\n\n".join(p for p in (text, rules) if p)

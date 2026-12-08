@@ -698,6 +698,20 @@ class KiroTranslateTest(unittest.TestCase):
         self.assertEqual(t("mcp__srv__tool"), ("mcp", ["srv/tool"]))
         self.assertEqual(t("mcp__srv"), ("mcp", ["srv/*"]))
 
+    def test_read_deny_also_denies_writes(self):
+        # Claude Code: a Read deny also blocks Edit and Write on the same path
+        # (https://code.claude.com/docs/en/permissions#read-and-edit); Kiro writes use fs_write.
+        w = lambda kind, rule: rules._kiro_wanted([{"kind": kind, "match": rule}], "test")
+        self.assertEqual(w("deny", "Read(/.env*)"),
+                         [("fs_read", [".env*"], "deny"), ("fs_write", [".env*"], "deny")])
+        self.assertEqual(w("deny", "Read(~/.ssh/**)"),
+                         [("fs_read", ["~/.ssh/**"], "deny"), ("fs_write", ["~/.ssh/**"], "deny")])
+        self.assertEqual(w("deny", "Read"), [("fs_read", None, "deny")])    # bare: Read tool only
+        self.assertEqual(w("ask", "Read(/.env*)"), [("fs_read", [".env*"], "ask")])
+        self.assertEqual(w("deny", "Edit(/src/**)"), [("fs_write", ["src/**"], "deny")])
+        self.assertEqual(w("deny", "Write(/src/**)"), [("fs_write", ["src/**"], "deny")])
+        self.assertEqual(w("allow", "Read(/.env*)"), [])
+
     def test_no_kiro_form(self):
         for rule in ("Agent(Explore)", "Skill(plan)", "Bash(", "Foo(x)", "", "Read(a)(b)"):
             with self.subTest(rule=rule):
@@ -823,7 +837,8 @@ class KiroProjectTest(KiroBase):
             '  - capability: shell\n    match: ["git push * develop*", "git push * HEAD:develop*", '
             '"gh pr merge*"]\n    effect: deny\n'
             '  - capability: fs_read\n    match: [".env*", "**/.env*"]\n    effect: deny\n'
-            '  - capability: fs_write\n    match: [".claude/settings.local.json"]\n    effect: deny\n'
+            '  - capability: fs_write\n    match: [".env*", "**/.env*", '
+            '".claude/settings.local.json"]\n    effect: deny\n'
             '  - capability: shell\n    match: ["git reset --hard*"]\n    effect: ask\n'))
         self.assertFalse(os.path.exists(os.path.join(repo, ".kiro")))     # nothing in the repo
         self.assertFalse(os.path.exists(os.path.join(repo, ".claude")))
