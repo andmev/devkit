@@ -1,0 +1,290 @@
+"""tools/install.py --harness kiro: copy and --dev install, idempotency, uninstall, foreign paths.
+
+Every test runs install.py in a subprocess with a temporary HOME and KIRO_HOME (and no
+DEVKIT_HOME), so nothing touches the real ~/.kiro or ~/.devkit. Python 3.9 compatible.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+INSTALL = os.path.join(REPO, "tools", "install.py")
+KIRO_SRC = os.path.join(REPO, "kiro")
+SKILLS = sorted(n for n in os.listdir(os.path.join(KIRO_SRC, "skills")) if not n.startswith("."))
+AGENTS = sorted(n for n in os.listdir(os.path.join(KIRO_SRC, "agents")) if n.endswith(".json"))
+
+
+def tree(root):
+    """Map of relative path -> ('link', target) | ('file', bytes) | ('dir',) under root."""
+    out = {}
+    for base, dirs, files in os.walk(root):
+        for name in dirs + files:
+            p = os.path.join(base, name)
+            rel = os.path.relpath(p, root)
+            if os.path.islink(p):
+                out[rel] = ("link", os.readlink(p))
+            elif os.path.isdir(p):
+                out[rel] = ("dir",)
+            else:
+                with open(p, "rb") as f:
+                    out[rel] = ("file", f.read())
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(base, d))]
+    return out
+
+
+class InstallTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devkit-install-")
+        self.home = os.path.join(self.tmp, "home")
+        self.kiro = os.path.join(self.tmp, "kiro-home")
+        os.makedirs(self.home)
+        self.env = dict(os.environ, HOME=self.home, KIRO_HOME=self.kiro)
+        self.env.pop("DEVKIT_HOME", None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_install(self, *args, env=None):
+        return subprocess.run([sys.executable, INSTALL, "--harness", "kiro"] + list(args),
+                              env=env or self.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=60)
+
+    def ok(self, *args, env=None):
+        r = self.run_install(*args, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def k(self, *parts):
+        return os.path.join(self.kiro, *parts)
+
+    def write_global_rules(self, text):
+        d = os.path.join(self.home, ".devkit", "rules")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "global.md"), "w") as f:
+            f.write(text)
+
+    # ---- copy install ----------------------------------------------------------
+
+    def test_install_puts_parts_into_kiro_global_folders(self):
+        self.ok()
+        for name in SKILLS:
+            self.assertTrue(os.path.isfile(self.k("skills", name, "SKILL.md")), name)
+            self.assertFalse(os.path.islink(self.k("skills", name)))
+        for name in AGENTS:
+            self.assertTrue(os.path.isfile(self.k("agents", name)), name)
+        self.assertTrue(os.path.isfile(self.k("hooks", "devkit.json")))
+        self.assertTrue(os.path.isfile(self.k("devkit", "hooks", "session_guide.py")))
+        self.assertTrue(os.path.isfile(self.k("devkit", "hooks", "rules.py")))
+        self.assertTrue(os.path.isfile(self.k("devkit", "references", "routing.md")))
+        self.assertFalse(os.path.exists(self.k("devkit", "hooks", "__pycache__")))
+        with open(self.k("hooks", "devkit.json")) as f:
+            self.assertEqual(json.load(f)["version"], "v1")
+        scripts = self.k("skills", "devkit-exec", "scripts", "stage-and-commit.sh")
+        self.assertTrue(os.access(scripts, os.X_OK))
+
+    def test_manifest_lists_owned_paths(self):
+        self.ok()
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            m = json.load(f)
+        self.assertEqual(m["harness"], "kiro")
+        self.assertEqual(m["mode"], "copy")
+        paths = set(m["paths"])
+        self.assertIn("hooks/devkit.json", paths)
+        self.assertIn("devkit/hooks", paths)
+        self.assertIn("devkit/references", paths)
+        for name in SKILLS:
+            self.assertIn("skills/" + name, paths)
+        for name in AGENTS:
+            self.assertIn("agents/" + name, paths)
+
+    def test_kiro_home_defaults_to_home_dot_kiro(self):
+        env = dict(self.env)
+        env.pop("KIRO_HOME")
+        self.ok(env=env)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, ".kiro", "hooks", "devkit.json")))
+        self.assertFalse(os.path.exists(self.kiro))
+
+    def test_no_global_rules_no_rule_files(self):
+        self.ok()
+        self.assertFalse(os.path.exists(self.k("settings", "permissions.yaml")))
+        self.assertFalse(os.path.exists(self.k("steering")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".devkit")))
+
+    def test_install_applies_global_rules(self):
+        self.write_global_rules(
+            "# devkit global rules\n\n## Permissions\n\n"
+            "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n\n"
+            "## Guards\n\n## Lines\n\n- Use short sentences.\n")
+        r = self.ok()
+        with open(self.k("settings", "permissions.yaml")) as f:
+            self.assertIn("rm -rf *", f.read())
+        with open(self.k("steering", "devkit-rules.md")) as f:
+            self.assertIn("Use short sentences.", f.read())
+        self.assertIn("permissions.yaml", r.stdout)
+
+    # ---- dev install -------------------------------------------------------------
+
+    def test_dev_makes_symlinks_into_checkout(self):
+        self.ok("--dev")
+        cases = [("skills", SKILLS[0]), ("agents", AGENTS[0])]
+        for folder, name in cases:
+            p = self.k(folder, name)
+            self.assertTrue(os.path.islink(p), p)
+            self.assertEqual(os.path.realpath(p),
+                             os.path.realpath(os.path.join(KIRO_SRC, folder, name)))
+        self.assertEqual(os.path.realpath(self.k("devkit", "hooks")),
+                         os.path.realpath(os.path.join(KIRO_SRC, "hooks")))
+        self.assertEqual(os.path.realpath(self.k("hooks", "devkit.json")),
+                         os.path.realpath(os.path.join(KIRO_SRC, "hooks", "devkit.json")))
+        with open(self.k("devkit", "install-manifest.json")) as f:
+            self.assertEqual(json.load(f)["mode"], "dev")
+
+    def test_switch_between_copy_and_dev(self):
+        self.ok("--dev")
+        self.ok()
+        self.assertFalse(os.path.islink(self.k("skills", SKILLS[0])))
+        self.assertTrue(os.path.isfile(self.k("skills", SKILLS[0], "SKILL.md")))
+        self.ok("--dev")
+        self.assertTrue(os.path.islink(self.k("skills", SKILLS[0])))
+        # the checkout was not changed through the old copy
+        self.assertTrue(os.path.isfile(os.path.join(KIRO_SRC, "skills", SKILLS[0], "SKILL.md")))
+
+    # ---- idempotency -------------------------------------------------------------
+
+    def test_second_run_is_idempotent(self):
+        self.ok()
+        before = tree(self.kiro)
+        self.ok()
+        self.assertEqual(tree(self.kiro), before)
+
+    def test_second_dev_run_is_idempotent(self):
+        self.ok("--dev")
+        before = tree(self.kiro)
+        self.ok("--dev")
+        self.assertEqual(tree(self.kiro), before)
+
+    def test_stale_owned_path_is_removed(self):
+        self.ok()
+        man = self.k("devkit", "install-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        os.makedirs(self.k("skills", "devkit-old"))
+        m["paths"].append("skills/devkit-old")
+        with open(man, "w") as f:
+            json.dump(m, f)
+        self.ok()
+        self.assertFalse(os.path.exists(self.k("skills", "devkit-old")))
+
+    # ---- uninstall ---------------------------------------------------------------
+
+    def test_uninstall_removes_only_owned_paths(self):
+        os.makedirs(self.k("skills", "my-skill"))
+        os.makedirs(self.k("agents"))
+        with open(self.k("agents", "mine.json"), "w") as f:
+            f.write("{}")
+        os.makedirs(self.k("hooks"))
+        with open(self.k("hooks", "other.json"), "w") as f:
+            f.write("{}")
+        self.ok()
+        self.ok("--uninstall")
+        for name in SKILLS:
+            self.assertFalse(os.path.lexists(self.k("skills", name)), name)
+        for name in AGENTS:
+            self.assertFalse(os.path.lexists(self.k("agents", name)), name)
+        self.assertFalse(os.path.lexists(self.k("hooks", "devkit.json")))
+        self.assertFalse(os.path.exists(self.k("devkit")))
+        self.assertTrue(os.path.isdir(self.k("skills", "my-skill")))
+        self.assertTrue(os.path.isfile(self.k("agents", "mine.json")))
+        self.assertTrue(os.path.isfile(self.k("hooks", "other.json")))
+
+    def test_uninstall_dev_keeps_checkout(self):
+        self.ok("--dev")
+        self.ok("--uninstall")
+        self.assertFalse(os.path.lexists(self.k("devkit", "hooks")))
+        self.assertTrue(os.path.isfile(os.path.join(KIRO_SRC, "hooks", "devkit.json")))
+        self.assertTrue(os.path.isfile(os.path.join(KIRO_SRC, "skills", SKILLS[0], "SKILL.md")))
+
+    def test_uninstall_keeps_rule_files_and_guards(self):
+        self.ok()
+        os.makedirs(self.k("devkit", "guards"))
+        with open(self.k("devkit", "guards", "g.sh"), "w") as f:
+            f.write("#!/bin/sh\n")
+        self.ok("--uninstall")
+        self.assertTrue(os.path.isfile(self.k("devkit", "guards", "g.sh")))
+        self.assertFalse(os.path.exists(self.k("devkit", "install-manifest.json")))
+
+    def test_uninstall_without_install_is_a_no_op(self):
+        os.makedirs(self.k("skills", "devkit-plan"))
+        r = self.ok("--uninstall")
+        self.assertIn("nothing", r.stdout)
+        self.assertTrue(os.path.isdir(self.k("skills", "devkit-plan")))
+
+    def test_uninstall_ignores_paths_outside_kiro_home(self):
+        self.ok()
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        man = self.k("devkit", "install-manifest.json")
+        with open(man) as f:
+            m = json.load(f)
+        m["paths"] += ["../outside", "/" + outside.lstrip("/")]
+        with open(man, "w") as f:
+            json.dump(m, f)
+        r = self.run_install("--uninstall")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(outside))
+        self.assertTrue(os.path.isfile(self.k("hooks", "devkit.json")))
+
+    # ---- foreign paths -----------------------------------------------------------
+
+    def test_foreign_file_is_not_overwritten(self):
+        os.makedirs(self.k("agents"))
+        foreign = self.k("agents", AGENTS[-1])
+        with open(foreign, "w") as f:
+            f.write("mine")
+        r = self.run_install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(foreign, r.stderr)
+        with open(foreign) as f:
+            self.assertEqual(f.read(), "mine")
+        # no partial install: nothing else was written
+        self.assertEqual(sorted(os.listdir(self.k("agents"))), [AGENTS[-1]])
+        self.assertFalse(os.path.exists(self.k("skills")))
+        self.assertFalse(os.path.exists(self.k("devkit")))
+        self.assertFalse(os.path.exists(self.k("hooks")))
+
+    def test_foreign_dir_is_not_overwritten_on_dev(self):
+        os.makedirs(self.k("skills", "devkit-plan"))
+        r = self.run_install("--dev")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(os.path.isdir(self.k("skills", "devkit-plan")))
+        self.assertFalse(os.path.islink(self.k("skills", "devkit-plan")))
+        self.assertFalse(os.path.exists(self.k("devkit")))
+
+    def test_foreign_path_after_install_stops_rerun(self):
+        self.ok()
+        self.ok("--uninstall")
+        os.makedirs(self.k("hooks"), exist_ok=True)
+        with open(self.k("hooks", "devkit.json"), "w") as f:
+            f.write("{}")
+        r = self.run_install()
+        self.assertNotEqual(r.returncode, 0)
+        with open(self.k("hooks", "devkit.json")) as f:
+            self.assertEqual(f.read(), "{}")
+
+    # ---- arguments ---------------------------------------------------------------
+
+    def test_unknown_harness_fails(self):
+        r = subprocess.run([sys.executable, INSTALL, "--harness", "opencode"], env=self.env,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.kiro))
+
+
+if __name__ == "__main__":
+    unittest.main()
