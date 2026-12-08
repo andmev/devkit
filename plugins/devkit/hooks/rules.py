@@ -1651,9 +1651,19 @@ class KiroRenderer:
 #   Global ask items stay in the config only (the plugin cannot ask).
 # - guards: the plugin runs the script with a Claude-style PreToolUse event (stdin JSON,
 #   devkit tool names) for each tool call that the Claude matcher selects; exit 2 blocks.
+# - permissions and global hold only items of the actions in _OC_PLUGIN_ACTIONS.
 # - No other keys. rules.py refuses a file with another shape and changes nothing.
 
 OPENCODE_SKIPPED = []   # (scope, kind, rule) that has no OpenCode form; plan() resets it
+# (scope, kind, rule) outside the devkit plugin scope (_OC_PLUGIN_ACTIONS); plan() resets it
+OPENCODE_NATIVE_ONLY = []
+# Scope of devkit/rules.json (user decision 2026-12-08): the devkit plugin enforces project and
+# global rules only for the OpenCode tools shell, read, write, edit, patch, grep and glob (the
+# actions below; write and patch use "edit"). Every other tool (webfetch, websearch, subagent,
+# skill, MCP tools) is left to OpenCode's native permissions: a global rule for it goes to the
+# config only, and a project rule for it stays Claude-only (OpenCode has no per-project config).
+# Keep in sync with COVERED_TOOLS in adapters/opencode/devkit.js.
+_OC_PLUGIN_ACTIONS = frozenset({"shell", "read", "edit", "grep", "glob"})
 OPENCODE_RULES_VERSION = 1
 
 # Claude file tools -> the OpenCode action. edit, write and patch share the "edit" action
@@ -1853,6 +1863,14 @@ def opencode_permission(rule: str):
     if tool in _OC_WHOLE and arg is None:
         return [(_OC_WHOLE[tool], "*")]
     return None
+
+
+def _oc_native_only(rec) -> bool:
+    """True for a deny or ask record whose OpenCode form is outside the plugin scope."""
+    if rec["kind"] not in ("deny", "ask"):
+        return False
+    conv = opencode_permission(rec["match"])
+    return conv is not None and any(a not in _OC_PLUGIN_ACTIONS for a, _ in conv)
 
 
 def _opencode_wanted(records: list, scope: str) -> list:
@@ -2381,7 +2399,10 @@ class OpenCodeRenderer:
     def project_changes(self, checkout: str, folder: str, records: list, previous=None) -> list:
         # previous (a setup rerun) is ignored: OpenCode files are add-only.
         key = os.path.realpath(checkout)
-        wanted = _opencode_wanted(records, "project")
+        for rec in records:
+            if _oc_native_only(rec):
+                OPENCODE_NATIVE_ONLY.append(("project", rec["kind"], rec["match"]))
+        wanted = _opencode_wanted([r for r in records if not _oc_native_only(r)], "project")
 
         def update(data):
             proj = data["projects"].get(key, {})
@@ -2418,7 +2439,12 @@ class OpenCodeRenderer:
                 changes.append(Change(path, None if old is None else old.encode("utf-8"),
                                       new.encode("utf-8"),
                                       _backup_path(path) if old is not None else None))
-        denies = [it for it in wanted if it["effect"] == "deny"]
+        for rec in records:
+            if _oc_native_only(rec):
+                OPENCODE_NATIVE_ONLY.append(("global", rec["kind"], rec["match"]))
+        # rules.json "global" holds only the denies of the tools that the plugin covers.
+        denies = [it for it in wanted
+                  if it["effect"] == "deny" and it["action"] in _OC_PLUGIN_ACTIONS]
         if denies:
             # The plugin enforces the global denies too: an agent's own allow loads after
             # the config rules and would win (see "global" above).
@@ -2510,7 +2536,7 @@ def _plan(r, scope: str, project: str, previous, new_project_file: bool = True) 
 def plan(harness: str, scope: str, project: str = "", previous=None) -> list:
     """Return the changes that apply would write. Raise RulesError before any write."""
     r = renderer(harness)
-    del SKIPPED[:], OPENCODE_SKIPPED[:]
+    del SKIPPED[:], OPENCODE_SKIPPED[:], OPENCODE_NATIVE_ONLY[:]
     return _plan(r, scope, project, previous)
 
 
@@ -2553,7 +2579,7 @@ def apply_installed(scope: str = "all", project: str = "", previous=None, dry_ru
     the Claude Code changes are only planned (the agent makes them with the Edit tool). Only
     the current harness may create its project file. Return (harnesses, changes)."""
     harnesses = installed_harnesses(current)
-    del SKIPPED[:], OPENCODE_SKIPPED[:]
+    del SKIPPED[:], OPENCODE_SKIPPED[:], OPENCODE_NATIVE_ONLY[:]
     changes = []
     for name in harnesses:
         changes += _plan(renderer(name), scope, project, previous,
@@ -2691,6 +2717,13 @@ def _print_skipped() -> None:
     for scope, kind, rule in OPENCODE_SKIPPED:
         print("opencode rules: no OpenCode form for %s rule %s (%s); it stays Claude-only"
               % (kind, rule, scope))
+    for scope, kind, rule in OPENCODE_NATIVE_ONLY:
+        if scope == "global":
+            print("opencode rules: %s rule %s (global) is outside the devkit plugin scope; only "
+                  "OpenCode's native permissions enforce it" % (kind, rule))
+        else:
+            print("opencode rules: %s rule %s (project) is outside the devkit plugin scope and "
+                  "OpenCode has no per-project config; it stays Claude-only" % (kind, rule))
 
 
 def cli(argv: list) -> int:

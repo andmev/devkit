@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 
 import plugin, {
   ansiC,
+  COVERED_TOOLS,
   createPlugin,
   devkitRoot,
   globTest,
@@ -289,9 +290,35 @@ describe("project rules", () => {
     await before(h, "read", { path: "/elsewhere/.env" })
   })
 
-  test("whole-tool rules", async () => {
-    assert.match(await blocked([{ action: "websearch", resource: "*", effect: "deny" }], "websearch", { query: "q" }), /denies websearch/)
-    assert.match(await blocked([{ action: "subagent", resource: "*", effect: "deny" }], "subagent", { agent: "general" }), /denies subagent/)
+  test("rules cover only the core tools; other tools are left to OpenCode's native permissions", async () => {
+    assert.deepEqual([...COVERED_TOOLS].sort(), ["edit", "glob", "grep", "patch", "read", "shell", "write"])
+    for (const [tool, input] of [
+      ["webfetch", { url: "https://example.com/x" }],
+      ["websearch", { query: "q" }],
+      ["subagent", { agent: "general" }],
+      ["skill", { id: "x" }],
+      ["github_create_issue", { title: "t" }],
+    ]) {
+      const deny = [{ action: tool, resource: "*", effect: "deny" }, { action: "*", resource: "*", effect: "deny" }]
+      assert.equal(await blocked(deny, tool, input), false, tool)
+      assert.deepEqual(permissionChecks(tool, input, "/w"), [], tool)
+    }
+    // A global deny of an out-of-scope tool does nothing in the plugin either.
+    const h = await setup({ rules: { version: 1, projects: {}, global: { permissions: [
+      { action: "webfetch", resource: "*", effect: "deny" },
+    ] }, guards: [] } })
+    await before(h, "webfetch", { url: "https://example.com" })
+    // The covered tools are still enforced.
+    const all = [{ action: "*", resource: "*", effect: "deny" }]
+    for (const [tool, input] of [
+      ["shell", { command: "ls" }],
+      ["read", { path: "a" }],
+      ["write", { path: "a", content: "x" }],
+      ["edit", { path: "a", oldString: "a", newString: "b" }],
+      ["patch", { patchText: "*** Begin Patch\n*** Add File: a\n+x\n*** End Patch" }],
+      ["grep", { pattern: "x" }],
+      ["glob", { pattern: "*" }],
+    ]) assert.match(await blocked(all, tool, input), /denies/, tool)
   })
 
   test("rules of another project do not apply; a subfolder uses the rules of its project", async () => {

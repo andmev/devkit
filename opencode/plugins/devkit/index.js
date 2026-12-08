@@ -26,6 +26,7 @@
 //     config. The plugin enforces them too, because an agent's own permissions load after the
 //     config rules and win (S/core/src/config/plugin/agent.ts): agents.build allowing
 //     "shell *" would make a config deny of "git push *" useless.
+//     Project and global rules cover only the tools in COVERED_TOOLS; guards run for all tools.
 //   - jev_router.py: sets the model of a `subagent` call. The router answers haiku, sonnet or
 //     opus; <root>/models.json maps these to "providerID/modelID" ({"haiku": "...", ...}).
 //     Without a mapping the model stays unchanged (an invalid model would fail the call).
@@ -45,6 +46,11 @@ const SESSION_CACHE_MAX = 500
 const SUBAGENT_PREAMBLE = "You are a subagent spawned by another session."
 // Native OpenCode agents with mode subagent (S/core/src/plugin/agent.ts).
 const NATIVE_SUBAGENTS = new Set(["general", "explore"])
+// The OpenCode tool IDs that devkit project and global rules (rules.json) cover (user decision
+// 2026-12-08). Every other tool (webfetch, websearch, subagent, skill, MCP tools) is left to
+// OpenCode's native permissions. Guards still run for every tool. Keep in sync with
+// _OC_PLUGIN_ACTIONS in core/hooks/rules.py.
+export const COVERED_TOOLS = Object.freeze(new Set(["shell", "read", "write", "edit", "patch", "grep", "glob"]))
 
 export function devkitRoot(env = process.env) {
   const config =
@@ -759,15 +765,8 @@ export function permissionTargets(tool, input, directory) {
         ...unmapped.map((line) => ({ action: "edit", unmapped: line })),
       ]
     }
-    case "websearch":
-      return [{ action: "websearch", resource: "*" }]
-    case "webfetch":
-      return [{ action: "webfetch", resource: String(data.url ?? "*") }]
-    case "subagent":
-      return [{ action: "subagent", resource: String(data.agent ?? "*") }]
-    case "skill":
-      return [{ action: "skill", resource: String(data.id ?? "*") }]
     default:
+      // Not in COVERED_TOOLS: OpenCode's native permissions decide.
       return []
   }
 }
@@ -1269,6 +1268,7 @@ export function createPlugin(options = {}) {
       }
 
       const checkRules = (rules, e) => {
+        if (!COVERED_TOOLS.has(e.tool)) return
         const places = toolPlaces(e)
         const dirs = [directory, ...places.dirs.filter((d) => d !== directory)]
         let decision

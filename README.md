@@ -102,6 +102,11 @@ It only adds or makes rules stricter. `rules.py` never writes a file whose real 
 Code file (also through a shared symlink target, for example a dotfiles file that both
 `~/.claude/CLAUDE.md` and OpenCode's `AGENTS.md` link to).
 
+Scope in OpenCode: devkit project and global rules cover only the tools shell, read, write, edit,
+patch, grep and glob. Every other tool (webfetch, websearch, subagents, skills, MCP tools) uses
+OpenCode's native permissions only: a global rule for it goes to the OpenCode config, and a project
+rule for it stays Claude-only. Neither is a sandbox.
+
 Project shell rules in OpenCode are at least as strict as OpenCode's own engine, but they are not
 a sandbox. The devkit plugin reads each command as the shell does: it removes quotes (`'...'`,
 `"..."`, `$'...'`, `$"..."`, backslashes), redirections (`2>/dev/null`, `>out`, `&>f`, `<in`),

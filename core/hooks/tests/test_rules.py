@@ -2181,6 +2181,28 @@ class OpenCodeGlobalTest(OpenCodeBase):
             {"action": "shell", "resource": "git push *", "effect": "deny"}]})
         self.assertEqual(rules.apply("opencode", "global"), [])
 
+    def test_out_of_scope_global_rules_go_to_the_config_only(self):
+        # The plugin covers shell, read, write, edit, patch, grep and glob only (2026-12-08):
+        # a WebFetch or WebSearch deny goes to the native config, not to rules.json.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        rules.add_global({"kind": "deny", "match": "WebFetch"})
+        rules.add_global({"kind": "deny", "match": "WebSearch"})
+        rules.add_global({"kind": "deny", "match": "mcp__github"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read_json(self.config())["permissions"], [
+            {"action": "shell", "resource": "git push *", "effect": "deny"},
+            {"action": "webfetch", "resource": "*", "effect": "deny"},
+            {"action": "websearch", "resource": "*", "effect": "deny"}])
+        self.assertEqual(read_json(self.rules_json())["global"], {"permissions": [
+            {"action": "shell", "resource": "git push *", "effect": "deny"}]})
+        self.assertEqual(rules.OPENCODE_NATIVE_ONLY, [("global", "deny", "WebFetch"),
+                                                      ("global", "deny", "WebSearch")])
+        self.assertEqual(rules.OPENCODE_SKIPPED, [("global", "deny", "mcp__github")])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rules._print_skipped()
+        self.assertIn("rule WebFetch (global) is outside the devkit plugin scope", out.getvalue())
+
     own = property(lambda self: os.path.join(self.oc, "devkit", "global-rules.md"))
 
     def test_no_agents_md_lines_go_to_own_file_listed_in_instructions(self):
@@ -2389,6 +2411,16 @@ class OpenCodeProjectTest(OpenCodeBase):
         self.assertEqual(rules.apply("opencode", "project", project=repo1), [])
         backups = [n for n in os.listdir(os.path.dirname(self.rules_json())) if ".bak-" in n]
         self.assertEqual(len(backups), 1)                  # the second project changed it
+
+    def test_out_of_scope_project_rules_stay_out_of_rules_json(self):
+        repo, _ = self.project(setup_line="- setup rules: `Bash(sudo *)` (deny), "
+                               "`WebFetch(domain:example.com)` (deny), `WebSearch` (ask)\n")
+        rules.apply("opencode", "project", project=repo)
+        perms = read_json(self.rules_json())["projects"][os.path.realpath(repo)]["permissions"]
+        self.assertEqual(perms, [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        self.assertEqual(rules.OPENCODE_NATIVE_ONLY, [
+            ("project", "deny", "WebFetch(domain:example.com)"), ("project", "ask", "WebSearch")])
+        self.assertFalse(os.path.exists(self.config()))
 
     def test_project_and_global_share_one_rules_json_change(self):
         repo, _ = self.project()
