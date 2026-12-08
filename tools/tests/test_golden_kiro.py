@@ -220,6 +220,14 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertIn('- Show the Stats report from Step 9 here, or "stats failed: <reason>".', text)
         self.assertNotIn("best-effort — if the stats agent fails", text)
 
+    def test_exec_external_review_loop_has_two_iterations(self):
+        text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn("- external review iterations: 2", text)
+        self.assertIn("Loop up to 2 times", text)
+        self.assertNotIn("Loop up to 10 times", text)
+        self.assertIn("`[open] <severity>: <file:line> - <description>`", text)
+        self.assertIn("**Report open findings**", text)
+
     def test_exec_worker_briefs_name_the_worktree(self):
         """Kiro subagents start in the session workspace, not the worktree: every code
         subagent brief names the worktree path and the cd rule."""
