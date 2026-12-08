@@ -101,6 +101,12 @@ class ClaudeRegressionTest(unittest.TestCase):
                       "one-line summary of it is not enough.", built)
         self.assertIn("Paste the full Stats markdown block verbatim, as the stats agent "
                       "returned it", built)
+        # Backlog fix: Steps 8-11 run one command per shell call, and Step 11 checks that
+        # Step 9 ran before the report. Undo the Step 11 gate (Step 9 text is not compared).
+        self.assertIn("run each command in its own shell call", built)
+        gate = re.compile(r"Gate: before you write the report, make sure that Step 9 ran\.[^\n]*\n\n")
+        self.assertRegex(built, gate)
+        built = gate.sub("", built, count=1)
         # Text outside Step 9 and the Step 11 stats line did not change.
         for text in (built, base):
             self.assertEqual(text.count("### Step 9."), 1)
