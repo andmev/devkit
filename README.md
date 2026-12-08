@@ -59,6 +59,10 @@ python3 tools/install.py --harness kiro --uninstall
 does not load a symlinked hook file, so the hook file is always a copy: run the install again
 after you change it. Call a skill with `/devkit-plan`.
 
+Kiro cuts hook output at about 3,000 characters, so the Kiro session guide stays under 2,800. It
+starts with the project folder, the session ID and the project rules (cut with a pointer to
+`rules.md` when too long), then gives the path of the full routing guide.
+
 ### OpenCode (v2.4.5)
 
 OpenCode has a native install for a plugin alone (`opencode plugin add <npm or git spec>`). It
@@ -73,7 +77,10 @@ python3 tools/install.py --harness opencode --uninstall
 ```
 
 The folder is `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
-`~/.config/opencode`. The installer writes only devkit paths (listed in
+`~/.config/opencode`. An empty `OPENCODE_CONFIG_DIR` counts as set (OpenCode reads it as the
+current folder), so devkit does not use it: `install.py` and `rules.py` stop with an error, the
+plugin warns once and blocks tool calls, and `jev_prompt.py` warns and does nothing. Unset the
+variable or set a folder. The installer writes only devkit paths (listed in
 `devkit/install-manifest.json`) and stops if a path of that name already exists. OpenCode finds
 the plugin directory by itself, so `opencode.json` needs no entry. When `~/.devkit/rules/global.md`
 exists, the install also applies the global rules (comments in `opencode.jsonc` stay). Rule
@@ -101,6 +108,13 @@ guards the settings files too. For Kiro and OpenCode, `rules.py` writes the nati
 It only adds or makes rules stricter. `rules.py` never writes a file whose real path is a Claude
 Code file (also through a shared symlink target, for example a dotfiles file that both
 `~/.claude/CLAUDE.md` and OpenCode's `AGENTS.md` link to).
+
+Project rules in Kiro: Kiro keys its workspace-roots file to a hash of the folder where Kiro
+starts, so that file works only when Kiro starts in the project root. The devkit PreToolUse hook
+`project_rules_hook.py` enforces the project rules from any folder and any worktree: it finds the
+project by the git top level of the event cwd. A deny rule blocks. Kiro hooks cannot ask, so an
+ask rule also blocks, with a message: start Kiro in the project root (where Kiro asks) or run the
+command by hand.
 
 Scope in OpenCode: devkit project and global rules cover only the tools shell, read, write, edit,
 patch, grep and glob. Every other tool (webfetch, websearch, subagents, skills, MCP tools) uses
@@ -145,7 +159,8 @@ with a field of the wrong type blocks every tool call until it is fixed.
    "done").
 4. `/devkit:exec`: a worktree from fresh `origin/<base>`, one fresh subagent per task, one plain
    review plus fixer, a Codex review loop until no CRITICAL/MAJOR, stats, push, PR, CI watch.
-   Decisions the agent took for you are in the PR body.
+   Decisions the agent took for you are in the PR body. The stats step always runs, also when the
+   push or the PR fails; the final report shows the stats or `stats failed: <reason>`.
 
 ## Skills
 
@@ -183,6 +198,15 @@ that adds domain skills and an optional guard hook to the base. It never replace
 claude plugin install devkit-cloudflare@devkit --scope local
 ```
 
+The `devkit-cloudflare` guard is a Claude Code hook only (Kiro and OpenCode do not run it). It
+reads `wrangler` commands, also behind `npm`, `pnpm`, `yarn` and `bun` scripts (pre and post
+scripts too), local script files and local `wrangler` helper functions. Production env words are
+built in: `production`, `prod`, `prd`, `live`, `main`, `master`. A production deploy -> deny. A
+command name with a variable or a substitution (`$W deploy`) -> deny. A deploy script whose target
+env the guard cannot find -> deny if the command chain names a production word, else ask. The
+guard reads no project config: for another production env name, keep the ask rules that
+`/devkit:setup` writes.
+
 ## Context7 and Exa
 
 Both MCP servers are on in Claude Code and Codex (user scope). Their API keys stay in Keychain;
@@ -205,8 +229,8 @@ not loaded by default. The agent reads the matching file when a task needs it.
 ```bash
 claude plugin validate . && claude plugin validate plugins/devkit && claude plugin validate plugins/devkit-cloudflare
 python3.12 tools/build.py --harness claude   # the hook tests read the generated plugins/devkit
-python3 -m unittest discover -s core/hooks/tests
-python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests
+python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s core/hooks/tests
+python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests
 shellcheck $(find . -name '*.sh' -not -path './.git/*')
 uv run --with pyyaml python3 .github/scripts/check-frontmatter.py .
 ```
