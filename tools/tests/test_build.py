@@ -385,6 +385,10 @@ sonnet = "model-sonnet"
         adapter = self.root / "adapters/kiro"
         adapter.mkdir(parents=True, exist_ok=True)
         (adapter / "hooks.json").write_text('{"version": "v1", "hooks": []}\n')
+        oc = self.root / "adapters/opencode"
+        oc.mkdir(parents=True, exist_ok=True)
+        (oc / "devkit.js").write_text("export default {}\n")
+        (oc / "package.json").write_text('{"name": "devkit"}\n')
 
     def build(self):
         build.build(self.root, ["kiro"])

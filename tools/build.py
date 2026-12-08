@@ -40,6 +40,10 @@ ADAPTERS = {
     "kiro": (
         ("adapters/kiro/hooks.json", "hooks/devkit.json"),
     ),
+    "opencode": (
+        ("adapters/opencode/devkit.js", "plugins/devkit/index.js"),
+        ("adapters/opencode/package.json", "plugins/devkit/package.json"),
+    ),
 }
 # Dev-only source folders that never go into an output
 EXCLUDED = ("core/hooks/tests",)
