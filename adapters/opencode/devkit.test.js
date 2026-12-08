@@ -697,6 +697,96 @@ describe("project rules: external review findings", () => {
   })
 })
 
+describe("external review findings 3", () => {
+  const rulesFor = (key, permissions, extra = {}) => ({ version: 1, projects: { [key]: { permissions } }, guards: [], ...extra })
+  const outcome = (h, tool, input) =>
+    before(h, tool, input).then(
+      () => false,
+      (error) => error.message,
+    )
+  const ENV_DENY = [{ action: "edit", resource: ".env*", effect: "deny" }]
+
+  test("patch headers are found as OpenCode's parser finds them (table)", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, ENV_DENY) })
+    const wrap = (body) => `*** Begin Patch\n${body}\n*** End Patch`
+    const blocked = [
+      ` *** Add File: ${directory}/.env\n+X=1`,
+      `\t*** Add File: .env\n+X=1`,
+      `*** Add File:   .env  \n+X=1`,
+      `*** Update File: a.txt\r\n*** Move to: .env\r\n@@\n-a\n+b`,
+      `*** Update File: a.txt\n  *** Move to: .env\n@@\n-a\n+b`,
+      `   *** Delete File: .env`,
+      `*** Add File: local:${directory}/.env\n+X=1`,
+    ]
+    for (const body of blocked) assert.match(await outcome(h, "patch", { patchText: wrap(body) }), /denies edit .env/, body)
+    // Wrapped in a heredoc, as patch.ts stripHeredoc accepts.
+    assert.match(await outcome(h, "patch", { patchText: `cat <<'EOF'\n${wrap(" *** Add File: .env\n+X")}\nEOF` }), /denies edit .env/)
+    // A near-header that devkit cannot read blocks while an edit rule exists.
+    assert.match(await outcome(h, "patch", { patchText: wrap("***Add File: .env\n+X") }), /cannot read its path/)
+    assert.match(await outcome(h, "patch", { patchText: wrap("*** add file: .env\n+X") }), /cannot read its path/)
+    assert.equal(await outcome(h, "patch", { patchText: wrap(" *** Add File: src/a.txt\n+x") }), false)
+    // Guards get the header without the leading space.
+    assert.equal(guardInput("patch", { patchText: " *** Add File: local:/p/x\n+y" }).patchText, "*** Add File: /p/x\n+y")
+  })
+
+  test("shell workdir local:/p meets the rules of /p from a session elsewhere; guards get /p", async () => {
+    const project = tempDir()
+    const h = await setup({ rules: rulesFor(project, [{ action: "shell", resource: "git push *", effect: "deny" }], { guards: [GUARD] }) })
+    assert.match(await outcome(h, "shell", { command: "git push origin main", workdir: `local:${project}` }), /denies shell git push/)
+    const ok = await setup({ rules: { version: 1, projects: {}, guards: [GUARD] } })
+    await before(ok, "shell", { command: "ls", workdir: `local:${project}` })
+    assert.equal(ok.calls[0].event.cwd, project)
+    // A workdir on another machine blocks while a shell rule exists.
+    const inside = await setup({ directory: project, rules: rulesFor(project, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    assert.match(await outcome(inside, "shell", { command: "ls", workdir: "gpu:/work" }), /another machine/)
+    assert.equal(await outcome(ok, "shell", { command: "ls", workdir: "gpu:/work" }), false)
+  })
+
+  test("global devkit denies hold even when an agent allows the action", async () => {
+    // OpenCode puts agents.build.permissions ("shell *": allow) after the config rules, so
+    // only the plugin can keep the learned deny.
+    const h = await setup({ rules: { version: 1, projects: {}, global: { permissions: [
+      { action: "shell", resource: "git push *", effect: "deny" },
+      { action: "read", resource: "~/.ssh/*", effect: "deny" },
+    ] }, guards: [] } })
+    assert.match(await outcome(h, "shell", { command: "git push origin main" }), /global rule denies shell git push/)
+    assert.equal(await outcome(h, "shell", { command: "git status" }), false)
+    assert.match(await outcome(h, "read", { path: "~/.ssh/id_rsa" }), /global rule denies read/)
+    const e = { sessionID: "s1", action: "shell", resources: ["git push origin main"], effect: "allow" }
+    await h.ctx.hooks["permission.evaluate"](e)
+    assert.equal(e.effect, "deny")
+    assert.match(e.message, /global rule denies/)
+  })
+
+  test("rules.json with a wrong type blocks every call (table)", async () => {
+    const directory = tempDir()
+    const bad = [
+      { version: 1, projects: { [directory]: { permissions: { action: "shell", resource: "*", effect: "deny" } } } },
+      { version: 1, projects: { [directory]: { permissions: [{ action: "shell", resource: 1, effect: "deny" }] } } },
+      { version: 1, projects: { [directory]: { permissions: [{ action: "shell", resource: "*", effect: "block" }] } } },
+      { version: 1, projects: { [directory]: { permissions: [], extra: 1 } } },
+      { version: 1, projects: { relative: { permissions: [] } } },
+      { version: 1, projects: [] },
+      { version: 2, projects: {} },
+      { version: 1, unknown: {} },
+      { version: 1, global: { permissions: [{ action: "shell", resource: "*", effect: "allow" }] } },
+      { version: 1, global: [] },
+      { version: 1, guards: [{ matcher: "Bash", script: 1 }] },
+      { version: 1, guards: {} },
+    ]
+    for (const rules of bad) {
+      const h = await setup({ directory, rules })
+      assert.match(await outcome(h, "read", { path: "a.txt" }), /unexpected form/, JSON.stringify(rules))
+      const e = { sessionID: "s1", action: "shell", resources: ["ls"], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](e)
+      assert.equal(e.effect, "deny")
+    }
+    const good = await setup({ directory, rules: rulesFor(directory, []) })
+    assert.equal(await outcome(good, "read", { path: "a.txt" }), false)
+  })
+})
+
 describe("child sessions", () => {
   const withSessions = async (sessions, extra = {}) => {
     const h = await setup({
@@ -903,6 +993,7 @@ describe("with the real Python runner (harness_io.py guard)", () => {
     await assert.rejects(before(h, "write", { path: "a.txt", content: "x" }))
     await assert.rejects(before(h, "edit", { path: "a.txt", oldString: "a", newString: "b" }))
     await assert.rejects(before(h, "patch", { patchText: `*** Begin Patch\n*** Add File: ${directory}/n.txt\n+x\n*** End Patch` }))
+    await assert.rejects(before(h, "patch", { patchText: `*** Begin Patch\n  *** Add File: ${directory}/n.txt\n+x\n*** End Patch` }))
     await before(h, "read", { path: "a.txt" })
   })
 

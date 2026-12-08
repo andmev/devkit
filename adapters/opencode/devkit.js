@@ -19,8 +19,13 @@
 //   - jev_prompt.py: the route line; appended to the prompt text.
 //   - guards and project rules: <root>/rules.json (written by rules.py, format version 1):
 //       {"version": 1, "projects": {"<realpath>": {"permissions": [{action, resource, effect}]}},
+//        "global": {"permissions": [{action, resource, "effect": "deny"}]},
 //        "guards": [{"matcher": "<Claude matcher>", "script": "<absolute path>"}]}
 //     Guards run through `python3 <root>/hooks/harness_io.py guard <script> <matcher>`.
+//     "global" holds the devkit global deny rules, which rules.py also writes to the OpenCode
+//     config. The plugin enforces them too, because an agent's own permissions load after the
+//     config rules and win (S/core/src/config/plugin/agent.ts): agents.build allowing
+//     "shell *" would make a config deny of "git push *" useless.
 //   - jev_router.py: sets the model of a `subagent` call. The router answers haiku, sonnet or
 //     opus; <root>/models.json maps these to "providerID/modelID" ({"haiku": "...", ...}).
 //     Without a mapping the model stays unchanged (an invalid model would fail the call).
@@ -128,24 +133,53 @@ export function machinePath(path) {
 }
 
 /** A tool input with the environment prefix removed from its paths, for the guards, which
- * check path text (local:/p/.env is /p/.env). */
+ * check path text (local:/p/.env is /p/.env). Patch headers are written in the one form the
+ * guard parser reads (no leading space; see patchHeaders). */
 export function guardInput(tool, input) {
   if (!input || typeof input !== "object") return input ?? {}
   const strip = (p) => machinePath(p)?.rest ?? p
   const out = { ...input }
   if (typeof out.path === "string") out.path = strip(out.path)
   if (tool === "patch" && typeof out.patchText === "string")
-    out.patchText = out.patchText.replace(
-      /^(\*\*\* (?:(?:Add|Update|Delete) File|Move to): )(.+)$/gm,
-      (_, head, p) => head + strip(p.trim()),
-    )
+    out.patchText = out.patchText
+      .split("\n")
+      .map((line) => {
+        const h = patchHeader(line)
+        return h?.path ? h.head + strip(h.path) : line
+      })
+      .join("\n")
   return out
 }
 
 function absolute(path, directory) {
   if (typeof path !== "string" || !path) return undefined
+  if (path === "~") return homedir()
   if (path.startsWith("~/")) path = join(homedir(), path.slice(2))
   return path.startsWith("/") ? path : join(directory, path)
+}
+
+/** How OpenCode can read a path-like input (a file path, a shell workdir, a search folder):
+ * {abs: [absolute paths], machine?}. With experimental.machines, "local:/x" is /x on this
+ * server (S/core/src/file-access.ts strips the prefix); without it, it is a relative name, so
+ * both forms are given, the native one first. "<machine>:/x" is a path on another machine:
+ * {abs: [], machine: text}; devkit cannot map it, so callers block it while a deny or ask
+ * rule of the action exists. Every caller uses this helper. */
+export function pathForms(path, base) {
+  if (typeof path !== "string" || !path) return { abs: [] }
+  const env = machinePath(path)
+  if (env && env.machine !== "local") return { abs: [], machine: path }
+  const abs = []
+  for (const form of env ? [env.rest, path] : [path]) {
+    const a = absolute(form, base)
+    if (a !== undefined && !abs.includes(a)) abs.push(a)
+  }
+  return { abs }
+}
+
+/** The folder of a session as OpenCode gives it, with a "local:" prefix removed. */
+export function localDirectory(path) {
+  const env = machinePath(path)
+  return env && env.machine === "local" ? env.rest : path
 }
 
 /** realpath of a path that may not exist: the realpath of its nearest existing parent, plus
@@ -193,13 +227,37 @@ function gitRoot(dir, stop) {
   }
 }
 
-function patchPaths(text) {
+// Patch headers that name a file (S/util/src/patch.ts parse): the parser trims each line
+// before it tests the header, so " *** Add File: x" is a header too.
+const PATCH_HEADS = ["*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "]
+// A line close to a header (other spacing or case). OpenCode refuses it, so it writes nothing;
+// devkit blocks it anyway while an edit deny or ask rule exists (fail toward blocking).
+const PATCH_NEAR = /^\*+\s*(?:(?:add|update|delete)\s*file|move\s*to)\s*:/i
+
+/** One patch line as OpenCode reads it: {head, path} for a file header, {head: "", path: ""}
+ * for a header that devkit cannot map to a path, else undefined. */
+function patchHeader(line) {
+  const text = (line.endsWith("\r") ? line.slice(0, -1) : line).trim()
+  const head = PATCH_HEADS.find((h) => text.startsWith(h))
+  if (head) return { head, path: text.slice(head.length).trim() }
+  if (PATCH_NEAR.test(text)) return { head: "", path: "" }
+  return undefined
+}
+
+/** The files a patch names, as OpenCode's parser finds them, and the header lines that devkit
+ * cannot map to a file: {paths, unmapped}. Every line is tested, body lines too: a body line
+ * that looks like a header gives one more checked path, never one less. A heredoc wrapper
+ * (patch.ts stripHeredoc) changes no header line. */
+export function patchHeaders(text) {
   const paths = []
+  const unmapped = []
   for (const line of String(text ?? "").split("\n")) {
-    const m = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line)
-    if (m) paths.push(m[1].trim())
+    const h = patchHeader(line)
+    if (!h) continue
+    if (h.path) paths.push(h.path)
+    else unmapped.push(line.trim())
   }
-  return paths
+  return { paths, unmapped }
 }
 
 // ---- shell commands --------------------------------------------------------------------
@@ -652,14 +710,9 @@ export function permissionTargets(tool, input, directory) {
   // A path as typed, and (machines on) local:/x as /x. A path on another machine is a
   // {machine} target: blocked when a deny or ask rule of that action exists.
   const path = (action, p) => {
-    const env = machinePath(p)
-    if (env && env.machine !== "local") return [{ action, machine: p }]
-    const out = []
-    for (const form of env ? [env.rest, p] : [p]) {
-      const abs = absolute(form, directory)
-      if (abs !== undefined) out.push({ action, path: abs })
-    }
-    return out
+    const forms = pathForms(p, directory)
+    if (forms.machine) return [{ action, machine: forms.machine }]
+    return forms.abs.map((abs) => ({ action, path: abs }))
   }
   switch (tool) {
     case "shell":
@@ -671,10 +724,10 @@ export function permissionTargets(tool, input, directory) {
       // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path,
       // and every file the search can reach under it is a read path too (see searchHit).
       const where = data.path || "."
-      const env = machinePath(where)
-      if (env && env.machine !== "local")
+      const forms = pathForms(where, directory)
+      if (forms.machine)
         return [{ action: tool, resource: String(data.pattern ?? "*") }, { action: "read", machine: where }]
-      const dir = absolute(env ? env.rest : where, directory)
+      const dir = forms.abs[0]
       const search = {
         dir,
         // grep: --hidden and the include glob; glob: the pattern, hidden files only on request
@@ -691,8 +744,13 @@ export function permissionTargets(tool, input, directory) {
     case "edit":
     case "write":
       return path("edit", data.path)
-    case "patch":
-      return patchPaths(data.patchText).flatMap((p) => path("edit", p))
+    case "patch": {
+      const { paths, unmapped } = patchHeaders(data.patchText)
+      return [
+        ...paths.flatMap((p) => path("edit", p)),
+        ...unmapped.map((line) => ({ action: "edit", unmapped: line })),
+      ]
+    }
     case "websearch":
       return [{ action: "websearch", resource: "*" }]
     case "webfetch":
@@ -709,7 +767,7 @@ export function permissionTargets(tool, input, directory) {
 /** The (action, resource) pairs of a tool call, with paths relative to `base`. */
 export function permissionChecks(tool, input, directory, base = directory) {
   return permissionTargets(tool, input, directory)
-    .filter((t) => !t.search && !t.machine)
+    .filter((t) => !t.search && !t.machine && !t.unmapped)
     .flatMap((t) =>
       t.analysis
         ? t.analysis.resources.map((r) => [t.action, r])
@@ -740,12 +798,15 @@ export function projectDecision(projects, tool, input, directory, platform = pro
         if (found) return found
         continue
       }
-      if (target.machine) {
-        // A path on another machine (experimental.machines): devkit cannot map it to the
-        // project rules, so any read or edit deny or ask rule blocks it.
+      if (target.machine || target.unmapped) {
+        // A path on another machine (experimental.machines) or a patch header that devkit
+        // cannot read: devkit cannot map it to the rules, so any deny or ask rule of the
+        // action blocks it.
         const rule = perms.find((r) => (r.effect === "deny" || r.effect === "ask") && wildcardMatches(r.action, target.action))
         if (rule)
-          return { effect: "deny", text: `${target.action} ${target.machine} (a path on another machine while a ${target.action} rule exists)` }
+          return target.machine
+            ? { effect: "deny", text: `${target.action} ${target.machine} (a path on another machine while a ${target.action} rule exists)` }
+            : { effect: "deny", text: `${target.action} by the patch line "${target.unmapped}" (devkit cannot read its path while an ${target.action} rule exists)` }
         continue
       }
       let resources = [target.resource]
@@ -955,12 +1016,74 @@ function searchDecision(projects, search, realDir, platform) {
   return undefined
 }
 
-function loadRules(path) {
+const EFFECTS = new Set(["allow", "deny", "ask"])
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
+const extraKey = (o, keys) => Object.keys(o).find((k) => !keys.includes(k))
+
+/** What is wrong with the data of devkit/rules.json, or undefined. Every field has a fixed
+ * type (see the format at the top of this file); anything else is a problem, so a rule that
+ * devkit cannot read blocks the call instead of being skipped. */
+export function rulesProblem(data) {
+  if (!isObject(data)) return "the top level is not an object"
+  const extra = extraKey(data, ["version", "projects", "global", "guards"])
+  if (extra !== undefined) return `unknown key ${JSON.stringify(extra)}`
+  if (data.version !== undefined && data.version !== 1) return `unknown version ${JSON.stringify(data.version)}`
+  const block = (b, where, effects) => {
+    if (!isObject(b)) return `${where} is not an object`
+    const k = extraKey(b, ["permissions"])
+    if (k !== undefined) return `${where} has the unknown key ${JSON.stringify(k)}`
+    if (b.permissions === undefined) return undefined
+    if (!Array.isArray(b.permissions)) return `${where}.permissions is not a list`
+    for (const [i, r] of b.permissions.entries()) {
+      const at = `${where}.permissions[${i}]`
+      if (!isObject(r)) return `${at} is not an object`
+      const rk = extraKey(r, ["action", "resource", "effect"])
+      if (rk !== undefined) return `${at} has the unknown key ${JSON.stringify(rk)}`
+      if (typeof r.action !== "string" || typeof r.resource !== "string") return `${at} needs string action and resource`
+      if (!effects.has(r.effect)) return `${at} has the effect ${JSON.stringify(r.effect)}`
+    }
+    return undefined
+  }
+  if (data.projects !== undefined) {
+    if (!isObject(data.projects)) return "projects is not an object"
+    for (const [key, entry] of Object.entries(data.projects)) {
+      if (!isAbsolute(key)) return `the project key ${JSON.stringify(key)} is not an absolute path`
+      const why = block(entry, `projects[${JSON.stringify(key)}]`, EFFECTS)
+      if (why) return why
+    }
+  }
+  if (data.global !== undefined) {
+    const why = block(data.global, "global", new Set(["deny"]))
+    if (why) return why
+  }
+  if (data.guards !== undefined) {
+    if (!Array.isArray(data.guards)) return "guards is not a list"
+    for (const [i, g] of data.guards.entries()) {
+      if (!isObject(g) || extraKey(g, ["matcher", "script"]) !== undefined || typeof g.matcher !== "string" || typeof g.script !== "string")
+        return `guards[${i}] is not a {matcher, script} item of strings`
+    }
+  }
+  return undefined
+}
+
+// Path actions whose resources OpenCode expands from ~ and $HOME in config rules
+// (S/core/src/config/plugin/agent.ts expandPermissions).
+const HOME_ACTIONS = new Set(["external_directory", "read", "edit"])
+
+function expandHome(rule) {
+  if (!HOME_ACTIONS.has(rule.action)) return rule
+  const r = rule.resource
+  if (r === "~" || r === "$HOME") return { ...rule, resource: homedir() }
+  const rest = r.startsWith("~/") ? r.slice(2) : r.startsWith("$HOME/") ? r.slice(6) : undefined
+  return rest === undefined ? rule : { ...rule, resource: join(homedir(), rest) }
+}
+
+export function loadRules(path) {
   let text
   try {
     text = readFileSync(path, "utf8")
   } catch (error) {
-    if (error && error.code === "ENOENT") return { projects: {}, guards: [] }
+    if (error && error.code === "ENOENT") return { projects: {}, global: [], guards: [] }
     throw new Error(`devkit: cannot read ${path} (${error}); the tool call is blocked`)
   }
   let data
@@ -969,16 +1092,37 @@ function loadRules(path) {
   } catch (error) {
     throw new Error(`devkit: ${path} is not valid JSON (${error}); the tool call is blocked`)
   }
-  const ok =
-    data &&
-    typeof data === "object" &&
-    !Array.isArray(data) &&
-    (data.projects === undefined || (data.projects && typeof data.projects === "object")) &&
-    (data.guards === undefined ||
-      (Array.isArray(data.guards) &&
-        data.guards.every((g) => g && typeof g.matcher === "string" && typeof g.script === "string")))
-  if (!ok) throw new Error(`devkit: ${path} has an unexpected form; the tool call is blocked`)
-  return { projects: data.projects ?? {}, guards: data.guards ?? [] }
+  const problem = rulesProblem(data)
+  if (problem) throw new Error(`devkit: ${path} has an unexpected form (${problem}); the tool call is blocked`)
+  return {
+    projects: data.projects ?? {},
+    global: (data.global?.permissions ?? []).map(expandHome),
+    guards: data.guards ?? [],
+  }
+}
+
+/** The decision of the devkit global deny rules for one tool call: undefined or {effect,
+ * text}. A path resource is relative to the session folder, else absolute, as OpenCode forms
+ * it for its config rules (S/core/src/file-access.ts). */
+export function globalDecision(perms, tool, input, directory, platform = process.platform) {
+  if (!perms?.length) return undefined
+  return projectDecision({ [realish(directory)]: { permissions: perms } }, tool, input, directory, platform)
+}
+
+/** The decision for a shell command that runs on another machine (workdir "<machine>:/x"):
+ * devkit cannot map it, so a shell deny or ask rule of the session's projects, of a project
+ * that holds the path part, or of the global rules blocks it. */
+export function machineShellDecision(projects, globalPerms, machine, directory) {
+  const realDir = realish(directory)
+  const rest = machinePath(machine)?.rest ?? ""
+  const strict = (perms) =>
+    (perms ?? []).some((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask"))
+  const hit =
+    strict(globalPerms) ||
+    Object.entries(projects ?? {}).some(
+      ([key, entry]) => (inside(realDir, key) || (isAbsolute(rest) && inside(rest, key))) && strict(entry?.permissions),
+    )
+  return hit ? { effect: "deny", text: `shell in ${machine} (a folder on another machine while a shell rule exists)` } : undefined
 }
 
 function loadModels(path) {
@@ -1005,7 +1149,7 @@ export function createPlugin(options = {}) {
       const python = options.python ?? env.DEVKIT_PYTHON ?? "python3"
       const run = options.run ?? runCommand
       const warn = options.warn ?? ((message) => console.error(message))
-      const directory = options.directory ?? ctx?.location?.directory ?? process.cwd()
+      const directory = localDirectory(options.directory ?? ctx?.location?.directory ?? process.cwd())
       const rulesPath = join(root, "rules.json")
       const hook = (script) => [join(root, "hooks", script), "--harness", "opencode"]
 
@@ -1106,22 +1250,36 @@ export function createPlugin(options = {}) {
         })()
       }
 
-      /** The folder a tool call works in: the shell workdir, else the session folder. */
-      const toolDirectory = (e) => {
+      /** The folders a tool call works in: {dirs, machine?}. A shell workdir is read as
+       * OpenCode reads it (pathForms: "local:/p" is /p); the first folder is the native one.
+       * Else the session folder. */
+      const toolPlaces = (e) => {
         const workdir = e.tool === "shell" && e.input && typeof e.input === "object" ? e.input.workdir : undefined
-        return absolute(workdir, directory) ?? directory
+        const forms = pathForms(workdir, directory)
+        if (forms.machine) return { dirs: [directory], machine: forms.machine }
+        return { dirs: forms.abs.length ? forms.abs : [directory] }
       }
 
-      const checkProjectRules = (rules, e) => {
-        const where = toolDirectory(e)
-        const decision =
-          projectDecision(rules.projects, e.tool, e.input, directory) ??
-          (where !== directory ? projectDecision(rules.projects, e.tool, e.input, where) : undefined)
+      const checkRules = (rules, e) => {
+        const places = toolPlaces(e)
+        const dirs = [directory, ...places.dirs.filter((d) => d !== directory)]
+        let decision
+        let scope = "project"
+        if (places.machine) decision = machineShellDecision(rules.projects, rules.global, places.machine, directory)
+        for (const dir of dirs) {
+          if (decision) break
+          decision = projectDecision(rules.projects, e.tool, e.input, dir)
+        }
+        for (const dir of dirs) {
+          if (decision) break
+          decision = globalDecision(rules.global, e.tool, e.input, dir)
+          if (decision) scope = "global"
+        }
         if (decision?.effect === "deny") {
-          throw new Error(`devkit: project rule denies ${decision.text}`)
+          throw new Error(`devkit: ${scope} rule denies ${decision.text}`)
         }
         if (decision?.effect === "ask") {
-          throw new Error(`devkit: project rule asks before ${decision.text}; the plugin cannot ask, so the call is blocked`)
+          throw new Error(`devkit: ${scope} rule asks before ${decision.text}; the plugin cannot ask, so the call is blocked`)
         }
       }
 
@@ -1130,7 +1288,7 @@ export function createPlugin(options = {}) {
           const event = JSON.stringify({
             hook_event_name: "PreToolUse",
             session_id: e.sessionID,
-            cwd: toolDirectory(e),
+            cwd: toolPlaces(e).dirs[0],
             tool_name: e.tool,
             tool_input: guardInput(e.tool, e.input),
           })
@@ -1169,8 +1327,8 @@ export function createPlugin(options = {}) {
 
       await ctx.tool.hook("execute.before", async (e) => {
         const rules = loadRules(rulesPath)
-        // Guards and project rules apply to child sessions too, as in Claude Code.
-        checkProjectRules(rules, e)
+        // Guards, project rules and global denies apply to child sessions too, as in Claude Code.
+        checkRules(rules, e)
         await runGuards(rules, e)
         if (e.tool === "subagent") await route(e)
       })
@@ -1185,10 +1343,22 @@ export function createPlugin(options = {}) {
           if (!e || e.action !== "shell" || e.effect === "deny") return
           try {
             const rules = loadRules(rulesPath)
-            const decision = shellEvaluation(rules.projects, e.resources, e.metadata?.reason, directory)
+            let scope = "project"
+            let decision = shellEvaluation(rules.projects, e.resources, e.metadata?.reason, directory)
+            if (!decision && rules.global.length) {
+              // The global denies also win over an agent's own allow, which OpenCode
+              // evaluates after the config rules (see "global" at the top).
+              decision = shellEvaluation(
+                { [realish(directory)]: { permissions: rules.global } },
+                e.resources,
+                e.metadata?.reason,
+                directory,
+              )
+              scope = "global"
+            }
             if (!decision) return
             e.effect = decision.effect
-            e.message = `devkit: project rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
+            e.message = `devkit: ${scope} rule ${decision.effect === "deny" ? "denies" : "asks before"} ${decision.text}`
           } catch (error) {
             e.effect = "deny"
             e.message = String(error?.message ?? error)

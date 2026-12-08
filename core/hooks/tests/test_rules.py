@@ -2093,6 +2093,41 @@ class OpenCodeGlobalTest(OpenCodeBase):
             S("rm *", "deny"), S("git push *", "deny"), S("curl *", "deny")])
         self.assertEqual(rules.apply("opencode", "global"), [])
 
+    def test_both_config_files_are_one_rule_list(self):
+        # OpenCode loads opencode.json, then opencode.jsonc (discovery.ts names): a broad ask
+        # in jsonc would override a json deny, so the deny is added again in jsonc (last).
+        def S(resource, effect):
+            return {"action": "shell", "resource": resource, "effect": effect}
+        write(self.config(), dump({"permissions": [S("git push *", "deny")],
+                                   "instructions": ["/x.md"]}))
+        write(self.config("opencode.jsonc"), "{\n  // mine\n}\n")
+        rules.add_global({"kind": "ask", "match": "Bash(*)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(self.perms(self.config()), [S("git push *", "deny")])   # untouched
+        self.assertEqual(self.perms(self.config("opencode.jsonc")),
+                         [S("*", "ask"), S("git push *", "deny")])
+        self.assertEqual(rules.apply("opencode", "global"), [])
+        # A deny that the json file already gives (and nothing later weakens) is covered.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        self.assertEqual(rules.apply("opencode", "global")[0].path, self.rules_json())
+        self.assertEqual(len(self.perms(self.config("opencode.jsonc"))), 2)
+        # A json deny that a later jsonc allow overrides is added again in jsonc.
+        write(self.config(), dump({"permissions": [S("rm *", "deny")]}))
+        write(self.config("opencode.jsonc"), dump({"permissions": [S("*", "allow")]}))
+        rules.add_global({"kind": "deny", "match": "Bash(rm *)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(self.perms(self.config("opencode.jsonc"))[-1], S("rm *", "deny"))
+
+    def test_global_denies_also_go_to_rules_json(self):
+        # agents.<id>.permissions load after the config rules (agent.ts), so the plugin
+        # enforces the devkit global denies itself; asks stay in the config only.
+        rules.add_global({"kind": "deny", "match": "Bash(git push *)"})
+        rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
+        rules.apply("opencode", "global")
+        self.assertEqual(read_json(self.rules_json())["global"], {"permissions": [
+            {"action": "shell", "resource": "git push *", "effect": "deny"}]})
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
     own = property(lambda self: os.path.join(self.oc, "devkit", "global-rules.md"))
 
     def test_no_agents_md_lines_go_to_own_file_listed_in_instructions(self):
@@ -2293,7 +2328,15 @@ class OpenCodeProjectTest(OpenCodeBase):
     def test_unknown_rules_json_shape_refused(self):
         repo, _ = self.project()
         for text in ('{"version": 2}', '{"other": 1}', '[]', '{"projects": []}',
-                     '{"projects": {"/x": {"permissions": [1]}}}', '{oops'):
+                     '{"projects": {"/x": {"permissions": [1]}}}', '{oops',
+                     '{"projects": {"/x": {"permissions": {"action": "shell", '
+                     '"resource": "*", "effect": "deny"}}}}',
+                     '{"projects": {"/x": {"permissions": [{"action": "shell", '
+                     '"resource": "*", "effect": "deny", "x": 1}]}}}',
+                     '{"projects": {"rel": {"permissions": []}}}',
+                     '{"global": []}',
+                     '{"global": {"permissions": [{"action": "shell", "resource": "*", '
+                     '"effect": "ask"}]}}'):
             with self.subTest(text=text):
                 write(self.rules_json(), text)
                 with self.assertRaises(rules.RulesError):

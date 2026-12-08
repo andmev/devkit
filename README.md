@@ -110,8 +110,17 @@ checks the commands inside `$(...)`, backticks and subshells. A word with a vari
 substitution or a glob counts as "anything" in that place. When a shell deny or ask rule exists,
 devkit blocks the forms it cannot analyze: a variable or substitution as the command, a glob in
 the command, brace expansion, arithmetic, `eval`, `sh -c`, here-documents and an open quote.
-File rules also apply to `local:/path` (OpenCode `experimental.machines`); a path on another
-machine is blocked while a read or edit deny or ask rule exists.
+File rules also apply to `local:/path` (OpenCode `experimental.machines`), also as a shell
+`workdir`; a path or workdir on another machine is blocked while a deny or ask rule of that
+action exists. Patch headers are read as OpenCode reads them (leading spaces count).
+
+OpenCode global rules: OpenCode loads `opencode.json`, then `opencode.jsonc`, and the last
+matching rule wins. `rules.py` checks the rules of both files as one list and writes to the file
+that loads last. An agent's own `permissions` (for example `agents.build`) load after the config
+rules, so an agent that allows `shell *` would win over a config deny. devkit does not edit your
+agents: it also writes the global deny rules to `devkit/rules.json` (`global`), and the plugin
+blocks them for every agent. Global ask rules stay in the config only. A `devkit/rules.json`
+with a field of the wrong type blocks every tool call until it is fixed.
 
 ### Smoke tests
 

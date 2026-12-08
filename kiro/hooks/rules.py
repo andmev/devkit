@@ -1608,7 +1608,10 @@ class KiroRenderer:
 #
 # OpenCode v2.4.5 (source: github.com/sst/opencode tag v2.4.5, "S" = packages/). All files are
 # below the OpenCode global config dir (opencode_home()):
-#   global rules   opencode.jsonc if it exists, else opencode.json: the `permissions` array
+#   global rules   the config file that loads last (opencode.jsonc if it exists, else
+#                  opencode.json): the `permissions` array; checked against the rules of
+#                  both files, in load order. The deny items also go to devkit/rules.json
+#                  "global", which the plugin enforces (an agent's own allow loads later).
 #   rule lines     AGENTS.md: a devkit block between the _STEER_BEGIN/_STEER_END markers
 #   project rules  devkit/rules.json (devkit owns it; the devkit OpenCode plugin reads it)
 #   guards         devkit/rules.json "guards" + the script in devkit/guards/<script>
@@ -1630,6 +1633,7 @@ class KiroRenderer:
 #   {"version": 1,
 #    "projects": {"<realpath of the checkout root>":
 #                   {"permissions": [{"action", "resource", "effect"}, ...]}},
+#    "global": {"permissions": [{"action", "resource", "effect": "deny"}, ...]},
 #    "guards": [{"matcher": "<Claude tool matcher, as in global.md>",
 #                "script": "<absolute path below devkit/guards/>"}]}
 # - permissions: the same items and meaning as the OpenCode `permissions` array (last match
@@ -1637,6 +1641,12 @@ class KiroRenderer:
 #   directory, the shell workdir or the target file, in its tool `execute.before` hook; a path
 #   resource is relative to the project path (also to the git worktree of the file and to the
 #   session directory): a "deny" throws (blocks the call), an "ask" blocks (it cannot ask).
+# - global: the devkit global deny items (the same items rules.py adds to the OpenCode
+#   config). OpenCode adds an agent's own permissions (agents.<id>.permissions, agent files)
+#   AFTER the config rules (S/core/src/config/plugin/agent.ts), so an agent that allows
+#   "shell *" would override a config deny. The plugin enforces these denies itself, for every
+#   session and agent; a path resource is relative to the session folder, else absolute.
+#   Global ask items stay in the config only (the plugin cannot ask).
 # - guards: the plugin runs the script with a Claude-style PreToolUse event (stdin JSON,
 #   devkit tool names) for each tool call that the Claude matcher selects; exit 2 blocks.
 # - No other keys. rules.py refuses a file with another shape and changes nothing.
@@ -1727,12 +1737,35 @@ def _is_claude_file(path: str, extra=()) -> bool:
             and os.path.basename(os.path.dirname(real)) == ".claude")
 
 
+_OC_CONFIG_NAMES = ("opencode.json", "opencode.jsonc")   # S/core/src/config/discovery.ts names
+
+
+def _oc_config_paths() -> list:
+    """The global config files that exist, in the order OpenCode loads them: opencode.json,
+    then opencode.jsonc (S/core/src/config/discovery.ts names; config.ts loadDirectory). Their
+    permissions are concatenated in that order, so the last file's rules win."""
+    return [p for p in (os.path.join(opencode_home(), n) for n in _OC_CONFIG_NAMES)
+            if os.path.isfile(p)]
+
+
 def _oc_config_path() -> str:
-    """opencode.jsonc if it exists, else opencode.json. OpenCode loads both (json, then jsonc:
-    S/core/src/config.ts:302-308, discovery.ts:13), so jsonc rules come last and win; its own
+    """The file devkit writes: the one that loads last (opencode.jsonc if it exists, else
+    opencode.json), so a devkit deny comes after every rule of both files. OpenCode's own
     config writer also picks jsonc first (config.ts:537-539)."""
-    jsonc = os.path.join(opencode_home(), "opencode.jsonc")
-    return jsonc if os.path.isfile(jsonc) else os.path.join(opencode_home(), "opencode.json")
+    paths = _oc_config_paths()
+    return paths[-1] if paths else os.path.join(opencode_home(), "opencode.json")
+
+
+def _oc_parse_config(text, path: str):
+    """A parsed OpenCode config file (strict JSON, else JSONC); {} for no or empty text."""
+    if text is None or not text.strip():
+        return {}
+    try:
+        return _json_strict(text)
+    except ValueError as e:
+        if "duplicate key" in str(e):
+            raise RulesError("%s: %s; nothing was changed" % (path, e))
+        return _jsonc_parse(text, path)
 
 
 def _oc_wildcard(text: str, pattern: str) -> bool:
@@ -2096,19 +2129,22 @@ def _jsonc_with(text: str, new_items: list, path: str, name: str = "permissions"
     return _jsonc_insert(text, sig, 0, top_close, [member], "  ")
 
 
-def _oc_config_with(text, wanted: list, path: str, instruction: str = None):
+def _oc_config_with(text, wanted: list, path: str, instruction: str = None, prior=(),
+                    prior_instructions=()):
     """Return the new text of an OpenCode config with the wanted items (add-or-stricter) and,
     when instruction is set, that file in the `instructions` list; or the same text when
-    nothing is missing. Strict JSON is rewritten with indent 2; JSONC (comments, trailing
-    commas) gets text insertions, then the result must parse to the expected data. Raise
-    RulesError and change nothing when anything is unclear."""
+    nothing is missing. `prior` holds the permissions of the config files that load before
+    this one: the check runs on the whole list in load order. Strict JSON is rewritten with
+    indent 2; JSONC (comments, trailing commas) gets text insertions, then the result must
+    parse to the expected data. Raise RulesError and change nothing when anything is
+    unclear."""
     if text is None or not text.strip():
         data = {}
         if wanted:
-            _oc_add(data.setdefault("permissions", []), wanted)
-            if not data["permissions"]:
-                del data["permissions"]
-        if instruction:
+            added = _oc_add(list(prior), wanted)
+            if added:
+                data["permissions"] = added
+        if instruction and instruction not in prior_instructions:
             data["instructions"] = [instruction]
         return _dump(data).decode("utf-8") if data else text
     try:
@@ -2120,15 +2156,15 @@ def _oc_config_with(text, wanted: list, path: str, instruction: str = None):
         data = _jsonc_parse(text, path)
         strict = False
     perms = _oc_check_config(data, path)
-    expected = list(perms)
-    added = _oc_add(expected, wanted)
+    added = _oc_add(list(prior) + list(perms), wanted)
     have = data.get("instructions", [])
-    new_instr = [instruction] if instruction and instruction not in have else []
+    new_instr = [instruction] if (instruction and instruction not in have
+                                  and instruction not in prior_instructions) else []
     if not added and not new_instr:
         return text
     data = dict(data)
     if added:
-        data["permissions"] = expected
+        data["permissions"] = list(perms) + added
     if new_instr:
         data["instructions"] = list(have) + new_instr
     if strict:
@@ -2162,7 +2198,7 @@ def _oc_rules_data(before, path: str) -> dict:
         refuse("not valid JSON (%s)" % e)
     if not isinstance(data, dict):
         refuse("the top level is not an object")
-    extra = sorted(set(data) - {"version", "projects", "guards"})
+    extra = sorted(set(data) - {"version", "projects", "global", "guards"})
     if extra:
         refuse("unknown key %s" % extra[0])
     if data.get("version", OPENCODE_RULES_VERSION) != OPENCODE_RULES_VERSION:
@@ -2170,11 +2206,18 @@ def _oc_rules_data(before, path: str) -> dict:
     projects = data.get("projects", {})
     if not isinstance(projects, dict):
         refuse("projects is not an object")
+    def block_ok(block, effects):
+        # The plugin checks every field (devkit.js rulesProblem); so does rules.py.
+        return (isinstance(block, dict) and not set(block) - {"permissions"}
+                and isinstance(block.get("permissions", []), list)
+                and all(_oc_item_ok(it) and set(it) == {"action", "resource", "effect"}
+                        and it["effect"] in effects for it in block.get("permissions", [])))
     for key, proj in projects.items():
-        if not isinstance(proj, dict) or set(proj) - {"permissions"} or \
-                not isinstance(proj.get("permissions", []), list) or \
-                not all(_oc_item_ok(it) for it in proj.get("permissions", [])):
+        if not os.path.isabs(key) or not block_ok(proj, ("allow", "deny", "ask")):
             refuse("project %s has an unexpected form" % key)
+    glob = data.get("global", {"permissions": []})
+    if not block_ok(glob, ("deny",)):
+        refuse("global is not {permissions: [deny items]}")
     guards = data.get("guards", [])
     if not isinstance(guards, list) or not all(
             isinstance(g, dict) and set(g) == {"matcher", "script"}
@@ -2183,6 +2226,8 @@ def _oc_rules_data(before, path: str) -> dict:
         refuse("guards is not a list of {matcher, script} items")
     data["version"] = OPENCODE_RULES_VERSION
     data["projects"], data["guards"] = projects, guards
+    if "global" in data:
+        data["global"] = glob
     return data
 
 
@@ -2272,13 +2317,33 @@ class OpenCodeRenderer:
             if md != os.path.join(oc, "AGENTS.md"):
                 instruction = md               # the config must list the devkit file
         if wanted or instruction:
-            path = _oc_config_path()
+            # Every global config file counts, in load order; devkit writes the last one.
+            paths = _oc_config_paths()
+            path = paths[-1] if paths else _oc_config_path()
+            prior, prior_instr = [], []
+            for p in paths[:-1]:
+                parsed = _oc_parse_config(_read(p), p)
+                prior += _oc_check_config(parsed, p)
+                prior_instr += parsed.get("instructions", [])
             old = _read(path)
-            new = _oc_config_with(old, wanted, path, instruction)
+            new = _oc_config_with(old, wanted, path, instruction, prior, prior_instr)
             if new != old:
                 changes.append(Change(path, None if old is None else old.encode("utf-8"),
                                       new.encode("utf-8"),
                                       _backup_path(path) if old is not None else None))
+        denies = [it for it in wanted if it["effect"] == "deny"]
+        if denies:
+            # The plugin enforces the global denies too: an agent's own allow loads after
+            # the config rules and would win (see "global" above).
+            def update(data):
+                perms = list(data.get("global", {}).get("permissions", []))
+                if not _oc_add(perms, denies):
+                    return False
+                data["global"] = {"permissions": perms}
+                return True
+            change = self._rules_update(update)
+            if change:
+                changes.append(change)
         guards = [r for r in records if r["kind"] == "guard"]
         if guards:
             changes += self._guard_changes(oc, guards)
