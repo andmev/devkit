@@ -95,7 +95,7 @@ class SessionGuideTest(unittest.TestCase):
     def test_route_line_is_a_hint(self):
         d = self.project()
         for text in (self.run_main(io.StringIO(json.dumps({"cwd": d}))), self.run_kiro(d)):
-            self.assertNotIn("one-line change", text)
+            self.assertNotRegex(text, r"one-line\s+change")
             self.assertIn("hint", text)
         self.assertLessEqual(len(self.run_kiro(d)), 2800)
 
