@@ -91,7 +91,6 @@ DATE_CAUSE = re.compile(r"\((\d{4}-\d{2}-\d{2}):\s*(.*?)\.?\)\s*$")
 PERM_LINE = re.compile(r"^-\s+(deny|ask|allow):\s+`([^`]+)`\s*(.*)$")
 GUARD_LINE = re.compile(r"^-\s+guard:\s+`([^`]+)`\s+`([^`]+)`\s*(.*)$")
 SCRIPT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-MATCHER = re.compile(r"^[A-Za-z0-9_|*.()-]+$")
 # A dated rule line in CLAUDE.md: ISO date, or "10-11 Nov 2026" / "7 Dec 2026".
 DATED = re.compile(r"\(\s*(\d{4}-\d{2}-\d{2}|\d{1,2}(?:-\d{1,2})?\s+[A-Z][a-z]{2}\s+\d{4})")
 ITEM = re.compile(r"^(\d+)\.\s+(.*)$|^[-*]\s+(.*)$")
@@ -228,6 +227,18 @@ def strictest(records: list) -> list:
     return [best[k] for k in order]
 
 
+def _valid_matcher(match: str) -> bool:
+    """A Claude Code matcher: "*", plain names (Bash|Write, "Edit, Write") or a regular
+    expression such as ^Bash$ (https://code.claude.com/docs/en/hooks#matcher-patterns)."""
+    if match == "*" or _plain_names(match) is not None:
+        return True
+    try:
+        re.compile(match)
+    except re.error:
+        return False
+    return True
+
+
 def _validate(rec: dict) -> dict:
     kind, match = rec.get("kind"), (rec.get("match") or "").strip()
     if kind not in KINDS:
@@ -246,7 +257,7 @@ def _validate(rec: dict) -> dict:
             raise RulesError("guard script must be a file name in %s" % guards_dir())
         if not os.path.isfile(os.path.join(guards_dir(), script)):
             raise RulesError("guard script not found: %s" % os.path.join(guards_dir(), script))
-        if not MATCHER.match(match):
+        if "`" in match or not _valid_matcher(match):
             raise RulesError("bad guard matcher: %r" % (match,))
     return out
 
@@ -917,8 +928,9 @@ def kiro_matcher(matcher: str):
 # script checks the devkit (Claude) names, so the hook runs it through this runner: it finds
 # every devkit name of the tool ID of the event (KIRO_TOOLS; an MCP ID gives each
 # mcp__<server>__<tool> split; an unknown ID stays as it is), tests the Claude matcher against
-# each of them, and runs the guard with the first name that the matcher selects (fail toward
-# blocking: one alias is enough). It adds file_path when Kiro sends path. The guard's exit
+# each of them, and runs the guard once with each name that the matcher selects (fail toward
+# blocking: the first run that does not exit 0 decides; for example each mcp__<server>__<tool>
+# split of an MCP ID). It adds file_path when Kiro sends path. The guard's exit
 # code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns this
 # file and rewrites it when its text changes.
 KIRO_GUARD_RUNNER = "_run_guard.py"
@@ -928,8 +940,9 @@ _RUNNER_TEXT = '''#!/usr/bin/env python3
 Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
 Each Kiro tool ID of the event has one or more devkit (Claude Code) names (str_replace: Edit
 and MultiEdit). The devkit matcher is tested as Claude Code does against each name, then
-against the ID itself; the guard runs with the first name that the matcher selects, so a
-guard that checks tool_name "Bash" also sees execute_bash. A tool that no name selects is
+against the ID itself; the guard runs once with each name that the matcher selects (the
+first run that does not exit 0 decides), so a guard that checks tool_name "Bash" also sees
+execute_bash. A tool that no name selects is
 allowed without running the guard. Kiro names an MCP tool mcp_<server>_<tool>; a server name
 can hold "_", so every split mcp__<server>__<tool> is a name. An MCP matcher was already
 applied by Kiro (its @ selector), so its guard always runs. Exit code, stdout and stderr of
@@ -985,17 +998,16 @@ def selects(matcher, name):
         return True                        # cannot test: let the guard decide
 
 
-def devkit_name(kiro_name, matcher):
-    """The name the guard gets, or None when the matcher selects no name of this tool."""
+def devkit_names(kiro_name, matcher):
+    """The names the guard gets (one run each), or [] when the matcher selects no name of
+    this tool. An MCP ID can split in several ways, so a guard sees each split."""
     names = candidates(kiro_name)
     if matcher in ("", "*"):
-        return names[0]
-    for name in names:
-        if selects(matcher, name):
-            return name
-    if "mcp__" in matcher:                 # Kiro's @ selector chose this tool
-        return names[0]
-    return None
+        return names[:1]
+    chosen = [name for name in names if selects(matcher, name)]
+    if not chosen and "mcp__" in matcher:  # Kiro's @ selector chose this tool
+        chosen = [n for n in names if n.startswith("mcp__")] or names[:1]
+    return chosen
 
 
 def main(argv):
@@ -1007,22 +1019,31 @@ def main(argv):
         event = json.loads(raw.decode("utf-8"))
     except ValueError:
         event = None
+    inputs = [raw]
     if isinstance(event, dict):
-        if isinstance(event.get("tool_name"), str):
-            name = devkit_name(event["tool_name"], argv[2])
-            if name is None:
-                return 0                   # the Claude matcher does not select this tool
-            event["tool_name"] = name
         tool_input = event.get("tool_input")
         if isinstance(tool_input, dict) and "file_path" not in tool_input \\
                 and isinstance(tool_input.get("path"), str):
             tool_input["file_path"] = tool_input["path"]
-        raw = json.dumps(event).encode("utf-8")
-    try:
-        return subprocess.run([argv[1]], input=raw).returncode
-    except OSError as e:
-        sys.stderr.write("devkit guard %%s did not run: %%s\\n" %% (argv[1], e))
-        return 1
+        names = [None]
+        if isinstance(event.get("tool_name"), str):
+            names = devkit_names(event["tool_name"], argv[2])
+            if not names:
+                return 0                   # the Claude matcher does not select this tool
+        inputs = []
+        for name in names:
+            if name is not None:
+                event["tool_name"] = name
+            inputs.append(json.dumps(event).encode("utf-8"))
+    for data in inputs:
+        try:
+            code = subprocess.run([argv[1]], input=data).returncode
+        except OSError as e:
+            sys.stderr.write("devkit guard %%s did not run: %%s\\n" %% (argv[1], e))
+            return 1
+        if code != 0:
+            return code
+    return 0
 
 
 if __name__ == "__main__":

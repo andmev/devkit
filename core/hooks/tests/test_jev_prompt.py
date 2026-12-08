@@ -427,8 +427,14 @@ class ScriptTest(unittest.TestCase):
         p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
         lines = p.stdout.splitlines()
         self.assertEqual(len(lines), 2)
-        self.assertIn("in ~/.kiro/feedback/unhappy.jsonl", lines[0])
+        self.assertIn("in %s/unhappy.jsonl" % os.path.join(kiro, "feedback"), lines[0])
         self.assertNotIn(".claude", lines[0])
+        env.pop("KIRO_HOME")                     # the default profile keeps the short form
+        os.makedirs(os.path.join(home, ".kiro", "feedback"))
+        with open(os.path.join(home, ".kiro", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(record)
+        p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
+        self.assertIn("in ~/.kiro/feedback/unhappy.jsonl", p.stdout.splitlines()[0])
 
     def test_log_dir_per_harness(self):
         with mock.patch.dict(os.environ, {"KIRO_HOME": "/k"}):

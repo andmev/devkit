@@ -11,7 +11,8 @@ Kiro CLI (KIRO = $KIRO_HOME, else ~/.kiro):
   that the hook commands and skill text name)
 
 The default copies the files. --dev makes symlinks into this checkout's kiro/ folder, so a
-rebuild takes effect at once. The agents name their skills as skill://~/.kiro/skills/...; with a
+rebuild takes effect at once; only KIRO/hooks/devkit.json is always a copy (Kiro does not load
+a symlinked hook file; run the install again after a change to it). The agents name their skills as skill://~/.kiro/skills/...; with a
 KIRO_HOME that is not ~/.kiro, the installer writes each agent file (also with --dev) with that
 path changed to KIRO_HOME, so the agents see the installed skills. The owned paths are listed in KIRO/devkit/install-manifest.json.
 A path that exists and is not in the manifest is foreign: the install stops before any write.
@@ -50,6 +51,9 @@ IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
 OWNED = re.compile(r"^(devkit/hooks|devkit/references|hooks/devkit\.json"
                    r"|skills/devkit-[A-Za-z0-9_.-]+|agents/devkit-[A-Za-z0-9_.-]+\.json)$")
 DEFAULT_SKILL_URI = "skill://~/.kiro/"
+# Kiro CLI 3.8.2 does not load a hook file that is a symlink (smoke run 2026-12-08: kiro.log
+# "hooks.reload.loaded {read:1}" with a linked hooks/devkit.json), so --dev copies this file.
+HOOK_FILE = "hooks/devkit.json"
 
 
 class InstallError(Exception):
@@ -324,6 +328,9 @@ def _install(root: str, targets: list, dev: bool, src: str) -> list:
         if rel in owned:
             remove(dst)
         text = agent_for_home(path, root) if rel.startswith("agents/") else None
+        if rel == HOOK_FILE:                    # Kiro skips a symlinked hook file: copy it
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
         try:
             create(os.path.abspath(path), dst, dev, text)
         except FileExistsError:

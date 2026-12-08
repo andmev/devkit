@@ -139,8 +139,11 @@ class InstallTest(unittest.TestCase):
                              os.path.realpath(os.path.join(KIRO_SRC, folder, name)))
         self.assertEqual(os.path.realpath(self.k("devkit", "hooks")),
                          os.path.realpath(os.path.join(KIRO_SRC, "hooks")))
-        self.assertEqual(os.path.realpath(self.k("hooks", "devkit.json")),
-                         os.path.realpath(os.path.join(KIRO_SRC, "hooks", "devkit.json")))
+        # Kiro does not load a symlinked hook file: always a copy
+        self.assertFalse(os.path.islink(self.k("hooks", "devkit.json")))
+        with open(self.k("hooks", "devkit.json")) as f, \
+                open(os.path.join(KIRO_SRC, "hooks", "devkit.json")) as g:
+            self.assertEqual(f.read(), g.read())
         with open(self.k("devkit", "install-manifest.json")) as f:
             self.assertEqual(json.load(f)["mode"], "dev")
 

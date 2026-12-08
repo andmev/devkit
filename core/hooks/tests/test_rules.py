@@ -1289,6 +1289,33 @@ class KiroGuardReviewTest(KiroBase):
         hook = self.guard_command("mcp__my_srv__.*", "devkit-guard-m2.py")
         self.assertEqual(self.run_cmd(hook["action"]["command"], "mcp_my_srv_query"), 2)
 
+    def test_claude_matcher_forms_are_valid(self):
+        hook = self.guard_command("^Bash$", "devkit-guard-a.py")
+        self.assertNotIn("matcher", hook)
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "fs_write"), 0)
+        hook = self.guard_command("Edit, Write", "devkit-guard-b.py")
+        self.assertEqual(hook["matcher"], "fs_append|str_replace|delete_file|fs_write")
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "str_replace"), 2)
+        for bad in ("Bash(", "Bash`x`"):
+            with self.subTest(bad=bad), self.assertRaises(rules.RulesError):
+                self.add_guard(bad, name="devkit-guard-c.py")
+
+    def test_mcp_guard_runs_once_per_split(self):
+        """mcp_my_srv_query splits as mcp__my__srv_query and mcp__my_srv__query: a guard that
+        checks only the second name still blocks (fail toward blocking)."""
+        body = ('#!/usr/bin/env python3\nimport json, sys\n'
+                'sys.exit(2 if json.load(sys.stdin).get("tool_name") == "mcp__my_srv__query" '
+                'else 0)\n')
+        for i, matcher in enumerate(("mcp__.*", "mcp__my_srv__query", "mcp__my__.*")):
+            with self.subTest(matcher=matcher):
+                hook = self.guard_command(matcher, "devkit-guard-s%d.py" % i)
+                cmd = hook["action"]["command"]
+                write(os.path.join(self.store, "rules", "guards", "devkit-guard-s%d.py" % i), body)
+                write(os.path.join(self.kiro, "devkit", "guards", "devkit-guard-s%d.py" % i), body)
+                want = 0 if matcher == "mcp__my__.*" else 2
+                self.assertEqual(self.run_cmd(cmd, "mcp_my_srv_query"), want)
+                self.assertEqual(self.run_cmd(cmd, "mcp_my_srv_other"), 0)
+
     def test_write_and_edit_guards_cover_append_and_delete(self):
         hook = self.guard_command("Write", "devkit-guard-w.py")
         self.assertEqual(hook["matcher"], "fs_write|fs_append|delete_file")

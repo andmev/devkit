@@ -260,8 +260,10 @@ def _kiro_subagents(path, max_chars):
         call = next((c for i, c in enumerate(calls) if i not in used
                      and c["id"] == rec["session_id"]), None)
         if call is None and first is not None:
-            call = next((c for i, c in enumerate(calls) if i not in used
-                         and c["prompt"] == first), None)
+            # Prompts are cut to max_chars: two briefs with one prefix are ambiguous, so the
+            # fallback takes only a single match (no label rather than a wrong label).
+            same = [c for i, c in enumerate(calls) if i not in used and c["prompt"] == first]
+            call = same[0] if len(same) == 1 else None
         if call is not None:
             used.add(calls.index(call))
             rec["agent_type"] = call["name"]

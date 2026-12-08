@@ -288,6 +288,8 @@ def remind(harness: str = "claude") -> None:
         return
     if n:
         shown = LOG_SHOWN.get(harness, LOG_SHOWN["claude"])
+        if harness == "kiro" and os.environ.get("KIRO_HOME"):
+            shown = LOG_DIR                 # a custom Kiro profile: name its real folder
         mild = "note" if harness == "kiro" else "memory"
         print(f"devkit: {n} unhandled unhappy-user event(s) in {shown}/unhappy.jsonl. "
               "Before other work, run the devkit learn skill on them: find what went wrong and add "

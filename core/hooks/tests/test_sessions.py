@@ -174,6 +174,27 @@ class KiroReader(Base):
                                ("zz", "devkit-worker", "devkit-worker"),
                                ("zzz", None, (brief + "unknown")[:120])])
 
+    def test_subagent_prompt_fallback_skips_an_ambiguous_prefix(self):
+        """Two briefs with the same first MAX_CHARS characters: no label, never a swap."""
+        sess = os.path.join(self.tmp, "kiro-prefix", "sess_y")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+        head = "x" * sessions.MAX_CHARS
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:0%sZ" % i,
+                               "payload": payload}) + "\n"
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            for i, label in ((1, "execution"), (2, "review")):
+                f.write(line(i, {"type": "tool_call", "toolCallId": "c%d" % i,
+                                 "toolName": "invoke_sub_agent",
+                                 "args": {"name": "w", "prompt": head + label,
+                                          "explanation": label}}))
+        for name, label in (("a", "review"), ("b", "execution")):
+            with open(os.path.join(sess, "sub-executions", name + ".jsonl"), "w") as f:
+                f.write(line(3, {"type": "user", "content": head + label}))
+        subs = sessions.read_subagents("kiro", os.path.join(sess, "messages.jsonl"))
+        self.assertEqual([s["agent_type"] for s in subs], [None, None])
+
     def test_subagent_identity_from_sub_agent_start(self):
         # Synthetic: record form from
         # https://skywalking.apache.org/docs/skywalking-ai-sessionizer/latest/en/adapters/kiro/

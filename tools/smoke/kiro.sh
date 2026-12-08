@@ -228,6 +228,8 @@ static() {  # static <text> <command...>
     if "$@" >/dev/null 2>&1; then say "ok      $text"; else say "MISSING $text"; FAILS=$((FAILS + 1)); fi
 }
 static "hooks/devkit.json" test -f "$KIRO_HOME/hooks/devkit.json"
+not_link() { [ ! -L "$1" ]; }   # Kiro does not load a symlinked hook file
+static "hooks/devkit.json is not a symlink" not_link "$KIRO_HOME/hooks/devkit.json"
 static "skills/devkit-plan/SKILL.md" test -f "$KIRO_HOME/skills/devkit-plan/SKILL.md"
 static "agents/devkit-worker.json" test -f "$KIRO_HOME/agents/devkit-worker.json"
 static "devkit/hooks/session_guide.py" test -f "$KIRO_HOME/devkit/hooks/session_guide.py"
