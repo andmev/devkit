@@ -1,0 +1,9 @@
+[placeholders]
+ask = "ask in plain text with numbered options, then stop and wait for the reply"
+todo = "track the steps as a short checklist"
+
+[placeholders.subagent]
+template = "invoke_sub_agent with name: {arg}"
+
+[placeholders.skill]
+template = "/devkit-{arg}"
