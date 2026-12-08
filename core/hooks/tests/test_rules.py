@@ -1536,6 +1536,118 @@ class RunnerMatcherTableTest(unittest.TestCase):
                 self.assertEqual(code, 2)
 
 
+DUMP_GUARD = """#!/usr/bin/env python3
+import json, os, sys
+event = json.load(sys.stdin)
+with open(os.environ["GUARD_LOG"], "a") as f:
+    f.write(json.dumps(event["tool_input"], sort_keys=True) + "\\n")
+"""
+# Guards that check Claude keys only, as migrated guards do.
+BLOCK_GUARDS = {
+    "content": "sys.exit(2 if 'SECRET' in ti.get('content', '') else 0)",
+    "old_string": "sys.exit(2 if 'KEEP' in ti.get('old_string', '') else 0)",
+    "new_string": "sys.exit(2 if 'SECRET' in ti.get('new_string', '') else 0)",
+    "prefix": "sys.exit(2 if ti.get('file_path', '').startswith('/work/project/generated/') else 0)",
+}
+CWD = "/work/project"
+# Kiro tool ID, Kiro tool_input -> the Claude keys that the guard must also see.
+KIRO_INPUTS = (
+    ("fs_write", {"path": "generated/a.py", "text": "SECRET"},
+     {"file_path": "/work/project/generated/a.py", "content": "SECRET"}),
+    ("fs_append", {"path": "./generated/../generated/a.py", "text": "SECRET"},
+     {"file_path": "/work/project/generated/a.py", "content": "SECRET"}),
+    ("str_replace", {"path": "generated/a.py", "oldStr": "KEEP", "newStr": "SECRET"},
+     {"file_path": "/work/project/generated/a.py", "old_string": "KEEP",
+      "new_string": "SECRET"}),
+    ("delete_file", {"targetFile": "generated/a.py"},
+     {"file_path": "/work/project/generated/a.py"}),
+    ("delete_file", {"path": "/work/project/generated/a.py"},
+     {"file_path": "/work/project/generated/a.py"}),
+    ("fs_write", {"command": "create", "path": "/work/project/generated/a.py",
+                  "file_text": "SECRET"},
+     {"file_path": "/work/project/generated/a.py", "content": "SECRET"}),
+    ("fs_write", {"command": "str_replace", "path": "generated/a.py", "old_str": "KEEP",
+                  "new_str": "SECRET"},
+     {"file_path": "/work/project/generated/a.py", "old_string": "KEEP",
+      "new_string": "SECRET"}),
+    ("code", {"path": "generated/a.py"}, {"file_path": "/work/project/generated/a.py"}),
+    ("read_file", {"path": "generated/a.py"}, {"file_path": "/work/project/generated/a.py"}),
+    # Real captured payload (harness-fixtures/kiro/hook-inputs.jsonl).
+    ("execute_bash", {"command": "echo fine", "description": "Run fourth echo command",
+                      "cwd": None, "start_in_background": None, "timeout": None},
+     {"command": "echo fine"}),
+)
+
+
+class RunnerInputTest(unittest.TestCase):
+    """Each Kiro tool payload gets the Claude tool_input keys (the Kiro keys stay), and a
+    guard that checks only Claude keys blocks the Kiro event."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="devkit-runner-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.runner = os.path.join(self.dir, rules.KIRO_GUARD_RUNNER)
+        with open(self.runner, "wb") as f:
+            f.write(rules.kiro_guard_runner_text())
+        self.log = os.path.join(self.dir, "log")
+
+    def guard(self, name, text):
+        path = os.path.join(self.dir, name)
+        write(path, text)
+        os.chmod(path, 0o755)
+        return path
+
+    def run_runner(self, guard, tool, tool_input, cwd=CWD):
+        if os.path.exists(self.log):
+            os.unlink(self.log)
+        event = {"hook_event_name": "PreToolUse", "cwd": cwd, "tool_name": tool,
+                 "tool_input": tool_input}
+        r = subprocess.run([sys.executable, self.runner, guard, ""],
+                           input=json.dumps(event), universal_newlines=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(os.environ, GUARD_LOG=self.log))
+        return r.returncode
+
+    def test_kiro_input_gets_claude_keys(self):
+        dump = self.guard("dump.py", DUMP_GUARD)
+        for tool, kiro_input, want in KIRO_INPUTS:
+            with self.subTest(tool=tool, keys=sorted(kiro_input)):
+                self.assertEqual(self.run_runner(dump, tool, dict(kiro_input)), 0)
+                with open(self.log) as f:
+                    runs = [json.loads(line) for line in f.read().splitlines()]
+                self.assertTrue(runs)
+                for got in runs:
+                    for key, value in want.items():
+                        self.assertEqual(got.get(key), value, key)
+                    for key, value in kiro_input.items():
+                        if key not in want:
+                            self.assertEqual(got.get(key), value, key)
+
+    def test_claude_key_guards_block_kiro_events(self):
+        for kind, body in BLOCK_GUARDS.items():
+            guard = self.guard(kind + ".py", "#!/usr/bin/env python3\nimport json, sys\n"
+                               "ti = json.load(sys.stdin)['tool_input']\n" + body + "\n")
+            for tool, kiro_input, want in KIRO_INPUTS:
+                blocks = ("SECRET" in want.get("content", "") if kind == "content" else
+                          "KEEP" in want.get("old_string", "") if kind == "old_string" else
+                          "SECRET" in want.get("new_string", "") if kind == "new_string" else
+                          want.get("file_path", "").startswith("/work/project/generated/"))
+                with self.subTest(kind=kind, tool=tool, keys=sorted(kiro_input)):
+                    self.assertEqual(self.run_runner(guard, tool, dict(kiro_input)),
+                                     2 if blocks else 0)
+
+    def test_claude_keys_win_and_no_cwd_keeps_relative(self):
+        dump = self.guard("dump.py", DUMP_GUARD)
+        self.run_runner(dump, "fs_write", {"path": "a.py", "file_path": "/x/b.py",
+                                           "text": "t", "content": "c"})
+        with open(self.log) as f:
+            got = json.loads(f.readline())
+        self.assertEqual((got["file_path"], got["content"]), ("/x/b.py", "c"))
+        self.run_runner(dump, "fs_write", {"path": "a.py"}, cwd=None)
+        with open(self.log) as f:
+            self.assertEqual(json.loads(f.readline())["file_path"], "a.py")
+
+
 class EmptyGuardMatcherTest(Base):
     def test_empty_matcher_is_valid_and_means_all(self):
         write(os.path.join(self.store, "rules", "guards", "devkit-guard-e.sh"),

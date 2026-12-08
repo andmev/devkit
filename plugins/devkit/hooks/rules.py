@@ -816,6 +816,25 @@ KIRO_TOOLS = (
     ("remote_web_search", ("WebSearch",)),
     ("invoke_sub_agent", ("Agent", "Task")),
 )
+# Kiro tool ID -> (Kiro tool_input key, Claude tool_input key) pairs. The guard runner copies
+# each Kiro value to the Claude key (https://code.claude.com/docs/en/hooks#pretooluse-input:
+# file_path, content, old_string, new_string, command) when the Claude key is not there yet;
+# the first pair that gives a key wins and the Kiro keys stay. Kiro keys: fs_write/fs_append
+# path+text, str_replace path+oldStr+newStr, delete_file targetFile
+# (https://github.com/watany-dev/ptuf/blob/main/docs/design/kiro-cli.md, "tool_input");
+# file_text/old_str/new_str: the older fs_write form with a command key. Every other tool
+# (and a tool not in this table) gets path -> file_path.
+KIRO_INPUT_KEYS = (
+    ("fs_write", (("path", "file_path"), ("text", "content"), ("file_text", "content"),
+                  ("old_str", "old_string"), ("new_str", "new_string"))),
+    ("fs_append", (("path", "file_path"), ("text", "content"), ("new_str", "content"))),
+    ("str_replace", (("path", "file_path"), ("oldStr", "old_string"),
+                     ("newStr", "new_string"), ("old_str", "old_string"),
+                     ("new_str", "new_string"))),
+    ("delete_file", (("targetFile", "file_path"), ("path", "file_path"))),
+    ("execute_bash", (("cmd", "command"),)),
+    ("execute_pwsh", (("cmd", "command"),)),
+)
 # Claude tool name -> its Kiro tool IDs (hook matcher), made from KIRO_TOOLS.
 KIRO_TOOL_IDS = {}
 for _kiro_id, _names in KIRO_TOOLS:
@@ -952,7 +971,8 @@ def kiro_matcher(matcher: str):
 # mcp__<server>__<tool> split; an unknown ID stays as it is), tests the Claude matcher against
 # each of them, and runs the guard once with each name that the matcher selects ("", "*":
 # every name; fail toward blocking: the first run that does not exit 0 decides; for example
-# each mcp__<server>__<tool> split of an MCP ID). It adds file_path when Kiro sends path. The guard's exit
+# each mcp__<server>__<tool> split of an MCP ID). It copies the Kiro input keys to the Claude
+# keys (KIRO_INPUT_KEYS) and makes a relative file_path absolute against the event cwd. The guard's exit
 # code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns this
 # file and rewrites it when its text changes.
 KIRO_GUARD_RUNNER = "_run_guard.py"
@@ -967,15 +987,34 @@ against the ID itself; the guard runs once with each name that the matcher selec
 execute_bash. A tool that no name selects is
 allowed without running the guard. Kiro names an MCP tool mcp_<server>_<tool>; a server name
 can hold "_", so every split mcp__<server>__<tool> is a name. An MCP matcher was already
-applied by Kiro (its @ selector), so its guard always runs. Exit code, stdout and stderr of
-the guard pass through.
+applied by Kiro (its @ selector), so its guard always runs. Before the runs, the Kiro input
+keys are copied to the Claude keys (INPUT_KEYS: text -> content, oldStr -> old_string, ...;
+the Kiro keys stay) and a relative file_path is made absolute against the event cwd. Exit
+code, stdout and stderr of the guard pass through.
 """
 import json
+import os
 import re
 import subprocess
 import sys
 
 TOOLS = %(tools)s
+INPUT_KEYS = %(input_keys)s
+DEFAULT_KEYS = (("path", "file_path"),)
+
+
+def claude_input(kiro_name, tool_input, cwd):
+    """Add the Claude keys to a Kiro tool_input (in place) and make file_path absolute."""
+    for kiro_key, claude_key in INPUT_KEYS.get(kiro_name, DEFAULT_KEYS):
+        if claude_key not in tool_input and isinstance(tool_input.get(kiro_key), str):
+            tool_input[claude_key] = tool_input[kiro_key]
+    path = tool_input.get("file_path")
+    if isinstance(path, str) and path:
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path) and isinstance(cwd, str) and os.path.isabs(cwd):
+            path = os.path.join(cwd, path)
+        if os.path.isabs(path):
+            tool_input["file_path"] = os.path.normpath(path)
 
 
 PLAIN = re.compile(r"^[A-Za-z0-9_\\-\\s,|]*$")
@@ -1046,9 +1085,8 @@ def main(argv):
     inputs = [raw]
     if isinstance(event, dict):
         tool_input = event.get("tool_input")
-        if isinstance(tool_input, dict) and "file_path" not in tool_input \\
-                and isinstance(tool_input.get("path"), str):
-            tool_input["file_path"] = tool_input["path"]
+        if isinstance(tool_input, dict):
+            claude_input(event.get("tool_name"), tool_input, event.get("cwd"))
         names = [None]
         if isinstance(event.get("tool_name"), str):
             names = devkit_names(event["tool_name"], argv[2])
@@ -1077,7 +1115,8 @@ if __name__ == "__main__":
 
 def kiro_guard_runner_text() -> bytes:
     tools = "{%s}" % ", ".join("%r: %r" % (k, v) for k, v in KIRO_TOOLS)
-    return (_RUNNER_TEXT % {"tools": tools}).encode("utf-8")
+    input_keys = "{%s}" % ", ".join("%r: %r" % (k, v) for k, v in KIRO_INPUT_KEYS)
+    return (_RUNNER_TEXT % {"tools": tools, "input_keys": input_keys}).encode("utf-8")
 
 
 def kiro_guard_command(runner: str, script: str, matcher: str) -> str:
