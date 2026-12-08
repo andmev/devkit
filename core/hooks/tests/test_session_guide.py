@@ -39,6 +39,8 @@ class SessionGuideTest(unittest.TestCase):
         self.assertNotIn("${CLAUDE_PLUGIN_ROOT}", out)
         self.assertIn(os.path.join(os.path.dirname(HOOKS), "hooks", "devkitlib.py"), out)
         self.assertNotIn("Project rules", out)
+        self.assertIn("Stack layers and domain skills:", out)
+        self.assertIn("the strictest rule wins", out)
 
     def test_session_id_only_for_kiro(self):
         d = self.project()
@@ -60,6 +62,7 @@ class SessionGuideTest(unittest.TestCase):
         d = self.project(rules="- 2026-12-08: lesson\n" * 2000)
         out = self.run_main(io.StringIO(json.dumps({"cwd": d})))
         self.assertLess(len(out), 9000)
+        self.assertIn("Stack layers and domain skills:", out)    # long rules never cut the guide
         self.assertIn("[Cut here. Read the full file: %s]" % os.path.join(self.folder, "rules.md"), out)
 
     def test_nothing_without_project_md(self):

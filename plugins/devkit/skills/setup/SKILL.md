@@ -16,6 +16,18 @@ they name (https://code.claude.com/docs/en/permissions#bash-rule-limits).
 - devkit puts NOTHING into the project repository. All devkit data goes into the store folder
   `~/.devkit/projects/<key>/`. The only file in the checkout that this skill writes is
   `.claude/settings.local.json` (Claude Code reads it; the user's global gitignore ignores it).
+- "The local settings file" is the `.claude/settings.local.json` that Claude Code reads for the
+  repository: the one at the root of the MAIN checkout. In a git repository, Claude Code (v2.1.211
+  or later) reads and writes the local file at the repository root, and in a worktree it uses the
+  file at the main checkout's root
+  (https://code.claude.com/docs/en/settings#where-claude-code-keeps-the-local-file-in-a-git-repository).
+  Find that root with `git rev-parse --path-format=absolute --git-common-dir`: if the output
+  ends in `/.git`, the root is its parent folder; else (a submodule or a bare repository) use
+  `git rev-parse --show-toplevel`. A file in a worktree or a sub-folder is only an old copy:
+  where both files set the same key, the root file wins. So read and write the root file, also
+  when setup runs in a worktree. The docs name exceptions (outside a git repository, a
+  repository root that is the home folder, Windows, a root or `.git` / `.claude` that the user
+  does not own): then use `.claude/settings.local.json` in the current folder.
 - Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json`,
   `.claude/rules/*`, `.gitignore` or `.git/info/exclude`. Read them only.
 - Never commit, never push, never open a PR. Do not make a branch or a worktree.
@@ -67,15 +79,37 @@ project-dir --create`. It prints the folder.
    nox), `Cargo.toml`, `go.mod` and an existing `.claude/rules/testing.md` (read only). Find the
    targeted command (one file or one test) and the full-suite command(s). Do not run the full
    suites.
-5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json` and
-   `.claude/settings.local.json`, if they exist. Note the project rules that touch a preset item
+5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json` and the local
+   settings file (see "Rules for this skill"), if they exist. Note the project rules that touch a preset item
    (for example "never push to main", "ask before deploy"). Do not change these files.
+
+6. Stack signals: a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` file in the repository
+   root or a sub-folder (not `node_modules`), or `wrangler` in a `package.json` dependency
+   section. Any signal means the stack `cloudflare`. Also read `.github/workflows/*` for deploy
+   commands and environment names (read only).
+7. Stack plugins: run `claude plugin list --available --json`. In its `installed` list, the
+   devkit entry has the `id` `devkit@<marketplace>`; `<marketplace>` is the devkit marketplace.
+   A stack plugin is a plugin of that marketplace named `devkit-*` other than `devkit`: an
+   `installed` entry with the `id` `devkit-*@<marketplace>`, or an `available` entry with
+   `marketplaceName` `<marketplace>` and `name` `devkit-*`. If the command fails or shows no
+   devkit entry, run `claude plugin marketplace list --json` and read
+   `<installLocation>/.claude-plugin/marketplace.json` of the marketplace that lists `devkit`.
+   Do not read `${CLAUDE_PLUGIN_ROOT}/../..`: that is the plugin cache, not the marketplace.
+   A stack plugin maps to a signal by name (`devkit-cloudflare` = Cloudflare signals). No stack
+   plugin found: skip the stack question and say so in the report.
 
 Do not ask about CI or a dev site: exec asks when it first needs them.
 
 ## 3. Ask one question
 
 Use AskUserQuestion: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
+When step 2.6 found a signal and step 2.7 found the matching stack plugin, ask a second
+question in the same AskUserQuestion call: "Which stack layers do you want to enable for this
+project?" (multi-select). Options: each detected stack plugin (marked Recommended), then
+`No stack layer`. AskUserQuestion needs 2 to 4 options, so `No stack layer` is always there;
+more than three detected layers: offer the first three and name the others in the report.
+`No stack layer`, alone or with others, means no layer. No signal: do not ask, and enable no
+layer.
 Apply the preset; use the base branch name in item 1. A project rule from step 2.5 that is
 stricter than the preset wins.
 
@@ -120,6 +154,48 @@ Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow
 guess. If you found none, keep only the permissions.md line and name the item in the report.
 Items 6, 12 and 13 never give settings rules.
 
+Production env name that the guard hook does not know. The `devkit-cloudflare` guard hook knows
+these production names: production, prod, prd, live, main, master. When the project uses another
+name for its production env (found in step 2.3 or 2.6, for example `release` or `pro`), write
+`ask` rules for it, one set per name `<name>`:
+
+- `Bash(*wrangler*--env <name>*)`
+- `Bash(*wrangler*--env=<name>*)`
+- `Bash(*wrangler*-e <name>*)`
+- `Bash(*wrangler*-e=<name>*)`
+
+A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
+(`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
+matches longer words
+(https://code.claude.com/docs/en/permissions#wildcard-patterns). Show this table in the setup
+output; each command must match the rule in the second column:
+
+| Sample command | Matching rule |
+|---|---|
+| `npx wrangler deploy --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `wrangler d1 execute DB --remote --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `pnpm wrangler deploy -e <name>` | `Bash(*wrangler*-e <name>*)` |
+| `pnpm wrangler deploy -e=<name>` | `Bash(*wrangler*-e=<name>*)` |
+| `bunx wrangler deploy --env=<name>` | `Bash(*wrangler*--env=<name>*)` |
+| `wrangler deploy --env <name> --dry-run` | `Bash(*wrangler*--env <name>*)` |
+
+These rules ask on every match, also for a read command. They add protection to the hook and
+never replace it. Add them to the `setup rules` line.
+
+Pages production branch that the guard hook does not know. The hook treats a Pages deploy with
+the `--branch` `main`, `master`, `production`, `prod`, `prd` or `live` (or no `--branch`) as
+production. A deploy to the Pages project's production branch is a production deploy
+(https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments).
+When the project has a Pages project (`pages_build_output_dir` in the wrangler config, or a
+`wrangler pages deploy` step in CI) and step 2.3 or 2.6 shows its production branch `<branch>`
+with another name (for example the `--branch` of the production deploy step in CI), write these
+`ask` rules:
+
+- `Bash(*wrangler*pages*--branch <branch>*)`
+- `Bash(*wrangler*pages*--branch=<branch>*)`
+
+If the files do not show the production branch, write no rule and name the gap in the report.
+
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
@@ -150,7 +226,28 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    - tests targeted: npx vitest run <file>
    - tests full: npm test (CI only)
    - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
+   - stacks: devkit-cloudflare
+   - envs: dev, prod
+   - dev branch: develop
+   - deploy dev: npx wrangler deploy --env dev
+   - deploy prod: npx wrangler deploy --env prod
+   - rollback: npx wrangler rollback --env prod
+   - databases: DB
+   - migrations: npx wrangler d1 migrations apply DB --env dev --remote
    ```
+
+   Stack keys. Write `stacks:` with the layers the user picked in section 3 (no layer: no
+   `stacks:` line; a rerun removes the old `stacks:` line and the stack keys of each layer
+   that the user did not pick). For `devkit-cloudflare` also write `envs:`, `dev branch:`,
+   `deploy dev:`, `deploy prod:`, `rollback:`, `databases:` and `migrations:` (the keys that the
+   stack skills read). Detect the values from the wrangler config (`env` blocks, `d1_databases`,
+   `migrations_dir`) and the CI workflows (deploy steps). `dev branch:` is the branch whose push
+   starts the CI workflow that deploys with `--env <dev env>` (its `on.push.branches`, or the
+   `branches` of the `workflow_run` that starts it). Never write the base branch there only
+   because it is the base branch, and never a production branch. Write only what you found. Do not
+   guess: if a value is not in the files, ask once in the final questions of the report (not
+   now) and write `unknown` until the user answers. Keep the stack keys of a picked layer that
+   this run does not set (for example `dev site:` stays as it is).
 
    Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 
@@ -168,15 +265,25 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    - ...
    ```
 
-4. `<checkout>/.claude/settings.local.json`. Before you write, run
-   `git check-ignore -q .claude/settings.local.json`. If git does not ignore it, do not write
-   any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
+4. `<main checkout root>/.claude/settings.local.json`, the local settings file (see "Rules for
+   this skill"; in a worktree it is NOT the worktree's file). Before you write, run
+   `git -C <main checkout root> check-ignore -q .claude/settings.local.json`. If git does not
+   ignore it, do not write any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
    gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
-   there only after the user's yes. Then let the devkit rules renderer plan the file from the
-   `setup rules` line of project.md:
+   there only after the user's yes.
+
+   Stack layers first. For each picked stack layer, set
+   `enabledPlugins["devkit-cloudflare@devkit"]` to `true` (use the plugin name from step 2.7).
+   For each layer in the old `stacks:` line that the user did not pick this time, set its
+   `enabledPlugins` entry to `false`. Make this change with one Edit tool call (one
+   Write tool call with `{"enabledPlugins": {...}}` when the file is new), before the rules
+   renderer runs: after the renderer the self-protect deny rule is active. Keep every other key.
+   No layer to change: skip this edit.
+
+   Then let the devkit rules renderer plan the file from the `setup rules` line of project.md:
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness all-installed --current claude --scope project --project "<checkout>"
+   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness all-installed --current claude --scope project --project "<main checkout root>"
    ```
 
    It never writes a Claude Code file. It prints a `claude plan` for
@@ -203,13 +310,17 @@ computes the removal of only the old setup rules that the new line does not have
 `Write(/.claude/settings.local.json)` rule. It keeps the self-protect rules and all other rules.
 After the first run the file has the self-protect rule, so the planned edit of a rerun that
 changes rules is blocked (see above). If the command is blocked, do the same: do not try other
-write paths.
+write paths. A blocked stack layer edit is the same: show the full new merged JSON, including
+`enabledPlugins`, and tell the user to paste it.
+Never write `.claude/settings.json`: `enabledPlugins` goes only to `.claude/settings.local.json`
+(local scope: https://code.claude.com/docs/en/plugins/install).
 
 ## 6. Activation
 
 devkit is enabled globally, but its hooks do nothing in a project until `<store>/project.md`
-exists. The file that you wrote in step 5 turns devkit on for this project. Do not change
-plugin scopes.
+exists. The file that you wrote in step 5 turns devkit on for this project. Setup changes plugin
+scopes only for stack layers, only in local scope, and only after the user picked them in
+section 3. Setup never changes the scope of `devkit` itself or of any other plugin.
 
 ## 7. Report
 
@@ -217,8 +328,15 @@ plugin scopes.
    base branch; test commands.
 2. Work project: tell the user to turn on branch protection for <base> (and `main`) in the
    repository settings (another command form can bypass a Bash deny rule). Do not change them.
-3. Say that nothing in the repository changed except `.claude/settings.local.json`, and that
-   nothing was committed or pushed.
-4. The rules live in this checkout only. Another checkout or worktree of the same project gets
-   them when setup runs there, or when the project's `.worktreeinclude` copies the file.
-5. Tell the user to run `/permissions` to see the active rules.
+3. Say that nothing in the repository changed except the local settings file (give its full
+   path), and that nothing was committed or pushed.
+4. The rules and the layer choice live in the main checkout's local settings file. Every worktree
+   of that checkout uses it (Claude Code v2.1.211 or later). Another clone of the same project
+   gets them when setup runs there.
+5. Name the enabled stack layers (or "none") and each layer that this rerun turned off
+   (`enabledPlugins` set to `false` in the main checkout's local settings file, removed from
+   `stacks:`). When a layer plugin is not installed (check with `claude plugin list`), give the
+   command: `claude plugin install devkit-cloudflare@devkit
+   --scope local`. The `enabledPlugins` entry only turns an installed plugin on. Also list any
+   stack key set to `unknown` and the default you used.
+6. Tell the user to run `/permissions` to see the active rules.

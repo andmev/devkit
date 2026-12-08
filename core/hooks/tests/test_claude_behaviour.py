@@ -50,6 +50,10 @@ class ClaudeBehaviourTest(unittest.TestCase):
                         HOME=self.state, TYPESAFE_API_KEY="short key")
         self.old = old_plugin(self)
         self.new = os.path.dirname(HOOKS.rstrip("/"))
+        # The guide text changed on purpose after v0.3.1 (stack layers, devkit 0.4.0). This test
+        # checks the hook scripts, so the old scripts print the current guide.
+        guide = os.path.join("references", "routing.md")
+        shutil.copyfile(os.path.join(self.new, guide), os.path.join(self.old, guide))
 
     def lines(self):
         with open(os.path.join(FIXTURES, "claude-hook-inputs.jsonl")) as f:

@@ -73,11 +73,25 @@ project-dir --create`. It prints the folder.
    exist. Note the project rules that touch a preset item
    (for example "never push to main", "ask before deploy"). Do not change these files.
 
+6. Stack signals: a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` file in the repository
+   root or a sub-folder (not `node_modules`), or `wrangler` in a `package.json` dependency
+   section. Any signal means the stack `cloudflare`. Also read `.github/workflows/*` for deploy
+   commands and environment names (read only).
+7. Stack plugins: Kiro CLI has no devkit stack layers yet. Skip the stack question, enable no
+   layer, write no `stacks:` line and say so in the report.
+
 Do not ask about CI or a dev site: exec asks when it first needs them.
 
 ## 3. Ask one question
 
 Use a plain-text question with numbered options, then stop and wait for the answer: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
+When step 2.6 found a signal and step 2.7 found the matching stack plugin, ask a second
+question in the same a plain-text question with numbered options, then stop and wait for the answer call: "Which stack layers do you want to enable for this
+project?" (multi-select). Options: each detected stack plugin (marked Recommended), then
+`No stack layer`. a plain-text question with numbered options, then stop and wait for the answer needs 2 to 4 options, so `No stack layer` is always there;
+more than three detected layers: offer the first three and name the others in the report.
+`No stack layer`, alone or with others, means no layer. No signal: do not ask, and enable no
+layer.
 Apply the preset; use the base branch name in item 1. A project rule from step 2.5 that is
 stricter than the preset wins.
 
@@ -122,6 +136,48 @@ Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow
 guess. If you found none, keep only the permissions.md line and name the item in the report.
 Items 6, 12 and 13 never give rules.
 
+Production env name that the guard hook does not know. The `devkit-cloudflare` guard hook knows
+these production names: production, prod, prd, live, main, master. When the project uses another
+name for its production env (found in step 2.3 or 2.6, for example `release` or `pro`), write
+`ask` rules for it, one set per name `<name>`:
+
+- `Bash(*wrangler*--env <name>*)`
+- `Bash(*wrangler*--env=<name>*)`
+- `Bash(*wrangler*-e <name>*)`
+- `Bash(*wrangler*-e=<name>*)`
+
+A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
+(`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
+matches longer words
+(https://code.claude.com/docs/en/permissions#wildcard-patterns). Show this table in the setup
+output; each command must match the rule in the second column:
+
+| Sample command | Matching rule |
+|---|---|
+| `npx wrangler deploy --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `wrangler d1 execute DB --remote --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `pnpm wrangler deploy -e <name>` | `Bash(*wrangler*-e <name>*)` |
+| `pnpm wrangler deploy -e=<name>` | `Bash(*wrangler*-e=<name>*)` |
+| `bunx wrangler deploy --env=<name>` | `Bash(*wrangler*--env=<name>*)` |
+| `wrangler deploy --env <name> --dry-run` | `Bash(*wrangler*--env <name>*)` |
+
+These rules ask on every match, also for a read command. They add protection to the hook and
+never replace it. Add them to the `setup rules` line.
+
+Pages production branch that the guard hook does not know. The hook treats a Pages deploy with
+the `--branch` `main`, `master`, `production`, `prod`, `prd` or `live` (or no `--branch`) as
+production. A deploy to the Pages project's production branch is a production deploy
+(https://developers.cloudflare.com/pages/functions/wrangler-configuration/#production-and-preview-deployments).
+When the project has a Pages project (`pages_build_output_dir` in the wrangler config, or a
+`wrangler pages deploy` step in CI) and step 2.3 or 2.6 shows its production branch `<branch>`
+with another name (for example the `--branch` of the production deploy step in CI), write these
+`ask` rules:
+
+- `Bash(*wrangler*pages*--branch <branch>*)`
+- `Bash(*wrangler*pages*--branch=<branch>*)`
+
+If the files do not show the production branch, write no rule and name the gap in the report.
+
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
@@ -153,7 +209,28 @@ behavior").
    - tests targeted: npx vitest run <file>
    - tests full: npm test (CI only)
    - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
+   - stacks: devkit-cloudflare
+   - envs: dev, prod
+   - dev branch: develop
+   - deploy dev: npx wrangler deploy --env dev
+   - deploy prod: npx wrangler deploy --env prod
+   - rollback: npx wrangler rollback --env prod
+   - databases: DB
+   - migrations: npx wrangler d1 migrations apply DB --env dev --remote
    ```
+
+   Stack keys. Write `stacks:` with the layers the user picked in section 3 (no layer: no
+   `stacks:` line; a rerun removes the old `stacks:` line and the stack keys of each layer
+   that the user did not pick). For `devkit-cloudflare` also write `envs:`, `dev branch:`,
+   `deploy dev:`, `deploy prod:`, `rollback:`, `databases:` and `migrations:` (the keys that the
+   stack skills read). Detect the values from the wrangler config (`env` blocks, `d1_databases`,
+   `migrations_dir`) and the CI workflows (deploy steps). `dev branch:` is the branch whose push
+   starts the CI workflow that deploys with `--env <dev env>` (its `on.push.branches`, or the
+   `branches` of the `workflow_run` that starts it). Never write the base branch there only
+   because it is the base branch, and never a production branch. Write only what you found. Do not
+   guess: if a value is not in the files, ask once in the final questions of the report (not
+   now) and write `unknown` until the user answers. Keep the stack keys of a picked layer that
+   this run does not set (for example `dev site:` stays as it is).
 
    Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 
@@ -215,4 +292,5 @@ this project. Do not change the installed hooks.
    gets them when setup runs there, or with
    `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "<path>"`.
 5. Tell the user where the active rules are: `~/.kiro/settings/permissions.yaml` (global) and
-   the workspace file from step 5.4 (this project).
+   the workspace file from step 5.4 (this project). Say that Kiro CLI has no devkit stack
+   layers yet (step 2.7).
