@@ -136,6 +136,61 @@ class KiroReader(Base):
         self.assertIsNone(r["usage"])
         self.assertEqual(r["prompts"][0]["text"], "no usage prompt")
 
+    def kiro_live(self, turns):
+        """A Kiro 3.9.0 session in the record shape of runs/kiro-recheck-4.log: turn_start,
+        usage_summary {promptTurnSummaries, turnId, executionId} only at the turn end; one
+        sub-execution with no usage_summary (Kiro writes `usage: null` for it).
+        turns: [(turn id, credits or None for the current turn)]."""
+        sess = os.path.join(self.tmp, "kiro-live", "sess_live")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:%02dZ" % len(rows),
+                               "payload": payload}) + "\n"
+        rows = []
+        for tid, credits in turns:
+            rows.append(line(tid + "-turn-start", {"type": "turn_start", "executionId": tid,
+                                                   "turnId": tid}))
+            rows.append(line(tid + "-u", {"type": "user", "content": "prompt " + tid}))
+            rows.append(line(tid + "-c", {"type": "tool_call", "toolCallId": "call-" + tid,
+                                          "toolName": "invoke_sub_agent",
+                                          "args": {"name": "devkit-worker", "prompt": "brief",
+                                                   "explanation": "Stats"},
+                                          "executionId": tid, "turnId": tid}))
+            if credits is not None:
+                rows.append(line(tid + "-usage", {
+                    "type": "usage_summary", "promptTurnSummaries": [
+                        {"unit": "credit", "unitPlural": "credits", "usage": credits,
+                         "usedTools": ["invoke_sub_agent"]}],
+                    "elapsedTime": 8504, "status": "success", "executionId": tid,
+                    "turnId": tid}))
+                rows.append(line(tid + "-turn-end", {"type": "turn_end", "stopReason": "end_turn",
+                                                     "executionId": tid, "turnId": tid}))
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            f.writelines(rows)
+        with open(os.path.join(sess, "sub-executions", "call-t1.jsonl"), "w") as f:
+            f.write(line("s1", {"type": "turn_start", "executionId": "s", "turnId": "s"}))
+            f.write(line("s2", {"type": "user", "content": "brief"}))
+        return os.path.join(sess, "messages.jsonl")
+
+    def test_kiro_credits_of_completed_turns_and_pending_current_turn(self):
+        path = self.kiro_live([("t1", 3.22), ("t2", None)])
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u, {"credits": 3.22, "unit": "credit", "completed_turns": 1,
+                             "pending": "credits: pending (Kiro writes usage at turn end)"})
+        subs = sessions.read_subagents("kiro", path)
+        self.assertEqual(len(subs), 1)
+        self.assertIsNone(subs[0]["usage"])           # a sub-execution never gets "pending"
+
+    def test_kiro_only_the_current_turn_is_pending(self):
+        u = sessions.read_session("kiro", self.kiro_live([("t1", None)]))["usage"]
+        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "completed_turns": 0,
+                             "pending": "credits: pending (Kiro writes usage at turn end)"})
+
+    def test_kiro_all_turns_complete_has_no_pending_note(self):
+        u = sessions.read_session("kiro", self.kiro_live([("t1", 1.5), ("t2", 0.25)]))["usage"]
+        self.assertEqual(u, {"credits": 1.75, "unit": "credit"})
+
     def test_find_by_cwd_newest_first(self):
         found = sessions.find_sessions("kiro", CWD)
         self.assertEqual([f["session_id"] for f in found], ["sess_abc", "sess_nousage"])

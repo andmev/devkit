@@ -95,6 +95,11 @@ class ClaudeRegressionTest(unittest.TestCase):
         self.assertIn("Always run this step before Step 10, also when the push or the PR will "
                       "fail. Step 10 does not decide whether this step runs.", built)
         self.assertIn('- Show the Stats report from Step 9 here, or "stats failed: <reason>".', built)
+        # Kiro backlog fixes: the lead pastes the stats block verbatim (no one-line summary).
+        self.assertIn("Step 11 pastes the same block verbatim into the final report, and a "
+                      "one-line summary of it is not enough.", built)
+        self.assertIn("Paste the full Stats markdown block verbatim, as the stats agent "
+                      "returned it", built)
         # Text outside Step 9 and the Step 11 stats line did not change.
         for text in (built, base):
             self.assertEqual(text.count("### Step 9."), 1)

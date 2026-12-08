@@ -12,7 +12,11 @@ Logs that it reads (read only; it never writes):
   project's sessions are the bucket of `--cwd` plus every session whose `session.json`
   `workspacePaths` is inside the project (a subfolder or any worktree); subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
-  Usage: credits from `usage_summary` (Kiro has no token counts). A subagent log is matched
+  Usage: credits from `usage_summary` (Kiro has no token counts). Kiro 3.9.0 writes a turn's
+  `usage_summary` only at the turn end: when the last `turn_start` of a main log has no
+  `usage_summary` yet (the run is live), usage is the credits of the completed turns plus
+  `completed_turns` and `pending` (KIRO_PENDING). A sub-execution log has no usage_summary
+  (`usage: null`) and never gets `pending`. A subagent log is matched
   to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
   `subAgentName`, `explanation`) or an `invoke_sub_agent` tool call (`toolCallId`,
   `{name, prompt, explanation}`) - by that ID or else by the same first prompt: `agent_type` is the
@@ -36,7 +40,8 @@ Common record (a harness or a log without usage data gives `"usage": null`, not 
      "usage": null
               | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                  "output_tokens", "total_tokens"}          (claude)
-              | {"credits", "unit": "credit"}               (kiro)
+              | {"credits", "unit": "credit"}               (kiro; a live turn adds
+                 "completed_turns", "pending")
               | {"input_tokens", "output_tokens", "reasoning_tokens",
                  "cache_read_input_tokens", "cache_creation_input_tokens", "total_tokens",
                  "cost" (USD, when OpenCode stored it)}      (opencode)}
@@ -255,13 +260,26 @@ def _find_claude(cwd):
 
 # ---------------------------------------------------------------- kiro
 
+KIRO_PENDING = "credits: pending (Kiro writes usage at turn end)"
+
+
 def _kiro_usage(credits):
     return {"credits": round(credits, 6), "unit": "credit"}
 
 
+def _kiro_turn(payload):
+    for key in ("turnId", "executionId"):
+        if isinstance(payload.get(key), str) and payload[key]:
+            return payload[key]
+    return None
+
+
 def _read_kiro(path, max_chars, session_id=None):
+    """session_id is given for a sub-execution log (no pending note for it)."""
     rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
     credits, has_usage = 0.0, False
+    completed = 0
+    open_turn = None          # the last turn_start without its usage_summary (True: no ID)
     tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
@@ -288,13 +306,21 @@ def _read_kiro(path, max_chars, session_id=None):
                 "ts": ts, "id": ident, "tool": tool_names.get(ident),
                 "error": (not success) if isinstance(success, bool) else None,
                 "text": _cut_marked(_block_text(payload.get("content")))})
+        elif kind == "turn_start":
+            open_turn = _kiro_turn(payload) or True
         elif kind == "usage_summary":
             for turn in payload.get("promptTurnSummaries") or []:
                 value = turn.get("usage") if isinstance(turn, dict) else None
                 if isinstance(value, (int, float)):
                     credits += value
                     has_usage = True
-    if has_usage:
+            completed += 1
+            ident = _kiro_turn(payload)
+            if open_turn is True or ident is None or ident == open_turn:
+                open_turn = None
+    if open_turn is not None and session_id is None:
+        rec["usage"] = dict(_kiro_usage(credits), completed_turns=completed, pending=KIRO_PENDING)
+    elif has_usage:
         rec["usage"] = _kiro_usage(credits)
     return rec
 
