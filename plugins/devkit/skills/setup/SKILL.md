@@ -74,10 +74,16 @@ project-dir --create`. It prints the folder.
    root or a sub-folder (not `node_modules`), or `wrangler` in a `package.json` dependency
    section. Any signal means the stack `cloudflare`. Also read `.github/workflows/*` for deploy
    commands and environment names (read only).
-7. Stack plugins: read `${CLAUDE_PLUGIN_ROOT}/../../.claude-plugin/marketplace.json` (the devkit
-   marketplace). A stack plugin is an entry named `devkit-*` other than `devkit`. A stack plugin
-   maps to a signal by name (`devkit-cloudflare` = Cloudflare signals). No marketplace file:
-   skip the stack question and say so in the report.
+7. Stack plugins: run `claude plugin list --available --json`. In its `installed` list, the
+   devkit entry has the `id` `devkit@<marketplace>`; `<marketplace>` is the devkit marketplace.
+   A stack plugin is a plugin of that marketplace named `devkit-*` other than `devkit`: an
+   `installed` entry with the `id` `devkit-*@<marketplace>`, or an `available` entry with
+   `marketplaceName` `<marketplace>` and `name` `devkit-*`. If the command fails or shows no
+   devkit entry, run `claude plugin marketplace list --json` and read
+   `<installLocation>/.claude-plugin/marketplace.json` of the marketplace that lists `devkit`.
+   Do not read `${CLAUDE_PLUGIN_ROOT}/../..`: that is the plugin cache, not the marketplace.
+   A stack plugin maps to a signal by name (`devkit-cloudflare` = Cloudflare signals). No stack
+   plugin found: skip the stack question and say so in the report.
 
 Do not ask about CI or a dev site: exec asks when it first needs them.
 
@@ -140,6 +146,7 @@ name for its production env (found in step 2.3 or 2.6, for example `release` or 
 - `Bash(*wrangler*--env <name>*)`
 - `Bash(*wrangler*--env=<name>*)`
 - `Bash(*wrangler*-e <name>*)`
+- `Bash(*wrangler*-e=<name>*)`
 
 A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
 (`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
@@ -152,6 +159,7 @@ output; each command must match the rule in the second column:
 | `npx wrangler deploy --env <name>` | `Bash(*wrangler*--env <name>*)` |
 | `wrangler d1 execute DB --remote --env <name>` | `Bash(*wrangler*--env <name>*)` |
 | `pnpm wrangler deploy -e <name>` | `Bash(*wrangler*-e <name>*)` |
+| `pnpm wrangler deploy -e=<name>` | `Bash(*wrangler*-e=<name>*)` |
 | `bunx wrangler deploy --env=<name>` | `Bash(*wrangler*--env=<name>*)` |
 | `wrangler deploy --env <name> --dry-run` | `Bash(*wrangler*--env <name>*)` |
 
@@ -204,7 +212,7 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    `migrations_dir`) and the CI workflows (deploy steps). Write only what you found. Do not
    guess: if a value is not in the files, ask once in the final questions of the report (not
    now) and write `unknown` until the user answers. Keep stack keys that this run does not set
-   (for example `dev site:` and `tests targeted:` stay as they are).
+   (for example `dev site:` stays as it is).
 
    Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 

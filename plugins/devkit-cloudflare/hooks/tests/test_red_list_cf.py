@@ -2,7 +2,7 @@
 
 Source: plugins/cloudflare-stack/hooks/tests/test_red_list_cf.py in andmev/dev-kit @ 74e6faf (local repo).
 Changed: reason text is the devkit text; removed BothHooksTest (loaded another plugin) and
-HooksFilesTest (read the Codex files); added cases for rollback, secrets, --env/-e, bad stdin;
+HooksFilesTest (read the Codex files); added cases for rollback, secrets, Pages secrets, --env/-e, bad stdin;
 added tests of this plugin's own hooks.json and of the rule that the hook never prints "allow".
 
 Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
@@ -86,6 +86,18 @@ class RedListCfTest(unittest.TestCase):
         for cmd in ["wrangler secret put X --env dev", "wrangler secret put X -e dev",
                     "wrangler secret delete X --env dev", "wrangler secret bulk f.json --env=staging",
                     "wrangler secret list", "wrangler secret list --env prod"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_pages_secrets(self):
+        for cmd in ["wrangler pages secret put X", "wrangler pages secret delete X",
+                    "wrangler pages secret bulk f.json --project-name app",
+                    "wrangler pages secret put X --env production", "pnpm wrangler pages secret put X -e=production",
+                    "npx wrangler pages secret put X --env dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        for cmd in ["wrangler pages secret put X --env preview", "wrangler pages secret delete X --env=preview",
+                    "wrangler pages secret bulk f.json -e preview", "wrangler pages secret list"]:
             with self.subTest(cmd=cmd):
                 self.assert_allow(cmd)
 

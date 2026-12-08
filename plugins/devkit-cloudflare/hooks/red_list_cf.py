@@ -3,12 +3,13 @@
 
 Source: plugins/cloudflare-stack/hooks/red_list_cf.py in andmev/dev-kit @ 74e6faf (local repo).
 Changed: devkit reason text; added wrangler rollback, wrangler secret put|delete|bulk and
-wrangler versions secret without a non-production env; the docstring names no other hook.
+wrangler versions secret without a non-production env, and wrangler pages secret
+put|delete|bulk without --env preview; the docstring names no other hook.
 
 Red list of this plugin: a wrangler production deploy, a Pages deploy without a
 preview branch, a remote D1 command without a non-production env, a wrangler
 delete of a cloud resource, a wrangler rollback and a wrangler secret change
-without a non-production env.
+without a non-production env, and a Pages secret change without --env preview.
 
 For a red-list command, the hook prints a "deny" decision. For all other commands,
 it prints nothing. It never prints "allow". If the hook fails, it prints nothing
@@ -170,6 +171,11 @@ def check_wrangler(words: list) -> str:
     if is_secret:
         if not is_nonprod_env(env):
             return "wrangler secret change without a non-production --env"
+        return ""
+    # Pages has only the envs "production" (the default) and "preview".
+    if first == "pages" and second == "secret" and third in SECRET_ACTIONS:
+        if env.lower() != "preview":
+            return "wrangler pages secret change without --env preview"
         return ""
     if first == "rollback" and not is_nonprod_env(env):
         return "wrangler rollback without a non-production --env"

@@ -6,7 +6,7 @@ description: Rules for Cloudflare Workers environments (top-level config vs env.
 # Workers environments
 
 Source: plugins/cloudflare-stack/skills/workers-environments/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
-Changed: added the Project facts block; the rollback line names the guard hook.
+Changed: added the Project facts block and the env-name line; the rollback line names the guard hook.
 
 Sources: borodkina-admin `wrangler.jsonc` and `docs/runbook.md`; borodkina `AGENTS.md`.
 Cloudflare docs: https://developers.cloudflare.com/workers/wrangler/environments/
@@ -20,6 +20,9 @@ Read these keys from the store `project.md` (one `- key: value` line each):
 
 If a key is missing, ask the user once, or read `wrangler.jsonc` / `wrangler.toml` and the CI
 workflows. Do not guess an environment name.
+
+In the commands below, `dev` (`--env dev`, `env.dev`) stands for the non-production env named in
+`envs:`, and `develop` stands for the project's base branch. Use the project's names.
 
 ## Config layout
 

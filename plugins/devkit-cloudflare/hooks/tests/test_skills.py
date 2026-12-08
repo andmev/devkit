@@ -92,7 +92,8 @@ class SkillsTest(unittest.TestCase):
 
     def test_stack_rules_lists_new_red_list_entries(self):
         text = read("stack-rules")
-        for needle in ("wrangler rollback", "wrangler secret put|delete|bulk", "time-travel restore"):
+        for needle in ("wrangler rollback", "wrangler secret put|delete|bulk", "wrangler pages secret put|delete|bulk",
+                       "time-travel restore"):
             self.assertIn(needle, text)
         self.assertNotIn("red_list_extra", body_without_notes(text))
 

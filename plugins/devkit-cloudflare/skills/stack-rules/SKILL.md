@@ -123,6 +123,8 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
 5. `wrangler rollback` without a non-production `--env` / `-e`.
 6. `wrangler secret put|delete|bulk` and `wrangler versions secret put|delete|bulk` without a
    non-production `--env` / `-e`. With a non-production env they pass.
+   `wrangler pages secret put|delete|bulk` without `--env preview` (Pages has only `production`,
+   the default, and `preview`).
 7. `wrangler d1 time-travel restore` (always).
 
 The hook denies. It does not read the store. For a production env name that the hook does not

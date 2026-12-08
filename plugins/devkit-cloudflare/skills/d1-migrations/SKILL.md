@@ -6,7 +6,7 @@ description: Rules for Cloudflare D1 migrations, checks and rollback with wrangl
 # D1 migrations and checks
 
 Source: plugins/cloudflare-stack/skills/d1-migrations/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
-Changed: added the Project facts block.
+Changed: added the Project facts block and the env-name line.
 
 Sources: borodkina-admin `docs/runbook.md` ("Database migrations", "Rollback"), `wrangler.jsonc`.
 Cloudflare docs: https://developers.cloudflare.com/d1/reference/migrations/ and
@@ -20,6 +20,9 @@ Read these keys from the store `project.md` (one `- key: value` line each):
 
 If a key is missing, ask the user once, or read the `d1_databases` block of `wrangler.jsonc` /
 `wrangler.toml`.
+
+In the commands below, `--env dev` stands for the non-production env named in `envs:`, and
+`develop` stands for the project's base branch. Use the project's names. Do not guess an env name.
 
 ## Migration files
 
