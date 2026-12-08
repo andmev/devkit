@@ -1,0 +1,175 @@
+"""Tests of the devkit-cloudflare guard hook.
+
+Source: plugins/cloudflare-stack/hooks/tests/test_red_list_cf.py in andmev/dev-kit @ 74e6faf (local repo).
+Changed: reason text is the devkit text; removed BothHooksTest (loaded another plugin) and
+HooksFilesTest (read the Codex files); added cases for rollback, secrets, --env/-e, bad stdin;
+added tests of this plugin's own hooks.json and of the rule that the hook never prints "allow".
+
+Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
+"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+HOOKS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HOOKS)
+import red_list_cf  # noqa: E402
+
+SCRIPT = os.path.join(HOOKS, "red_list_cf.py")
+
+
+def event(command, cwd="/tmp"):
+    return {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
+
+
+def is_deny(out):
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    return (hso.get("permissionDecision") == "deny"
+            and "needs the user's yes in chat" in hso.get("permissionDecisionReason", ""))
+
+
+class RedListCfTest(unittest.TestCase):
+    def run_hook(self, command):
+        return red_list_cf.decide(event(command))
+
+    def assert_deny(self, cmd):
+        self.assertTrue(is_deny(self.run_hook(cmd)), "expected deny: %s" % cmd)
+
+    def assert_allow(self, cmd):
+        self.assertEqual(self.run_hook(cmd), {}, "expected allow: %s" % cmd)
+
+    def test_deny(self):
+        for cmd in ["wrangler deploy", "npx wrangler deploy --env production", "npx wrangler deploy -e prod",
+                    "wrangler publish", "wrangler versions deploy", "wrangler pages deploy dist",
+                    "wrangler pages deploy dist --branch main",
+                    "wrangler d1 execute DB --remote --env production --command 'select 1'",
+                    "wrangler d1 migrations apply DB --remote", "wrangler delete",
+                    "wrangler d1 delete DB", "wrangler kv namespace delete --namespace-id abc",
+                    "wrangler r2 bucket delete my-bucket", "wrangler deploy --env main",
+                    "wrangler deploy --env shop-prod", "wrangler d1 migrations apply DB --remote --env prod_eu",
+                    "bash -c 'npx wrangler deploy'", "eval wrangler deploy", "CI=1 timeout 60 wrangler deploy",
+                    "npm ci && npx wrangler deploy --env production"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_allow(self):
+        for cmd in ["wrangler deploy --env dev", "wrangler deploy --env=staging",
+                    "wrangler pages deploy dist --branch preview",
+                    "wrangler d1 execute DB --local --command 'select 1'",
+                    "wrangler d1 migrations apply DB --remote --env dev", "wrangler tail --env dev",
+                    "wrangler secret put KEY --env dev", "git commit -m 'wrangler deploy'",
+                    "git push origin main", "rm -rf /", "ls -la"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_env_forms(self):
+        self.assert_allow("npx wrangler deploy --env dev")
+        self.assert_allow("npx wrangler deploy -e dev")
+        self.assert_deny("npx wrangler deploy --env prod")
+        self.assert_deny("npx wrangler deploy")
+        self.assert_allow("npx wrangler d1 migrations apply DB --env dev --remote")
+        self.assert_deny("npx wrangler d1 migrations apply DB --env prod --remote")
+
+    def test_rollback(self):
+        self.assert_deny("wrangler rollback")
+        self.assert_deny("npx wrangler rollback --env prod")
+        self.assert_allow("wrangler rollback --env dev")
+
+    def test_secrets(self):
+        for cmd in ["wrangler secret put X", "wrangler secret delete X", "wrangler secret bulk secrets.json",
+                    "wrangler secret put X --env prod", "wrangler secret put X -e production",
+                    "wrangler versions secret put X", "npx wrangler secret put X"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        for cmd in ["wrangler secret put X --env dev", "wrangler secret put X -e dev",
+                    "wrangler secret delete X --env dev", "wrangler secret bulk f.json --env=staging",
+                    "wrangler secret list", "wrangler secret list --env prod"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
+    def test_versions_deploy(self):
+        self.assert_deny("wrangler versions deploy")
+        self.assert_deny("wrangler versions deploy --env prod")
+        self.assert_allow("wrangler versions deploy --env dev")
+
+    def test_deny_shell_flag_group_with_c(self):
+        for cmd in ['bash -lc "wrangler deploy"', "sh -ec 'wrangler deploy'", "zsh -xc 'wrangler deploy'",
+                    "bash -l -c 'wrangler deploy'"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("bash -lc 'wrangler deploy --env dev'")
+
+    def test_deny_global_options_before_subcommand(self):
+        for cmd in ["wrangler --config infra/main/wrangler.json deploy",
+                    "wrangler -c x d1 migrations apply DB --remote",
+                    "wrangler --config=x.json deploy", "wrangler --cwd apps/api deploy",
+                    "wrangler --env-file .env.prod deploy", "wrangler --experimental-json-config deploy",
+                    "wrangler -c x versions deploy", "wrangler -c x pages deploy dist"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("wrangler --config infra/dev/wrangler.json deploy --env dev")
+        self.assert_allow("wrangler -c x d1 execute DB --local --command 'select 1'")
+
+    def test_deny_versioned_wrangler_package(self):
+        for cmd in ["npx -y wrangler@4 deploy", "pnpm dlx wrangler@latest deploy", "bunx wrangler deploy",
+                    "npx wrangler@4.20.0 d1 migrations apply DB --remote"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("npx -y wrangler@4 deploy --env dev")
+
+    def test_deny_remote_with_value(self):
+        self.assert_deny('wrangler d1 execute DB --remote=true --command "DELETE FROM orders"')
+        self.assert_deny("wrangler d1 migrations apply DB --remote=1")
+        self.assert_allow("wrangler d1 execute DB --remote=false --command 'select 1'")
+
+    def test_deny_time_travel_restore(self):
+        for cmd in ["wrangler d1 time-travel restore DB --env main",
+                    "wrangler d1 time-travel restore DB --remote",
+                    "wrangler d1 time-travel restore DB --bookmark abc",
+                    "wrangler d1 time-travel restore DB --env dev"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("wrangler d1 time-travel info DB --env dev")
+
+    def test_other_tool_ignored(self):
+        self.assertEqual(red_list_cf.decide({"tool_name": "Read", "tool_input": {"command": "wrangler deploy"}}), {})
+
+    def test_process_output_and_exit(self):
+        p = subprocess.run([sys.executable, SCRIPT], input=json.dumps(event("wrangler deploy")),
+                           capture_output=True, text=True, timeout=5)
+        self.assertEqual(p.returncode, 0)
+        self.assertTrue(is_deny(json.loads(p.stdout)))
+
+    def test_broken_stdin_prints_nothing(self):
+        for bad in ["not json", "", "[1, 2]", "null"]:
+            with self.subTest(stdin=bad):
+                p = subprocess.run([sys.executable, SCRIPT], input=bad, capture_output=True, text=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout), (0, ""))
+
+    def test_never_prints_allow(self):
+        cmds = ["wrangler deploy", "wrangler deploy --env dev", "ls", "wrangler secret put X --env dev",
+                "wrangler rollback", "wrangler pages deploy dist --branch preview", ""]
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                out = self.run_hook(cmd)
+                decision = (out.get("hookSpecificOutput") or {}).get("permissionDecision")
+                self.assertIn(decision, (None, "deny", "ask"))
+                self.assertNotIn('"allow"', json.dumps(out))
+        with open(SCRIPT) as f:
+            self.assertNotIn('"allow"', f.read().replace('never prints "allow"', ""))
+
+
+class HooksFileTest(unittest.TestCase):
+    def test_only_pretooluse_on_bash(self):
+        with open(os.path.join(HOOKS, "hooks.json")) as f:
+            data = json.load(f)
+        self.assertEqual(list(data["hooks"]), ["PreToolUse"])
+        group = data["hooks"]["PreToolUse"][0]
+        self.assertEqual(group["matcher"], "Bash")
+        self.assertEqual(group["hooks"][0]["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/red_list_cf.py"')
+
+
+if __name__ == "__main__":
+    unittest.main()
