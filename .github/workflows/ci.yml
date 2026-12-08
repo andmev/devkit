@@ -27,8 +27,12 @@ jobs:
 
       - name: Hook tests
         run: |
-          if [ -d plugins/devkit/hooks/tests ]; then
-            python3 -m unittest discover -s plugins/devkit/hooks/tests -v
-          else
-            echo "no hook tests"
-          fi
+          found=0
+          for dir in plugins/*/hooks/tests; do
+            if [ -d "$dir" ]; then
+              found=1
+              echo "== $dir"
+              python3 -m unittest discover -s "$dir" -v
+            fi
+          done
+          if [ "$found" -eq 0 ]; then echo "no hook tests"; fi

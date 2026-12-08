@@ -85,6 +85,17 @@ or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
 
+## Stack layers
+
+Some projects need stack knowledge and guards. A stack layer is a small plugin in this marketplace
+that adds domain skills and an optional guard hook to the base. It never replaces a base skill.
+`/devkit:setup` enables a detected layer in local scope. Rules, contract and how to add a layer:
+[docs/reference/stack-layers.md](docs/reference/stack-layers.md).
+
+```bash
+claude plugin install devkit-cloudflare@devkit --scope local
+```
+
 ## Context7 and Exa
 
 Both MCP servers are on in Claude Code and Codex (user scope). Their API keys stay in Keychain;
@@ -107,6 +118,7 @@ not loaded by default. The agent reads the matching file when a task needs it.
 ```bash
 claude plugin validate . && claude plugin validate plugins/devkit
 python3 -m unittest discover -s plugins/devkit/hooks/tests
+python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests
 shellcheck $(find . -name '*.sh' -not -path './.git/*')
 uv run --with pyyaml python3 .github/scripts/check-frontmatter.py .
 ```
