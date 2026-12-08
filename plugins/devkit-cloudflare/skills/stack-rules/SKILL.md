@@ -138,11 +138,18 @@ with `remote`) is checked; all other commands pass. A command that names `wrangl
 checked command passes only in a
 plain form: one `wrangler ...` command, directly or after `npx`, `pnpm`, `pnpm exec`,
 `pnpm dlx`, `yarn`, `bunx`, `bun x` or `npm exec` (options `-y`, `--yes`, `--` only); no
-comment, `$`, backtick, quoted operator or redirection before it; known options before the
-subcommand; and an explicit non-production target. Commands that only use read-only text tools
-(`echo`, `printf`, `grep`, `cat`, `head`, `tail`, `git log|show|diff|commit`) pass. Tools that
-can run a command from their arguments (`sed`, `rg`, `less`) are not text tools. Every other form (`sh -c`, `eval`, `env`, `sudo`, `VAR=value`, `dotenv --`, two wrangler
-commands) is denied: "the guard cannot read this command; run it in a plain form".
+comment, `$` or backtick; known options before the subcommand; and an explicit non-production
+target. The shared shell analyzer (`hooks/shell_analyze.py`, built from devkit's
+`core/hooks/shell_analyze.py`) reads the words as bash does: it removes redirections,
+`VAR=value` words, `if`/`then`/`do` and precommands (`env`, `sudo`, `command`, `timeout`,
+`nohup`, ...), and the bodies of `sh -c`, `bash -c`, `eval` and `env -S` are commands of their
+own. Commands that only use read-only text tools (`echo`, `printf`, `grep`, `cat`, `head`,
+`tail`, `git log|show|diff|commit`, no redirection) pass. Tools that can run a command from their
+arguments (`sed`, `rg`, `less`) are not text tools. Every other form (two commands that name
+wrangler, such as `sh -c 'wrangler ...'`, a part that the analyzer cannot resolve) is denied:
+"the guard cannot read this command; run it in a plain form". Package scripts and script files
+count only as the command word of a command (`git status -- npm run deploy` runs git); `cd dir`
+and `env -C dir` set the folder whose package.json is read.
 
 An `--env` or `--branch` value that is empty (`--env ""` selects the production top level) or
 a glob counts as production. A repeated `--env` or `--branch` must be safe in every value. For

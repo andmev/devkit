@@ -5,15 +5,21 @@ Source: plugins/cloudflare-stack/hooks/red_list_cf.py in andmev/dev-kit @ 74e6fa
 Changed: devkit reason text; added wrangler rollback, secret and versions secret changes without
 a non-production env, Pages secret changes without --env preview, the Pages deploy aliases and
 D1 time-travel restore; the docstring names no other hook. The shell parsing was replaced by a
-two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
+two-stage, fail-safe check (a blocklist of shell shapes cannot be complete). Shell words are read
+by shell_analyze.py, a copy of core/hooks/shell_analyze.py that tools/build.py writes (one shell
+analyzer for every devkit hook): quotes, $'...', redirections, if/then/do, subshells,
+substitutions, precommands (env, sudo, timeout, nohup, xargs, ... with their options; env -C sets
+the folder), and the bodies of sh -c, bash -c, eval and env -S are commands of their own.
 
 1. Trigger (text level, after joining backslash-newlines and removing quotes): the command
    names `wrangler` and a guarded word (deploy, publish, rollback, secret, delete, versions,
    pages, restore, or d1 together with remote). Other commands: print nothing. A command that
    names `wrangler` and has ANSI-C or locale quoting (`$'...'`, `$"..."`) or a backslash escape
-   (outside single quotes) is denied: the shell can build any word from it.
-2. Safe shape (strict): a triggered command passes only if it has no `$`, backtick, comment or
-   quoted operator; exactly one segment runs wrangler, directly or after a plain runner (npx,
+   (outside single quotes) is denied: the shell can build any word from it. A command whose
+   analyzed words name wrangler while its text does not (quoting built the word) is denied too.
+2. Safe shape (strict): a triggered command passes only if it has no `$`, backtick or comment
+   and the analyzer resolves all of it; exactly one command runs wrangler (redirections and
+   precommands removed), directly or after a plain runner (npx,
    pnpm [exec|dlx], yarn, bunx, bun x, npm exec; options -y, --yes, --); the wrangler options
    before the subcommand are known; and the target is explicitly non-production. Leading
    NAME=value words and the env loaders env, cross-env and dotenv[-cli] (with their options and
@@ -35,7 +41,10 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
    yarn and bun (npm run|run-script|rum|urn, npm start|test|stop|restart, pnpm|yarn|bun
    <script> unless it is a built-in) resolve the script from package.json (the nearest one
    above the cwd and the git root, a `cd <dir>` before it), with its pre/post scripts and the
-   arguments after it. An explicit target (--prefix/-C/--dir/--cwd, also after the script name
+   arguments after it. Only the command word of each analyzed command counts (after NAME=value
+   words, runners and env loaders): `git status -- npm run x` runs git. A `cd dir` changes the
+   folder of the later commands of its subshell; `env -C dir` the folder of its command. An
+   explicit target (--prefix/-C/--dir/--cwd, also after the script name
    for npm; a workspace selector -w/--workspace/--filter/yarn workspace that names packages)
    checks only that package's script; a selection of all workspaces, or a selector the guard
    cannot resolve, checks every package. The script body is checked as a command, up to
@@ -54,7 +63,10 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
 5. Unresolved: a script whose name has deploy, publish or rollback and that does not resolve to
    a readable non-production wrangler deploy (no readable package.json, no such script, a
    helper call without --env or with a run-time value, an unknown helper), and script calls
-   deeper than MAX_DEPTH. If the command chain (the package-manager or file command, the script
+   deeper than MAX_DEPTH (also a script file at that depth: never a pass), and parts of a
+   command that the analyzer cannot resolve (nesting deeper than its limit, an sh -c or eval body
+   built at run time) when the text names wrangler, a guarded word, a package manager or a
+   deploy-named word. If the command chain (the package-manager or file command, the script
    bodies) names a production env (PROD_ENVS), or a script file read in this check passes one
    to wrangler (string literals `'--env', 'production'`, `'--env=prod'`, a wrangler command
    string with `--env prod`, or CLOUDFLARE_ENV set to one), the hook denies. Otherwise it asks: the user
@@ -75,10 +87,12 @@ import re
 import shlex
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import shell_analyze  # noqa: E402  (generated copy of core/hooks/shell_analyze.py)
+
 PROTECTED_BRANCHES = {"main", "master"}
 PROD_ENVS = {"production", "prod", "prd", "live", "main", "master"}  # some projects name prod "main"
 GUARDED_WORDS = {"deploy", "publish", "rollback", "secret", "delete", "versions", "pages", "restore"}
-OPS = "();<>|&\n"
 SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "!"}
 # Plain package runners: runner -> accepted subcommands. bun and npm need theirs.
 RUNNERS = {"npx": (), "pnpm": ("exec", "dlx"), "yarn": (), "bunx": (), "bun": ("x",), "npm": ("exec",)}
@@ -247,53 +261,34 @@ def mask(text: str) -> str:
     return "".join(out)
 
 
-def is_op(tok: str) -> bool:
-    return bool(tok) and set(tok) <= set(OPS)
+def analysis(text: str):
+    """The shared shell analysis (shell_analyze.py) of a text."""
+    return shell_analyze.analyze(text)
 
 
-def is_redirect(tok: str) -> bool:
-    return is_op(tok) and bool(set(tok) & set("<>"))
+def primary_commands(an) -> list:
+    """The commands as the shell runs them (no guesses after a precommand)."""
+    return [c for c in an.commands if c.primary]
 
 
-def split_segments(text: str):
-    """Simple commands (lists of words, redirections kept), or None if unreadable."""
-    lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        tokens = list(lex)
-    except ValueError:
-        return None
-    masked = mask(text)
-    if sum(len(t) for t in tokens if is_op(t)) != sum(masked.count(c) for c in OPS):
-        return None   # a quoted or escaped operator: the words do not show the shell's split
-    segs, cur = [], []
-    for t in tokens:
-        if is_redirect(t) and set(t) & set(";()\n"):
-            return None
-        if is_op(t) and not is_redirect(t):
-            if cur:
-                segs.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    if cur:
-        segs.append(cur)
-    return segs
+def full_words(cmd) -> list:
+    """The words of a command with its VAR=value words in front (the shown segment)."""
+    return list(cmd.assigns) + cmd.argv
 
 
 def prog(word: str) -> str:
     return os.path.basename(word)
 
 
-def mentions_wrangler(seg: list) -> bool:
-    return any("wrangler" in WORD.findall(t) for t in seg)
+def mentions_wrangler(cmd) -> bool:
+    return any("wrangler" in WORD.findall(t) for t in full_words(cmd))
 
 
-def is_text_tool(seg: list) -> bool:
-    if any(is_redirect(t) for t in seg):
+def is_text_tool(cmd) -> bool:
+    """A read-only text tool with no redirection (a redirection can write a file)."""
+    if cmd.redirects:
         return False
+    seg = cmd.argv
     name, nxt = prog(seg[0]), (seg[1] if len(seg) > 1 else "")
     return name in TEXT_TOOLS or (name == "git" and nxt in GIT_READ)
 
@@ -388,23 +383,16 @@ def strip_prefix(words: list, envs: list, stop=frozenset(), prefixes=frozenset()
     return words
 
 
-def wrangler_args(words: list):
-    """The wrangler arguments (redirections removed), or None if the shape is not plain.
-    Leading NAME=value words, plain runners and env loaders are skipped. A CLOUDFLARE_ENV value
-    becomes `--env <value>` when the arguments have no --env (--env wins)."""
+def wrangler_args(cmd):
+    """The wrangler arguments, or None if the shape is not plain. The analyzer removed
+    redirections, env and its options; leading NAME=value words (also those after env), plain
+    runners and env loaders are skipped. A CLOUDFLARE_ENV value becomes `--env <value>` when
+    the arguments have no --env (--env wins)."""
     envs = []
-    words = strip_prefix(words, envs)
+    words = strip_prefix(full_words(cmd), envs)
     if not words or not is_wrangler(words[0]):
         return None
-    args, rest, k = [], words[1:], 0
-    while k < len(rest):
-        if is_redirect(rest[k]):
-            k += 2   # the operator and its target
-        elif rest[k].isdigit() and k + 1 < len(rest) and is_redirect(rest[k + 1]):
-            k += 1   # the descriptor of 2>&1
-        else:
-            args.append(rest[k])
-            k += 1
+    args = words[1:]
     if envs and not any(ALIASES.get(a.partition("=")[0], a.partition("=")[0]) == "--env"
                         for a in args):
         args += ["--env", envs[-1]]
@@ -492,13 +480,34 @@ def check_command(command: str, cwd: str = "", depth: int = 0, skip_wrangler: bo
     if reason:
         return reason
     text = command.replace("\\\r\n", "").replace("\\\n", "")
-    segs = loose_segments(text)
-    if segs is None:
-        return ""   # unclosed quotes: the shell does not run it
-    reason = dynamic_name(segs, words_of(text))
+    an = analysis(command)
+    if "wrangler" not in words_of(text) and any(mentions_wrangler(c) for c in an.commands):
+        return UNREADABLE   # quoting ($'\167rangler') builds the word wrangler
+    reason = dynamic_name(an, words_of(text))
     if reason:
         return reason
-    return indirect_reason(segs, cwd, depth)
+    reason = unresolved_parts(an, text)
+    if reason:
+        return reason
+    return indirect_reason(an, cwd, depth)
+
+
+def unresolved_parts(an, text: str) -> str:
+    """Parts of the text that the analyzer cannot resolve (nesting deeper than its limit, an
+    sh -c or eval body built at run time, a command inside arithmetic, ...). If the text names
+    wrangler, a guarded word, a package manager or a deploy-named word: unresolved (deny with a
+    production name, else ask). An open quote: the shell does not run the command."""
+    reasons = [r for r in an.unresolved if not r.startswith(shell_analyze.UNTERMINATED)]
+    if not reasons:
+        return ""
+    words = words_of(text)
+    if not (words & ({"wrangler", "d1"} | GUARDED_WORDS | set(PMS)) or any(deploy_named(w) for w in words)):
+        return ""
+    STATE["context"].append(text)
+    try:
+        return unresolved("`%s` (%s)" % (text.strip(), reasons[0]))
+    finally:
+        STATE["context"].pop()
 
 
 def check_wrangler(command: str) -> str:
@@ -511,9 +520,10 @@ def check_wrangler(command: str) -> str:
         return ""
     if UNSAFE.search(text) or COMMENT.search(mask(text)):
         return UNREADABLE
-    segs = split_segments(text)
-    if segs is None:
+    an = analysis(text)
+    if an.unresolved:
         return UNREADABLE
+    segs = primary_commands(an)
     if all(is_text_tool(s) for s in segs):
         return ""
     runs = [s for s in segs if mentions_wrangler(s)]
@@ -531,39 +541,8 @@ def check_wrangler(command: str) -> str:
 
 # ---- stage 3: dynamic command names ---------------------------------------
 
-def loose_segments(text: str):
-    """Segments as shell words (quotes removed, `$` kept), or None if a quote does not close."""
-    lex = shlex.shlex(text, posix=True, punctuation_chars=OPS)
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        tokens = list(lex)
-    except ValueError:
-        return None
-    segs, cur = [], []
-    for t in tokens:
-        if is_op(t):
-            if cur:
-                segs.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    if cur:
-        segs.append(cur)
-    return segs
-
-
 def is_dynamic(word: str) -> bool:
     return "$" in word or "`" in word
-
-
-def command_index(seg: list) -> int:
-    """The index of the command word: after shell keywords and NAME=value assignments."""
-    i = 0
-    while i < len(seg) and (seg[i] in SHELL_KEYWORDS or seg[i] == "time" or ASSIGNMENT.match(seg[i])):
-        i += 1
-    return i
 
 
 def cf_action(words: list) -> bool:
@@ -599,19 +578,19 @@ def segment_envs(seg: list) -> list:
     return envs
 
 
-def dynamic_name(segs: list, words: set) -> str:
-    """Stage 3: the deny reason for a segment with a command name built at run time, or "".
+def dynamic_name(an, words: set) -> str:
+    """Stage 3: the deny reason for a command with a command name built at run time, or "".
     An unclear case is recorded for "ask" (unresolved)."""
-    for seg in segs:
-        i = command_index(seg)
-        if i >= len(seg):
-            continue
-        if is_dynamic(seg[i]):
+    for cmd in primary_commands(an):
+        seg, dyn = full_words(cmd), [False] * len(cmd.assigns) + cmd.dynamic
+        i = len(cmd.assigns)
+        if dyn[i]:
             rest = seg[i + 1:]
-        elif prog(seg[i]) in PREFIX_COMMANDS | SHELLS and any(is_dynamic(t) for t in seg[i + 1:]):
+        elif prog(seg[i]) in PREFIX_COMMANDS | SHELLS and any(dyn[i + 1:]):
             rest = seg[i + 1:]
         else:
             continue
+        rest = [x for t in rest for x in t.split()]   # eval "$W publish": the words of the string
         shown = " ".join(seg)
         if cf_action(rest):
             envs = segment_envs(seg)
@@ -1023,7 +1002,7 @@ def script_file(words: list, cwd: str) -> str:
     interpreter word starts the command (fail toward checking the file)."""
     tries = [strip_prefix(words, [], stop=INTERPRETERS, prefixes=FILE_PREFIXES)]
     k = next((k for k, w in enumerate(words) if prog(w) in INTERPRETERS), None)
-    if k is not None:
+    if tries[0] is None and k is not None:
         tries.append(words[k:])
     for t in tries:
         path = script_file_of(t, cwd) if t else ""
@@ -1121,11 +1100,14 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
     3. A deploy-class or deploy-named file with no readable passing wrangler call is
        unresolved: ask (deny if the chain names a production env)."""
     key = ("file", path)
-    if depth >= MAX_DEPTH or key in STATE["active"]:
-        return ""
-    text = read_text(path)
+    if key in STATE["active"]:
+        return ""   # a cycle: this file is already being checked
     if path not in STATE["files"]:
-        STATE["files"].append(path)
+        STATE["files"].append(path)   # unresolved() reads it for a production env
+    if depth >= MAX_DEPTH:
+        return unresolved("%s (script calls nest deeper than %d levels)" % (
+            os.path.basename(path), MAX_DEPTH))
+    text = read_text(path)
     watch = {"wrangler"} | set(PMS)
     first = text.split("\n", 1)[0]
     shell = path.endswith(SHELL_EXTS) or (
@@ -1186,30 +1168,37 @@ def file_reason(path: str, cwd: str, depth: int) -> str:
     return ""
 
 
-def indirect_reason(segs: list, cwd: str, depth: int) -> str:
-    """Package scripts, script files and shell -c / eval strings in the segments."""
-    for seg in segs:
-        if is_text_tool(seg):
+def command_cwd(cwds: dict, cmd, cwd: str) -> str:
+    """The folder of a command: the cwd that the last `cd` of its scope (or an enclosing scope)
+    set, then the `env -C` folders of its wrappers. "" when a folder is built at run time."""
+    scope = cmd.scope
+    while scope not in cwds:
+        scope = scope[:-1]
+    base = cwds[scope]
+    for d in cmd.chdir:
+        base = "" if d is None or not base else os.path.normpath(
+            os.path.join(base, os.path.expanduser(d)))
+    return base
+
+
+def indirect_reason(an, cwd: str, depth: int) -> str:
+    """Package scripts and script files in the analyzed commands (sh -c, bash -c, eval and
+    env -S bodies are commands of the analysis too). A `cd` changes the folder of the later
+    commands of its scope; `env -C dir` the folder of its command."""
+    cwds = {(): cwd}
+    for cmd in an.commands:
+        if is_text_tool(cmd):
             continue
-        i = command_index(seg)
-        if i >= len(seg):
-            continue
-        words = seg[i:]
-        name = prog(words[0])
-        if name == "cd":
+        here = command_cwd(cwds, cmd, cwd)
+        words = cmd.argv
+        if cmd.primary and prog(words[0]) == "cd":
             target = words[1] if len(words) > 1 else "~"
-            cwd = "" if is_dynamic(target) or not cwd else os.path.normpath(
-                os.path.join(cwd, os.path.expanduser(target)))
+            cwds[cmd.scope] = "" if cmd.dynamic[1:2] == [True] or not here else os.path.normpath(
+                os.path.join(here, os.path.expanduser(target)))
             continue
-        if (name in SHELLS or name == "eval") and depth < MAX_DEPTH:
-            for w in words[1:]:
-                if " " in w or name == "eval":
-                    reason = check_command(w, cwd, depth + 1)
-                    if reason:
-                        return reason
-        STATE["context"].append(" ".join(words))
+        STATE["context"].append(" ".join(full_words(cmd)))
         try:
-            reason = run_reason(words, cwd, depth)
+            reason = run_reason(words, here, depth)
         finally:
             STATE["context"].pop()
         if reason:
@@ -1218,13 +1207,14 @@ def indirect_reason(segs: list, cwd: str, depth: int) -> str:
 
 
 def run_reason(words: list, cwd: str, depth: int) -> str:
-    """A package-manager script run or a local script file in one segment."""
-    j = next((k for k, w in enumerate(words) if prog(w) in PMS), None)
-    if j is not None:
-        words = words[j:]
-        call = pm_call(words)
+    """A package-manager script run or a local script file in one command. Only the command
+    word counts (after NAME=value words, runners and env loaders): `git status -- npm run x`
+    runs git."""
+    plain = strip_prefix(words, [], stop=set(PMS))
+    if plain and prog(plain[0]) in PMS:
+        call = pm_call(plain)
         if call:
-            reason = script_reason(prog(words[0]), call, cwd, depth)
+            reason = script_reason(prog(plain[0]), call, cwd, depth)
             if reason:
                 return reason
     path = script_file(words, cwd)

@@ -50,13 +50,13 @@ Python 3.9, standard library only.
 import json
 import os
 import re
-import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
 import harness_io  # noqa: E402
 import rules  # noqa: E402
+import shell_analyze  # noqa: E402
 
 PREFIX = "devkit project rules: "
 _RUNNER = None
@@ -105,240 +105,27 @@ def read_rules(folder: str):
 
 
 # ---- Bash -----------------------------------------------------------------------------
+# The shell is read by the shared analyzer (shell_analyze.py; also used by the Cloudflare
+# guard): one parser for every devkit hook.
 
-_WRAPPERS = {"timeout", "time", "nice", "ionice", "nohup", "stdbuf", "command", "builtin",
-             "noglob", "xargs", "env", "sudo", "doas", "exec"}
-# Wrapper options that take the next word as their value (when no `=value` is attached).
-_WRAPPER_VALUE_OPTIONS = {
-    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T", "--user",
-             "--group", "--close-from", "--host", "--prompt", "--role", "--type",
-             "--other-user", "--chdir", "--chroot", "--command-timeout"},
-    "doas": {"-u", "-C"},
-    "timeout": {"-s", "-k", "--signal", "--kill-after"},
-    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
-    "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs",
-              "--delimiter", "--max-lines", "--max-chars", "--eof", "--arg-file",
-              "--replace", "--process-slot-var"},
-    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
-    "nice": {"-n", "--adjustment"},
-    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid",
-               "--uid"},
-    "exec": {"-a"},
-}
-_SPLIT_STRING = {"-S", "--split-string"}
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
-_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_WRAPPER_ARG = re.compile(r"^(-.*|\d+(\.\d+)?[smhd]?)$")
-_OPS = set(";&|()")
-_REDIRECT = re.compile(r"^[<>]+&?$")
-_RAW_SEP = re.compile(r"\|\||&&|\|&|[;&|\n()`]|\$\(")
+MAX_NESTING = shell_analyze.MAX_NESTING
+join_continuations = shell_analyze.join_continuations
 
 
-MAX_NESTING = 8          # levels of sh -c, eval, env -S and substitution bodies
-# A command that devkit cannot resolve: shell nesting deeper than MAX_NESTING.
-TOO_DEEP = ["\x00too-deep"]
-
-
-def join_continuations(text: str) -> str:
-    """Remove each backslash-newline pair outside single quotes, as bash does before it splits
-    words (https://www.gnu.org/software/bash/manual/html_node/Escape-Character.html; also
-    inside double quotes: Double-Quotes). Inside single quotes the pair stays literal."""
-    out, i, quote = [], 0, ""
-    while i < len(text):
-        c = text[i]
-        if quote == "'":
-            quote = "" if c == "'" else quote
-        elif c == "\\":
-            if text[i + 1:i + 2] == "\n":
-                i += 2
-                continue
-            out.append(text[i:i + 2])
-            i += 2
-            continue
-        elif c == '"':
-            quote = "" if quote == '"' else '"'
-        elif c == "'" and not quote:
-            quote = "'"
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _close(text: str, i: int, stop: str) -> int:
-    """The index of the `stop` character (`)` at depth 0, or a backtick) that closes a
-    substitution body starting at text[i]; quotes and backslash escapes inside are skipped.
-    No close: len(text) (the rest of the text is the body: fail toward blocking)."""
-    depth, quote = 0, ""
-    while i < len(text):
-        c = text[i]
-        if quote == "'":
-            quote = "" if c == "'" else quote
-        elif c == "\\":
-            i += 2
-            continue
-        elif quote == '"':
-            quote = "" if c == '"' else quote
-        elif c in "'\"" and stop == ")":
-            quote = c
-        elif c == stop and depth == 0:
-            return i
-        elif c == "(" and stop == ")":
-            depth += 1
-        elif c == ")" and stop == ")":
-            depth -= 1
-        i += 1
-    return len(text)
-
-
-def substitutions(text: str) -> list:
-    """The bodies of `$(...)`, backticks and `<(...)`/`>(...)` that the shell runs. Text in
-    single quotes (and in `$'...'`) is literal (Single-Quotes in the bash manual), so it is not
-    scanned. An unclosed quote or body is scanned as if it were closed (fail toward blocking)."""
-    out, i, dquote = [], 0, False
-    while i < len(text):
-        c, nxt = text[i], text[i + 1:i + 2]
-        if c == "\\":
-            i += 2
-            continue
-        if not dquote and (c == "'" or (c == "$" and nxt == "'")):
-            start = i + (2 if c == "$" else 1)
-            j = start
-            while j < len(text) and text[j] != "'":
-                j += 2 if (c == "$" and text[j] == "\\") else 1
-            if j >= len(text):
-                i += 1                       # no closing quote: scan on (fail toward blocking)
-                continue
-            i = j + 1
-            continue
-        if c == '"':
-            dquote = not dquote
-        elif c == "`":
-            end = _close(text, i + 1, "`")
-            out.append(text[i + 1:end])
-            i = end + 1
-            continue
-        elif nxt == "(" and (c == "$" or (c in "<>" and not dquote)):
-            end = _close(text, i + 2, ")")
-            out.append(text[i + 2:end])
-            i = end + 1
-            continue
-        i += 1
-    return out
-
-
-def _segments_shlex(text: str) -> list:
-    lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
-    lex.commenters = ""
-    out, cur, skip = [], [], False
-    for tok in lex:                          # raises ValueError on an open quote
-        if skip:
-            skip = False
-            continue
-        if tok and all(c in _OPS for c in tok):
-            if cur:
-                out.append(cur)
-            cur = []
-        elif tok and _REDIRECT.match(tok):
-            if cur and cur[-1].isdigit():
-                cur.pop()                    # 2>file: the fd number
-            skip = True                      # the redirect target
-        else:
-            cur.append(tok)
-    if cur:
-        out.append(cur)
-    return out
-
-
-def _segments_raw(text: str) -> list:
+def command_texts(analysis) -> list:
+    """Each command form as text, with a program path such as /bin/rm also as its base name."""
     out = []
-    for part in _RAW_SEP.split(text):
-        words = [w.strip("'\"") for w in part.split()]
-        words = [w for w in words if w]
-        if words:
-            out.append(words)
+    for c in analysis.commands:
+        argv = c.argv
+        out.append(" ".join(argv))
+        if "/" in argv[0]:
+            out.append(" ".join([os.path.basename(argv[0])] + argv[1:]))
     return out
 
 
-def _forms(words: list):
-    """(forms, bodies). forms: each command form a rule is tested against: the words, then
-    each suffix after leading assignments, wrappers, their options and option values, with the
-    program also as a base name. bodies: `env -S` strings (a command line of their own)."""
-    forms, bodies, k, value_opts = [], [], 0, set()
-    while k < len(words):
-        forms.append(words[k:])
-        w = words[k]
-        base = os.path.basename(w)
-        if base in _WRAPPERS:
-            value_opts = _WRAPPER_VALUE_OPTIONS.get(base, set())
-            k += 1
-            continue
-        if k > 0 and w.startswith("-") and len(w) > 1:
-            name, eq, _ = w.partition("=")
-            if w == "--":
-                value_opts = set()
-            elif name in value_opts and not eq and k + 1 < len(words):
-                if name in _SPLIT_STRING:
-                    bodies.append(words[k + 1])
-                k += 1
-                forms.append(words[k:])      # the value: a further suffix (fails toward blocking)
-            elif eq and name in _SPLIT_STRING:
-                bodies.append(w.split("=", 1)[1])
-            k += 1
-            continue
-        if _ASSIGN.match(w) or (k > 0 and _WRAPPER_ARG.match(w)):
-            k += 1
-            continue
-        break
-    for f in list(forms):
-        if "/" in f[0]:
-            forms.append([os.path.basename(f[0])] + f[1:])
-    return forms, bodies
-
-
-def _dynamic(word: str) -> bool:
-    """A command word that the shell builds at run time ($X, "$X", $'...', $(...), `...`)."""
-    return "$" in word or "`" in word
-
-
-def opaque(cmds: list) -> str:
-    """Why devkit cannot see the program of a command in cmds, or ""."""
-    if any(c is TOO_DEEP for c in cmds):
-        return "the command nests sh -c, eval or substitutions deeper than %d levels" % MAX_NESTING
-    if any(c and _dynamic(c[0]) for c in cmds):
-        return "the command name is built at run time"
-    return ""
-
-
-def commands(text: str, depth: int = 0) -> list:
-    """Every command (a list of words) that the shell text can run, as far as devkit can see.
-    Nesting deeper than MAX_NESTING adds TOO_DEEP (fail toward blocking)."""
-    if depth > MAX_NESTING:
-        return [TOO_DEEP]
-    text = join_continuations(text)
-    try:
-        segs = _segments_shlex(text)
-    except ValueError:
-        segs = _segments_raw(text)
-    out = []
-    for words in segs:
-        forms, bodies = _forms(words)
-        for body in bodies:
-            out += commands(body, depth + 1)
-        for form in forms:
-            out.append(form)
-            name = os.path.basename(form[0])
-            if name in _SHELLS:
-                for i, w in enumerate(form[1:-1], 1):
-                    if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", w):
-                        j = i + 2 if form[i + 1] == "--" and i + 2 < len(form) else i + 1
-                        out += commands(form[j], depth + 1)
-                        break
-            elif name == "eval" and len(form) > 1:
-                out += commands(" ".join(form[1:]), depth + 1)
-    for body in substitutions(text):
-        out += commands(body, depth + 1)
-    return out
+def opaque_reason(command: str) -> str:
+    """Why devkit cannot see every program of the command, or ""."""
+    return shell_analyze.opaque(shell_analyze.analyze(command))
 
 
 def _bash_regex(rule: str):
@@ -352,10 +139,10 @@ def _bash_regex(rule: str):
 def bash_matches(rule: str, command: str) -> bool:
     """True if the Bash rule specifier matches the command or any of its subcommands."""
     rx = _bash_regex(rule.strip())
-    cmds = commands(command)
-    if opaque(cmds):
+    analysis = shell_analyze.analyze(command)
+    if shell_analyze.opaque(analysis):
         return True                          # devkit cannot see the program: fail closed
-    texts = [" ".join(join_continuations(command).split())] + [" ".join(c) for c in cmds]
+    texts = [" ".join(join_continuations(command).split())] + command_texts(analysis)
     return any(rx.fullmatch(t) for t in texts if t)
 
 
@@ -496,7 +283,7 @@ def decide(event: dict, cwd: str) -> str:
     hits = [r for r in records if rule_matches(r, names, tool_input, roots)]
     command = tool_input.get("command")
     note = ""
-    why = opaque(commands(command)) if "Bash" in names and isinstance(command, str) else ""
+    why = opaque_reason(command) if "Bash" in names and isinstance(command, str) else ""
     if why:
         note = " (%s, so devkit cannot see the program)" % why
     for rec in hits:

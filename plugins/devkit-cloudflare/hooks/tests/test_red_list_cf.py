@@ -271,10 +271,10 @@ class RedListCfTest(unittest.TestCase):
     def test_review3_bypasses_denied(self):
         for cmd in ["wrangler deploy # --env dev", "wrangler deploy --env dev #x",
                     "wrangler pages --branch main deploy dist", "wrangler pages --foo main deploy dist",
-                    "command -- wrangler deploy", "command wrangler deploy --env dev",
-                    "env -u NO_COLOR wrangler deploy", "env -S 'wrangler deploy' --env dev",
-                    "2>/dev/null wrangler deploy", "2>/dev/null wrangler deploy --env dev",
-                    "> log wrangler deploy --env dev", "npx 2>/dev/null wrangler deploy --env dev",
+                    "command -- wrangler deploy", "command wrangler deploy --env prod",
+                    "env -u NO_COLOR wrangler deploy", "env -S 'wrangler deploy' --env prod",
+                    "2>/dev/null wrangler deploy", "2>/dev/null wrangler deploy --env main",
+                    "> log wrangler deploy", "npx 2>/dev/null wrangler deploy --env production",
                     "CI=1 wrangler deploy", "npx wr''angler deploy", "npx w\\rangler deploy",
                     "echo 'wrangler deploy' | sh", "echo wrangler deploy > d.sh",
                     "echo $(wrangler deploy)", "wrangler deploy --env dev && wrangler deploy --env staging",
@@ -282,6 +282,16 @@ class RedListCfTest(unittest.TestCase):
                     "wrangler deploy --env dev -- --env prod", "npx --package x wrangler deploy --env dev"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
+
+    def test_shared_analyzer_reads_wrappers_and_redirections(self):
+        # The shared shell analyzer (shell_analyze.py) reads these forms as bash does, so a
+        # non-production target passes (before 2026-12-08 the strict shape denied them).
+        for cmd in ["command wrangler deploy --env dev", "env -S 'wrangler deploy' --env dev",
+                    "2>/dev/null wrangler deploy --env dev", "> log wrangler deploy --env dev",
+                    "npx 2>/dev/null wrangler deploy --env dev", "env -S 'wrangler deploy --env dev'",
+                    "if true; then wrangler deploy --env dev; fi"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
 
     def test_env_prefixes(self):
         # NAME=value words and env loaders before wrangler are skipped; CLOUDFLARE_ENV counts as
@@ -301,7 +311,7 @@ class RedListCfTest(unittest.TestCase):
                     "env CLOUDFLARE_ENV=main wrangler deploy", "cross-env CLOUDFLARE_ENV=production wrangler deploy",
                     "cross-env A=1 wrangler deploy", "dotenv -e .env.dev -- wrangler deploy",
                     "dotenv -e .env.production -- wrangler deploy", "dotenv -c production -- wrangler deploy",
-                    "dotenv -v CLOUDFLARE_ENV=prod -- wrangler deploy", "env -S 'wrangler deploy --env dev'",
+                    "dotenv -v CLOUDFLARE_ENV=prod -- wrangler deploy", "env -S 'wrangler deploy --env main'",
                     "dotenv --what -- wrangler deploy --env dev", "CLOUDFLARE_ENV= wrangler deploy"]:
             with self.subTest(cmd=cmd):
                 self.assert_deny(cmd)
@@ -639,12 +649,13 @@ class EnvPrefixScriptTest(ProjectCase):
                    "const run = c => require('child_process').execSync(c);\nrun(cmd);\n")
 
     def test_env_prefixed_bodies_pass(self):
-        for cmd in ["npm run deploy:dev", "pnpm deploy:dotenv", "yarn deploy:cross", "npm run deploy:cfenv"]:
+        for cmd in ["npm run deploy:dev", "pnpm deploy:dotenv", "yarn deploy:cross", "npm run deploy:cfenv",
+                    "npm run deploy:split"]:   # env -S 'wrangler deploy' --env dev: readable
             with self.subTest(cmd=cmd):
                 self.assert_allow(cmd)
 
     def test_unreadable_body_asks(self):
-        for cmd in ["npm run deploy:var", "npm run deploy:split", "npm run deploy:y"]:
+        for cmd in ["npm run deploy:var", "npm run deploy:y"]:
             with self.subTest(cmd=cmd):
                 self.assert_ask(cmd)
 
@@ -772,6 +783,59 @@ class PackageTargetTest(ProjectCase):
         self.assert_allow("bun run release --cwd app")
 
 
+class SharedAnalyzerTest(ProjectCase):
+    """External review 2026-12-08 (ext-findings-klf-2): wrappers, env -C, the depth limit and
+    the command word."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "release": "vite build", "a": "npm run b", "b": "npm run c", "c": "npm run d",
+            "d": "node deploy.mjs", "deploy:main": "wrangler deploy --env production"}}))
+        self.write("app/package.json", json.dumps({"name": "app", "scripts": {
+            "release": "wrangler deploy --env production", "ship": "wrangler deploy --env dev"}}))
+        self.write("deploy.mjs", 'execSync("npx wrangler deploy --env production");\n')
+
+    def test_wrappers_hide_nothing(self):
+        for cmd in ["env CI=1 sh -c 'npm --prefix app run release'",
+                    "bash -c 'cd app && npm run release'", "sh -c \"env -C app npm run release\"",
+                    "env -S'npm --prefix app run release'", "sudo -u me bash -lc 'npm run release --prefix app'",
+                    "timeout 60 sh -c 'npm --prefix app run release'",
+                    "eval 'npm --prefix app run release'"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_env_chdir_sets_the_package(self):
+        self.assert_deny("env -C app npm run release")
+        self.assert_deny("env --chdir=app npm run release")
+        self.assert_allow("env -C app npm run ship")
+        self.assert_allow("npm run release")
+        self.assert_allow("(cd app); npm run release")      # a subshell cd stays inside
+        self.assert_deny("cd app && npm run release")
+
+    def test_depth_limit_never_passes(self):
+        self.assert_deny("npm run a")        # a -> b -> c -> d -> node deploy.mjs (production)
+        self.assert_deny("npm run b")
+        self.write("deploy.mjs", 'execSync("npx wrangler deploy --env dev");\n')
+        self.write("package.json", json.dumps({"name": "root", "scripts": {
+            "a": "npm run b", "b": "npm run c", "c": "npm run d", "d": "npm run e",
+            "e": "npm run deploy", "deploy": "node deploy.mjs"}}))
+        self.assert_ask("npm run a")         # past the limit, no production name: ask
+
+    def test_package_manager_only_as_the_command_word(self):
+        for cmd in ["git status -- npm run deploy:main", "echo npm run deploy:main",
+                    "git log --grep 'npm run deploy:main'", "grep -r 'npm run deploy:main' ."]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+        self.assert_deny("npm run deploy:main")
+        self.assert_deny("FOO=1 npm run deploy:main")
+        self.assert_deny("npx cross-env FOO=1 npm run deploy:main")
+
+    def test_deep_nesting_is_unresolved(self):
+        self.assert_deny("eval " * 12 + "'npm run deploy:main'")
+        self.assert_ask("eval " * 12 + "'npm run deploy:dev'")
+
+
 class UnreadablePackageTest(ProjectCase):
     def test_no_package_json(self):
         for cmd in ["npm run deploy:main", "pnpm deploy:prod", "bun run rollback:production"]:
@@ -822,6 +886,23 @@ class DynamicNameTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 out = red_list_cf.decide(event(cmd))
                 self.assertTrue(is_ask(out), "expected ask: %s -> %r" % (cmd, out))
+
+
+class VendoredAnalyzerTest(unittest.TestCase):
+    def test_copy_matches_core(self):
+        # tools/build.py writes hooks/shell_analyze.py from core/hooks/shell_analyze.py (the
+        # plugin is installed on its own and cannot import core/); --check fails on a stale copy.
+        core = os.path.join(HOOKS, "..", "..", "..", "core", "hooks", "shell_analyze.py")
+        if not os.path.isfile(core):
+            self.skipTest("not in the devkit repository")
+        with open(core) as f:
+            want = f.read()
+        with open(os.path.join(HOOKS, "shell_analyze.py")) as f:
+            got = f.read()
+        lines = got.split("\n", 2)
+        self.assertEqual(lines[1], "# GENERATED by tools/build.py from core/hooks/shell_analyze.py. "
+                                   "Do not edit.")
+        self.assertEqual(lines[0] + "\n" + lines[2], want, "run: python3.12 tools/build.py --harness all")
 
 
 class HooksFileTest(unittest.TestCase):

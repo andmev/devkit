@@ -153,7 +153,7 @@ class WrapperTest(Base):
                 self.assertBlocked(self.sub, "execute_bash", {"command": command})
 
     def test_dynamic_command_names_block(self):
-        for command in ("X=echo; $X SMOKEDENY1", '"$X" anything', "$'\\145cho' SMOKEDENY1",
+        for command in ("X=echo; $X SMOKEDENY1", '"$X" anything',
                         "sudo -u root $X y", "`which echo` y", "$(which echo) y", "${X} y"):
             with self.subTest(command=command):
                 self.assertBlocked(self.sub, "execute_bash", {"command": command},
@@ -202,6 +202,13 @@ class ShellSyntaxTest(Base):
             ("echo $'x' $(echo SMOKEDENY1)", True),
             ("echo 'open $(echo SMOKEDENY1)", True),       # no closing quote: still checked
             ("echo $(echo SMOKEDENY1", True),              # no closing ): still checked
+            # external review 2026-12-08 (ext-findings-klf-2)
+            ("if true; then echo SMOKEDENY1; fi", True),   # reserved words before the command
+            ("env -S'echo SMOKEDENY1'", True),             # attached env -S string
+            ("env -S 'echo\\_SMOKEDENY1'", True),          # env's own \_ separator
+            ("echo $'SMOKEDENY1'", True),                  # ANSI-C quoting
+            ("$'\\145cho' SMOKEDENY1", True),              # ANSI-C command word: echo
+            ("cat <<'EOF'\necho SMOKEDENY1\nEOF", False),  # a quoted heredoc body is text
         ]
         for command, blocked in cases:
             with self.subTest(command=command):
