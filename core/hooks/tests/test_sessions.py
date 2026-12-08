@@ -248,6 +248,71 @@ class General(Base):
         self.assertLessEqual(len(r["prompts"][0]["text"]), 101)
 
 
+class RepliesAndResults(Base):
+    """learn checks complaints about wrong answers and false success claims: the record
+    keeps the assistant text and the tool results."""
+
+    def test_claude_replies_and_results(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual([x["text"] for x in r["replies"]], ["streamed twin of m1", "done"])
+        self.assertEqual(r["results"], [{"ts": "2026-01-01T10:00:03.000Z", "id": "t1",
+                                         "tool": "Bash", "error": False, "text": "hi"}])
+
+    def test_kiro_replies_and_results(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual([x["text"] for x in r["replies"]], ["answer"])
+        self.assertEqual(r["results"], [{"ts": "2026-01-01T10:00:03.000Z", "id": "t1",
+                                         "tool": "execute_bash", "error": False, "text": "hi"}])
+
+    def test_error_results_and_block_content(self):
+        p = os.path.join(self.tmp, "err.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "t1", "message": {
+                "content": [{"type": "tool_use", "id": "u", "name": "Edit", "input": {}}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "t2", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u", "is_error": True,
+                 "content": [{"type": "text", "text": "no such file"}]}]}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertEqual(r["results"][0]["tool"], "Edit")
+        self.assertTrue(r["results"][0]["error"])
+        self.assertEqual(r["results"][0]["text"], "no such file")
+        k = os.path.join(self.tmp, "messages.jsonl")
+        with open(k, "w") as f:
+            f.write(json.dumps({"timestamp": "t", "payload": {
+                "type": "tool_result", "toolCallId": "x", "content": {"err": 1},
+                "success": False}}) + "\n")
+        r = sessions.read_session("kiro", k)
+        self.assertEqual(r["results"][0]["error"], True)
+        self.assertIsNone(r["results"][0]["tool"])
+        self.assertEqual(json.loads(r["results"][0]["text"]), {"err": 1})
+
+    def test_long_reply_and_result_are_cut_and_marked(self):
+        p = os.path.join(self.tmp, "long.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "t", "message": {
+                "content": [{"type": "text", "text": "r" * 5000}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "t", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u", "content": "o" * 4500}]}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertEqual(r["replies"][0]["text"],
+                         "r" * 4000 + "… [cut: 1000 more characters]")
+        self.assertEqual(r["results"][0]["text"], "o" * 4000 + "… [cut: 500 more characters]")
+
+    def test_prompts_only_leaves_them_out(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sessions.main(["show", "--harness", "claude", "--file", self.cpath])
+        rec = json.loads(out.getvalue())
+        self.assertIn("replies", rec)
+        self.assertIn("results", rec)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sessions.main(["show", "--harness", "claude", "--file", self.cpath, "--prompts-only"])
+        rec = json.loads(out.getvalue())
+        self.assertNotIn("replies", rec)
+        self.assertNotIn("results", rec)
+
+
 class Cli(Base):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()

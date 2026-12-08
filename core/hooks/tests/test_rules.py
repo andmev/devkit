@@ -1402,6 +1402,118 @@ class KiroGuardReviewTest(KiroBase):
                                                         "tool_input": {"command": "BLOCKME"}})[0], 2)
 
 
+# Every Kiro tool kind with its full candidate list (devkit aliases, MCP splits, raw ID).
+RUNNER_TOOLS = {
+    "execute_bash": ["Bash", "execute_bash"],
+    "fs_write": ["Write", "fs_write"],
+    "fs_append": ["Write", "Edit", "MultiEdit", "fs_append"],
+    "str_replace": ["Edit", "MultiEdit", "str_replace"],
+    "invoke_sub_agent": ["Agent", "Task", "invoke_sub_agent"],
+    "mcp_a_b_c": ["mcp__a__b_c", "mcp__a_b__c", "mcp_a_b_c"],
+}
+RECORD_GUARD = """#!/usr/bin/env python3
+import json, os, sys
+name = json.load(sys.stdin).get("tool_name")
+with open(os.environ["GUARD_LOG"], "a") as f:
+    f.write(name + "\\n")
+sys.exit(2 if name == os.environ.get("GUARD_BLOCK") else 0)
+"""
+
+
+class RunnerMatcherTableTest(unittest.TestCase):
+    """Matcher kinds x Kiro tool kinds: the runner runs the guard once per candidate name
+    that the matcher selects, and any run that does not exit 0 blocks."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="devkit-runner-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.runner = os.path.join(self.dir, rules.KIRO_GUARD_RUNNER)
+        with open(self.runner, "wb") as f:
+            f.write(rules.kiro_guard_runner_text())
+        self.guard = os.path.join(self.dir, "guard.py")
+        write(self.guard, RECORD_GUARD)
+        os.chmod(self.guard, 0o755)
+        self.log = os.path.join(self.dir, "log")
+
+    def run_runner(self, matcher, tool, block=None):
+        if os.path.exists(self.log):
+            os.unlink(self.log)
+        env = dict(os.environ, GUARD_LOG=self.log, GUARD_BLOCK=block or "")
+        r = subprocess.run([sys.executable, self.runner, self.guard, matcher],
+                           input=json.dumps({"tool_name": tool, "tool_input": {}}),
+                           universal_newlines=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, env=env)
+        seen = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                seen = f.read().split()
+        return r.returncode, seen
+
+    def test_table(self):
+        def only(*keep):
+            return lambda names: [n for n in names if n in keep]
+        kinds = {
+            "": list,
+            "*": list,
+            " * ": list,
+            ".*": list,
+            "Bash|Edit": only("Bash", "Edit"),
+            "Edit, Write": only("Edit", "Write"),
+            "^Bash$": only("Bash"),
+            "(Task|MultiEdit)": only("Task", "MultiEdit"),
+            "Agen.*": lambda names: [n for n in names if n.startswith("Agen")],
+            "_": only(),                        # plain: the exact name "_"
+            r"\w_": lambda names: [n for n in names if "_" in n],
+            "mcp__.*": lambda names: [n for n in names if n.startswith("mcp__")],
+            "mcp__a_b__c": only("mcp__a_b__c"),
+        }
+        for matcher, pick in kinds.items():
+            for tool, names in RUNNER_TOOLS.items():
+                if "mcp__" in matcher and not tool.startswith("mcp_"):
+                    continue                    # Kiro's @ selector never sends these
+                want = pick(names)
+                with self.subTest(matcher=matcher, tool=tool):
+                    code, seen = self.run_runner(matcher, tool)
+                    self.assertEqual((code, seen), (0, want))
+                    for name in want:           # a guard that blocks only this name blocks
+                        code, _ = self.run_runner(matcher, tool, block=name)
+                        self.assertEqual(code, 2, name)
+
+    def test_catch_all_reaches_every_mcp_split(self):
+        for matcher in ("", "*", ".*"):
+            with self.subTest(matcher=matcher):
+                code, _ = self.run_runner(matcher, "mcp_my_srv_query", block="mcp__my_srv__query")
+                self.assertEqual(code, 2)
+
+
+class EmptyGuardMatcherTest(Base):
+    def test_empty_matcher_is_valid_and_means_all(self):
+        write(os.path.join(self.store, "rules", "guards", "devkit-guard-e.sh"),
+              "#!/bin/sh\nexit 2\n")
+        rules.add_global({"kind": "guard", "match": "", "script": "devkit-guard-e.sh"})
+        self.assertIn(("guard", "*"), [(r["kind"], r["match"]) for r in rules.global_records()])
+
+    def test_migrate_imports_empty_and_missing_matcher(self):
+        settings = {"hooks": {"PreToolUse": [
+            {"matcher": "", "hooks": [{"type": "command",
+                                       "command": "~/.claude/hooks/devkit-guard-e.sh"}]},
+            {"hooks": [{"type": "command", "command": "~/.claude/hooks/devkit-guard-f.sh"}]}]}}
+        write(os.path.join(self.claude, "settings.json"), json.dumps(settings, indent=4))
+        for name in ("devkit-guard-e.sh", "devkit-guard-f.sh"):
+            write(os.path.join(self.claude, "hooks", name), "#!/bin/sh\nexit 2\n")
+        before = snapshot(self.claude)
+        rules.migrate("claude")
+        pairs = [(r["kind"], r["match"], r.get("script")) for r in rules.global_records()]
+        self.assertIn(("guard", "*", "devkit-guard-e.sh"), pairs)
+        self.assertIn(("guard", "*", "devkit-guard-f.sh"), pairs)
+        # The Claude plan sees the old "" and no-matcher hooks as the same guard: no change.
+        self.assertEqual([c for c in rules.apply("claude", "global")
+                          if c.path.endswith("settings.json")], [])
+        self.assertEqual(snapshot(self.claude), before)
+        rules.migrate("claude")                     # safe to repeat
+        self.assertEqual(len([r for r in rules.global_records() if r["kind"] == "guard"]), 2)
+
+
 class KiroYamlFormTest(KiroBase):
     def test_unsafe_forms_are_refused(self):
         for text in ("  rules:\n    - capability: shell\n      effect: deny\n",

@@ -21,11 +21,15 @@ Logs that it reads (read only; it never writes):
 Common record (a harness or a log without usage data gives `"usage": null`, not an error):
     {"harness", "session_id", "path", "cwd", "started", "ended",
      "prompts": [{"ts", "text"}], "actions": [{"ts", "tool", "input"}], "tool_uses": N,
+     "replies": [{"ts", "text"}],                           assistant text
+     "results": [{"ts", "id", "tool", "error", "text"}],    tool results (error: bool or null)
      "usage": null
               | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                  "output_tokens", "total_tokens"}          (claude)
               | {"credits", "unit": "credit"}               (kiro)}
 A subagent record has the same keys plus `agent_type` and `description`.
+Reply and result texts longer than REPLY_CHARS (4,000) are cut and end with
+"… [cut: N more characters]". `--prompts-only` leaves out actions, replies and results.
 
 CLI (skills run python3 "<devkit root>/hooks/sessions.py" <command>); output is JSON lines:
     list      --harness H [--cwd DIR] [--limit N]    sessions of a project, newest first
@@ -47,6 +51,7 @@ import sys
 HARNESSES = ("claude", "kiro")
 MAX_CHARS = 2000
 ACTION_CHARS = 300
+REPLY_CHARS = 4000
 
 
 def _check(harness):
@@ -67,6 +72,34 @@ def _cut(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def _cut_marked(text, limit=REPLY_CHARS):
+    """text cut at limit, with a mark that says how much was cut."""
+    text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "… [cut: %d more characters]" % (len(text) - limit)
+
+
+def _block_text(content):
+    """The text of a message or tool result content: a string, or text blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, str):
+                parts.append(b)
+            elif isinstance(b, dict) and isinstance(b.get("text"), str):
+                parts.append(b["text"])
+            elif isinstance(b, dict) and b.get("type") not in ("tool_use", "thinking",
+                                                               "redacted_thinking"):
+                parts.append(json.dumps(b, ensure_ascii=False))
+        return "\n".join(p for p in parts if p)
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False)
+
+
 def _lines(path):
     """Yield the JSON objects of a JSONL file. A line that is not valid JSON is skipped."""
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -85,7 +118,7 @@ def _lines(path):
 def _record(harness, path, session_id):
     return {"harness": harness, "session_id": session_id, "path": path, "cwd": None,
             "started": None, "ended": None, "prompts": [], "actions": [], "tool_uses": 0,
-            "usage": None}
+            "replies": [], "results": [], "usage": None}
 
 
 def _stamp(rec, ts):
@@ -116,20 +149,38 @@ def _claude_prompt_text(message):
 def _read_claude(path, max_chars, session_id=None):
     rec = _record("claude", path, session_id or os.path.basename(path)[:-len(".jsonl")])
     usage_by_message = {}
+    tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
         rec["cwd"] = rec["cwd"] or obj.get("cwd")
         kind = obj.get("type")
         message = obj.get("message")
+        ts = obj.get("timestamp")
         if kind == "user" and not obj.get("isMeta"):
             text = _claude_prompt_text(message)
             if text:
-                rec["prompts"].append({"ts": obj.get("timestamp"), "text": _cut(text, max_chars)})
+                rec["prompts"].append({"ts": ts, "text": _cut(text, max_chars)})
+            content = message.get("content") if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    ident = block.get("tool_use_id")
+                    rec["results"].append({
+                        "ts": ts, "id": ident, "tool": tool_names.get(ident),
+                        "error": bool(block.get("is_error")),
+                        "text": _cut_marked(_block_text(block.get("content")))})
         elif kind == "assistant" and isinstance(message, dict):
-            for block in message.get("content") or []:
+            content = message.get("content")
+            text = content if isinstance(content, str) else "\n".join(
+                b["text"] for b in content or []
+                if isinstance(b, dict) and b.get("type") == "text"
+                and isinstance(b.get("text"), str) and b["text"])
+            if text:
+                rec["replies"].append({"ts": ts, "text": _cut_marked(text)})
+            for block in content if isinstance(content, list) else []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     rec["tool_uses"] += 1
-                    rec["actions"].append({"ts": obj.get("timestamp"), "tool": block.get("name"),
+                    tool_names[block.get("id")] = block.get("name")
+                    rec["actions"].append({"ts": ts, "tool": block.get("name"),
                                            "input": _cut(block.get("input", {}), ACTION_CHARS)})
             usage = message.get("usage")
             if isinstance(usage, dict):
@@ -186,19 +237,32 @@ def _kiro_usage(credits):
 def _read_kiro(path, max_chars, session_id=None):
     rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
     credits, has_usage = 0.0, False
+    tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
         payload = obj.get("payload")
         if not isinstance(payload, dict):
             continue
         kind = payload.get("type")
+        ts = obj.get("timestamp")
         if kind == "user" and isinstance(payload.get("content"), str):
-            rec["prompts"].append({"ts": obj.get("timestamp"),
-                                   "text": _cut(payload["content"], max_chars)})
+            rec["prompts"].append({"ts": ts, "text": _cut(payload["content"], max_chars)})
+        elif kind == "assistant":
+            text = _block_text(payload.get("content"))
+            if text:
+                rec["replies"].append({"ts": ts, "text": _cut_marked(text)})
         elif kind == "tool_call":
             rec["tool_uses"] += 1
-            rec["actions"].append({"ts": obj.get("timestamp"), "tool": payload.get("toolName"),
+            tool_names[payload.get("toolCallId")] = payload.get("toolName")
+            rec["actions"].append({"ts": ts, "tool": payload.get("toolName"),
                                    "input": _cut(payload.get("args", {}), ACTION_CHARS)})
+        elif kind == "tool_result":
+            ident = payload.get("toolCallId")
+            success = payload.get("success")
+            rec["results"].append({
+                "ts": ts, "id": ident, "tool": tool_names.get(ident),
+                "error": (not success) if isinstance(success, bool) else None,
+                "text": _cut_marked(_block_text(payload.get("content")))})
         elif kind == "usage_summary":
             for turn in payload.get("promptTurnSummaries") or []:
                 value = turn.get("usage") if isinstance(turn, dict) else None

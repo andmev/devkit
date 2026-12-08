@@ -202,7 +202,9 @@ that it does not happen again.
   the session reader (it knows where the harness keeps its logs): `S` is
   `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/sessions.py"`; `S list --harness claude --cwd <cwd>` lists the sessions
   (newest first), and `S show --harness claude --file <path> --prompts-only` prints the prompts of one
-  session as JSON.
+  session as JSON. Without `--prompts-only`, `show` also prints the assistant replies (`replies`)
+  and the tool results (`results`); use them when a complaint is about a wrong answer or a false
+  success claim. A text longer than 4,000 characters is cut and marked.
 
 The record id is `<ts>-<first 12 hex chars of sha256(prompt)>`. This command prints the unhandled
 records with their id and strength:

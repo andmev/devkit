@@ -227,6 +227,11 @@ def strictest(records: list) -> list:
     return [best[k] for k in order]
 
 
+def _all_tools(matcher) -> bool:
+    """True for a Claude matcher that selects every tool: "*", "" or no matcher."""
+    return matcher is None or (isinstance(matcher, str) and matcher.strip() in ("", "*"))
+
+
 def _valid_matcher(match: str) -> bool:
     """A Claude Code matcher: "*", plain names (Bash|Write, "Edit, Write") or a regular
     expression such as ^Bash$ (https://code.claude.com/docs/en/hooks#matcher-patterns)."""
@@ -243,6 +248,8 @@ def _validate(rec: dict) -> dict:
     kind, match = rec.get("kind"), (rec.get("match") or "").strip()
     if kind not in KINDS:
         raise RulesError("unknown kind: %r" % (kind,))
+    if kind == "guard" and _all_tools(match):
+        match = "*"                     # Claude Code: "" and "*" both select every tool
     if not match or "\n" in match:
         raise RulesError("a rule needs one line of text (--match)")
     if kind in PERMISSION_KINDS and "`" in match:
@@ -593,7 +600,10 @@ def _command_path(cmd: str) -> str:
 def _has_guard(pre: list, matcher: str, dst: str) -> bool:
     """True if a synchronous command hook with this matcher runs exactly dst."""
     for entry in pre:
-        if not isinstance(entry, dict) or entry.get("matcher") != matcher:
+        if not isinstance(entry, dict):
+            continue
+        have = entry.get("matcher")
+        if have != matcher and not (_all_tools(have) and _all_tools(matcher)):
             continue
         for h in entry.get("hooks") or []:
             if isinstance(h, dict) and h.get("type", "command") == "command" \
@@ -743,10 +753,12 @@ class ClaudeRenderer:
             for cmd in _hook_scripts(entry):
                 path = _command_path(cmd)
                 name = os.path.basename(path)
+                matcher = entry.get("matcher")
+                if _all_tools(matcher):
+                    matcher = "*"               # "", "*" and no matcher: every tool
                 if name.startswith("devkit-guard-") and SCRIPT_NAME.match(name) \
-                        and isinstance(entry.get("matcher"), str) and os.path.isfile(path):
-                    recs.append(_record("global", "guard", entry["matcher"], script=name,
-                                        cause=path))
+                        and isinstance(matcher, str) and os.path.isfile(path):
+                    recs.append(_record("global", "guard", matcher, script=name, cause=path))
         md = _read(os.path.join(claude, "CLAUDE.md"))
         for _, _, _, _, body in _claude_md_lines(md or ""):
             if DATED.search(body):
@@ -928,9 +940,9 @@ def kiro_matcher(matcher: str):
 # script checks the devkit (Claude) names, so the hook runs it through this runner: it finds
 # every devkit name of the tool ID of the event (KIRO_TOOLS; an MCP ID gives each
 # mcp__<server>__<tool> split; an unknown ID stays as it is), tests the Claude matcher against
-# each of them, and runs the guard once with each name that the matcher selects (fail toward
-# blocking: the first run that does not exit 0 decides; for example each mcp__<server>__<tool>
-# split of an MCP ID). It adds file_path when Kiro sends path. The guard's exit
+# each of them, and runs the guard once with each name that the matcher selects ("", "*":
+# every name; fail toward blocking: the first run that does not exit 0 decides; for example
+# each mcp__<server>__<tool> split of an MCP ID). It adds file_path when Kiro sends path. The guard's exit
 # code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns this
 # file and rewrites it when its text changes.
 KIRO_GUARD_RUNNER = "_run_guard.py"
@@ -940,8 +952,8 @@ _RUNNER_TEXT = '''#!/usr/bin/env python3
 Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
 Each Kiro tool ID of the event has one or more devkit (Claude Code) names (str_replace: Edit
 and MultiEdit). The devkit matcher is tested as Claude Code does against each name, then
-against the ID itself; the guard runs once with each name that the matcher selects (the
-first run that does not exit 0 decides), so a guard that checks tool_name "Bash" also sees
+against the ID itself; the guard runs once with each name that the matcher selects ("" and
+"*" select every name; the first run that does not exit 0 decides), so a guard that checks tool_name "Bash" also sees
 execute_bash. A tool that no name selects is
 allowed without running the guard. Kiro names an MCP tool mcp_<server>_<tool>; a server name
 can hold "_", so every split mcp__<server>__<tool> is a name. An MCP matcher was already
@@ -1000,13 +1012,15 @@ def selects(matcher, name):
 
 def devkit_names(kiro_name, matcher):
     """The names the guard gets (one run each), or [] when the matcher selects no name of
-    this tool. An MCP ID can split in several ways, so a guard sees each split."""
+    this tool. Every matcher kind uses the same full candidate list (all devkit aliases,
+    every mcp__<server>__<tool> split of an MCP ID, then the raw Kiro ID): "", "*" (and an
+    omitted matcher) select all of them, other matchers the names that they select."""
     names = candidates(kiro_name)
-    if matcher in ("", "*"):
-        return names[:1]
+    if matcher.strip() in ("", "*"):
+        return names
     chosen = [name for name in names if selects(matcher, name)]
     if not chosen and "mcp__" in matcher:  # Kiro's @ selector chose this tool
-        chosen = [n for n in names if n.startswith("mcp__")] or names[:1]
+        chosen = names
     return chosen
 
 
