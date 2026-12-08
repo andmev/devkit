@@ -7,7 +7,14 @@ wrangler versions secret without a non-production env, and wrangler pages secret
 put|delete|bulk without --env preview; the docstring names no other hook; the `--profile`
 global option; the Pages deploy aliases `pages publish` and `pages deployment create`;
 wrangler is found only in a command position (directly, after a prefix such as env or sudo,
-after a package-runner wrapper, or after `--`), so `echo wrangler deploy` passes.
+after a shell keyword such as `then` or `do`, after a package-runner wrapper, or after `--` of
+an execution wrapper such as dotenv or doppler), so `echo wrangler deploy` and
+`printf -- wrangler deploy` pass. Backslash-newline continuations are joined first. An env,
+branch or remote value that is empty or holds unresolved shell text (`$`, a backtick, a glob)
+counts as production; a repeated string option (an array in yargs) must be safe in every value;
+for `--remote` the last value wins (yargs boolean).
+
+The hook is a guard, not a full shell parser: when it cannot be sure, it denies.
 
 Red list of this plugin: a wrangler production deploy, a Pages deploy without a
 preview branch, a remote D1 command without a non-production env, a wrangler
@@ -29,6 +36,15 @@ PROTECTED_BRANCHES = {"main", "master"}
 PROD_ENVS = {"production", "prod", "prd", "live", "main", "master"}  # some projects name prod "main"
 SEPARATORS = {";", "&", "&&", "|", "||", "|&", "\n", "(", ")", ";;"}
 PREFIX_WORDS = {"command", "exec", "time", "nohup", "builtin", "noglob", "cross-env"}
+# Shell reserved words after which the next word is a command (if true; then wrangler deploy; fi).
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "}", "!",
+                  "fi", "done", "esac", "coproc"}
+# Programs that run the command after their `--` (dotenv -e .env -- wrangler deploy).
+# Package runners (npx, pnpm, ...) are handled in wrangler_args; `printf -- x` is not here.
+EXEC_WRAPPERS = {"dotenv", "dotenvx", "doppler", "op", "infisical", "env-cmd", "with-env",
+                 "sops", "chamber", "aws-vault", "direnv", "nice", "xargs", "flock", "caffeinate"}
+# Text that the shell still expands: the hook cannot know the value.
+UNRESOLVED = re.compile(r"[$`*?\[\]{}()~\\]")
 # sudo options that take a value (sudo -u deploy wrangler deploy).
 SUDO_VALUE_OPTIONS = {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}
 # Package runners that start wrangler: npx wrangler, pnpm exec wrangler, yarn wrangler,
@@ -49,6 +65,8 @@ ADVICE = (
 # ---- parsing -------------------------------
 
 def tokenize(command: str) -> list:
+    # Bash removes backslash-newline before it splits words (line continuation).
+    command = command.replace("\\\r\n", "").replace("\\\n", "")
     lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
@@ -56,7 +74,7 @@ def tokenize(command: str) -> list:
     try:
         return list(lex)
     except ValueError:
-        return command.replace("\n", " \n ").split(" ")
+        return [w for w in command.replace("\n", " \n ").split(" ") if w]
 
 
 def segments(command: str) -> list:
@@ -74,9 +92,7 @@ def segments(command: str) -> list:
         if tok and set(tok) <= set("<>&"):
             skip_next = True   # redirection: drop the target word
             continue
-        if tok == "":
-            continue
-        cur.append(tok)
+        cur.append(tok)   # keep empty words: `--env ""` selects the top-level config
     if cur:
         result.append(cur)
     return result
@@ -86,8 +102,12 @@ def strip_prefix(words: list) -> list:
     i = 0
     while i < len(words):
         w = words[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in PREFIX_WORDS:
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w) or w in SHELL_KEYWORDS:
             i += 1
+        elif w in PREFIX_WORDS:
+            i += 1
+            while w == "time" and i < len(words) and words[i].startswith("-"):
+                i += 1             # time -p wrangler deploy
         elif w == "sudo":
             i += 1
             while i < len(words) and words[i].startswith("-"):
@@ -110,20 +130,41 @@ def prog(word: str) -> str:
     return os.path.basename(word)
 
 
-def option_value(args: list, names: tuple) -> str:
+def option_values(args: list, names: tuple) -> list:
+    """Every value of the option, in order. yargs makes an array of a repeated string option."""
+    result = []
     for k, a in enumerate(args):
         for n in names:
-            if a == n and k + 1 < len(args):
-                return args[k + 1]
-            if a.startswith(n + "="):
-                return a.split("=", 1)[1]
-    return ""
+            if a == n:
+                nxt = args[k + 1] if k + 1 < len(args) else ""
+                result.append("" if nxt.startswith("-") else nxt)   # --env --name x: no value
+            elif a.startswith(n + "="):
+                result.append(a.split("=", 1)[1])
+    return result
+
+
+def option_value(args: list, names: tuple) -> str:
+    """The last value of the option, or "" when it is not given."""
+    values = option_values(args, names)
+    return values[-1] if values else ""
+
+
+def is_unresolved(value: str) -> bool:
+    """True if the shell still expands the value ($VAR, $(cmd), a backtick, a glob)."""
+    return UNRESOLVED.search(value) is not None
+
+
+def env_is_nonprod(args: list) -> bool:
+    """True only if --env/-e is given and every value is a resolved non-production name."""
+    values = option_values(args, ("--env", "-e"))
+    return bool(values) and all(is_nonprod_env(v) for v in values)
 
 
 def is_nonprod_env(env: str) -> bool:
     """An env is production if its name or any part of it (split on - _ .) is a prod name,
-    for example `prod`, `main`, `shop-prod`, `prod-eu`."""
-    if not env:
+    for example `prod`, `main`, `shop-prod`, `prod-eu`. An empty env (top-level config) or an
+    unresolved one ($TARGET_ENV) counts as production."""
+    if not env or is_unresolved(env):
         return False
     parts = set(re.split(r"[-_.]", env.lower())) | {env.lower()}
     return not (parts & PROD_ENVS)
@@ -168,7 +209,7 @@ def wrangler_args(words: list):
             elif not (prev.startswith("-") and "=" not in prev):
                 break                      # a word that is not an option value: another program
             prev = w
-    if "--" in words:
+    if prog(words[0]) in EXEC_WRAPPERS and "--" in words:
         k = words.index("--")
         return wrangler_args(strip_prefix(words[k + 1:]))
     return None
@@ -192,12 +233,19 @@ def positionals(args: list) -> list:
 
 
 def is_remote(args: list) -> bool:
-    for a in args:
+    """yargs boolean: the last --remote / --remote=<v> / --remote <true|false> / --no-remote wins.
+    An unresolved value ($X) counts as true."""
+    remote = False
+    for k, a in enumerate(args):
         if a == "--remote":
-            return True
-        if a.startswith("--remote="):
-            return a.split("=", 1)[1].strip().lower() not in FALSE_VALUES
-    return False
+            nxt = args[k + 1] if k + 1 < len(args) else ""
+            remote = nxt != "false"
+        elif a.startswith("--remote="):
+            v = a.split("=", 1)[1].strip().lower()
+            remote = is_unresolved(v) or v not in FALSE_VALUES
+        elif a == "--no-remote":
+            remote = False
+    return remote
 
 
 def check_wrangler(words: list) -> str:
@@ -205,38 +253,40 @@ def check_wrangler(words: list) -> str:
     if args is None:
         return ""
     sub = positionals(args)
-    env = option_value(args, ("--env", "-e"))
+    nonprod = env_is_nonprod(args)
+    pages_envs = option_values(args, ("--env", "-e"))
     first = sub[0] if sub else ""
     second = sub[1] if len(sub) > 1 else ""
     third = sub[2] if len(sub) > 2 else ""
     is_secret = (first == "secret" and second in SECRET_ACTIONS) or (
         first == "versions" and second == "secret" and third in SECRET_ACTIONS)
     if is_secret:
-        if not is_nonprod_env(env):
+        if not nonprod:
             return "wrangler secret change without a non-production --env"
         return ""
     # Pages has only the envs "production" (the default) and "preview".
     if first == "pages" and second == "secret" and third in SECRET_ACTIONS:
-        if env.lower() != "preview":
+        if not pages_envs or any(v.lower() != "preview" for v in pages_envs):
             return "wrangler pages secret change without --env preview"
         return ""
-    if first == "rollback" and not is_nonprod_env(env):
+    if first == "rollback" and not nonprod:
         return "wrangler rollback without a non-production --env"
     if "delete" in [a for a in args if not a.startswith("-")]:
         return "wrangler delete of a cloud resource"
     is_deploy = first in ("deploy", "publish") or (first == "versions" and second == "deploy")
-    if is_deploy and not is_nonprod_env(env):
+    if is_deploy and not nonprod:
         return "production deploy (wrangler %s without a non-production --env)" % first
     # `pages publish` and `pages deployment create` are aliases of `pages deploy`.
     is_pages_deploy = first == "pages" and (second in ("deploy", "publish") or (
         second == "deployment" and third == "create"))
     if is_pages_deploy:
-        branch = option_value(args, ("--branch",))
-        if not branch or branch in PROTECTED_BRANCHES or branch.lower() in PROD_ENVS:
+        branches = option_values(args, ("--branch",))
+        if not branches or any(not b or is_unresolved(b) or b in PROTECTED_BRANCHES
+                               or b.lower() in PROD_ENVS for b in branches):
             return "production Pages deploy (no preview --branch)"
     if first == "d1" and second == "time-travel" and third == "restore":
         return "D1 time-travel restore (overwrites the live database)"
-    if first == "d1" and is_remote(args) and not is_nonprod_env(env):
+    if first == "d1" and is_remote(args) and not nonprod:
         return "remote D1 command without a non-production --env"
     return ""
 

@@ -131,9 +131,16 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
 7. `wrangler d1 time-travel restore` (always).
 
 The hook checks wrangler only where it runs as a program: the first word, after `env`, `sudo`
-or `VAR=value`, after a package runner (`npx`, `pnpm`, `pnpm exec`, `yarn`, `bunx`, `bun x`,
-`npm exec`), after `--`, and inside `sh -c` or `eval`. `echo wrangler deploy` passes. Global
-options before the command (`--config`, `--cwd`, `--env-file`, `--profile`) do not hide it.
+or `VAR=value`, after a shell keyword (`if`, `then`, `do`, `{`, `!`), after a package runner
+(`npx`, `pnpm`, `pnpm exec`, `yarn`, `bunx`, `bun x`, `npm exec`), after `--` of an execution
+wrapper (`dotenv`, `doppler run`, `op run`), and inside `sh -c` or `eval`.
+`echo wrangler deploy` and `printf -- wrangler deploy` pass. Global options before the command
+(`--config`, `--cwd`, `--env-file`, `--profile`) do not hide it.
+
+When the hook cannot be sure, it denies. An `--env` or `--branch` value that is empty
+(`--env ""` selects the production top level) or that the shell still expands (`"$TARGET_ENV"`,
+`$(...)`, a glob) counts as production. A repeated `--env` or `--branch` must be safe in every
+value. For `--remote`, the last value wins. Backslash-newline continuations are joined first.
 
 The hook denies. It does not read the store. For a production env name that the hook does not
 know, the project adds `ask` rules to `.claude/settings.local.json` (the `setup` skill does this).

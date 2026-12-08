@@ -5,7 +5,8 @@ Changed: reason text is the devkit text; removed BothHooksTest (loaded another p
 HooksFilesTest (read the Codex files); added cases for rollback, secrets, Pages secrets, --env/-e, bad stdin;
 added tests of this plugin's own hooks.json and of the rule that the hook never prints "allow".
 Added cases for --profile, the Pages deploy aliases, Pages production branches, wrappers and
-wrangler outside a command position.
+wrangler outside a command position; line continuations, unresolved and empty targets, shell
+keywords, repeated flags and `--` outside execution wrappers.
 
 Run from the repository root: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
 """
@@ -184,6 +185,69 @@ class RedListCfTest(unittest.TestCase):
         self.assert_deny('wrangler d1 execute DB --remote=true --command "DELETE FROM orders"')
         self.assert_deny("wrangler d1 migrations apply DB --remote=1")
         self.assert_allow("wrangler d1 execute DB --remote=false --command 'select 1'")
+
+    def test_line_continuation(self):
+        self.assert_deny("wrangler d1 execute DB \\\n  --remote --command 'select 1'")
+        self.assert_deny("npx wrangler d1 migrations apply DB \\\r\n  --remote")
+        self.assert_allow("wrangler deploy \\\n  --env dev")
+        self.assert_allow("npx wrangler d1 migrations apply DB \\\n  --remote \\\n  --env dev")
+
+    def test_unresolved_target_denied(self):
+        for cmd in ['wrangler deploy --env "$TARGET_ENV"', "wrangler deploy --env=$TARGET_ENV",
+                    "wrangler deploy --env ${ENV:-dev}", "wrangler deploy --env $(cat env.txt)",
+                    "wrangler deploy --env `cat env.txt`", "wrangler deploy --env 'dev*'",
+                    'wrangler d1 migrations apply DB --remote --env "$E"',
+                    'wrangler secret put KEY --env "$E"', 'wrangler rollback --env "$E"',
+                    'wrangler pages deploy dist --branch "$TARGET_BRANCH"',
+                    "wrangler pages deploy dist --branch=$(git branch --show-current)",
+                    'wrangler pages secret put KEY --env "$E"',
+                    "wrangler d1 execute DB --remote=$REMOTE --env prod"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_empty_env_denied(self):
+        for cmd in ['wrangler deploy --env "" --name prod-worker', "wrangler deploy --env ''",
+                    'wrangler deploy --env=""', "wrangler deploy -e ''", "wrangler deploy --env --name x",
+                    'wrangler d1 migrations apply DB --remote --env ""',
+                    "wrangler pages deploy dist --branch ''"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+
+    def test_shell_keywords_are_prefixes(self):
+        for cmd in ["if true; then wrangler deploy; fi", "if wrangler deploy; then echo ok; fi",
+                    "if false; then :; else npx wrangler deploy; fi",
+                    "if a; then :; elif b; then wrangler deploy; fi",
+                    "for i in 1 2; do wrangler deploy; done", "while true; do wrangler deploy; done",
+                    "until wrangler deploy; do sleep 1; done", "{ wrangler deploy; }",
+                    "( wrangler deploy )", "! wrangler deploy", "time -p wrangler deploy",
+                    "case $x in prod) wrangler deploy;; esac"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        self.assert_allow("if true; then wrangler deploy --env dev; fi")
+
+    def test_repeated_flags(self):
+        self.assert_deny("wrangler d1 execute DB --remote=false --remote --command 'select 1'")
+        self.assert_deny("wrangler d1 execute DB --remote=false --remote=true")
+        self.assert_deny("wrangler d1 execute DB --no-remote --remote")
+        self.assert_allow("wrangler d1 execute DB --remote --remote=false --command 'select 1'")
+        self.assert_allow("wrangler d1 execute DB --remote false --command 'select 1'")
+        self.assert_allow("wrangler d1 execute DB --remote --no-remote")
+        # A repeated string option is an array in yargs: every value must be safe.
+        self.assert_deny("wrangler deploy --env dev --env production")
+        self.assert_deny("wrangler deploy --env production --env dev")
+        self.assert_deny("wrangler pages deploy dist --branch preview --branch main")
+        self.assert_allow("wrangler deploy --env dev -e staging")
+
+    def test_double_dash_only_for_exec_wrappers(self):
+        for cmd in ["printf -- wrangler deploy", "pnpm exec echo -- wrangler deploy",
+                    "echo -- wrangler deploy", "npx cowsay -- wrangler deploy", "grep -- 'wrangler deploy' x"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+        for cmd in ["dotenv -e .env -- wrangler deploy", "doppler run -- npx wrangler deploy",
+                    "op run --env-file .env -- wrangler deploy", "infisical run -- wrangler deploy",
+                    "npm exec -- wrangler deploy", "npx -- wrangler deploy"]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
 
     def test_deny_time_travel_restore(self):
         for cmd in ["wrangler d1 time-travel restore DB --env main",
