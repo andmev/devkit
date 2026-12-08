@@ -1,0 +1,174 @@
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(TOOLS))
+import build  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+class BuildCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "repo"
+        shutil.copytree(FIXTURES, self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def out(self, harness="claude"):
+        return self.root / build.OUTPUTS[harness]
+
+    def read(self, rel, harness="claude"):
+        return (self.out(harness) / rel).read_text()
+
+
+class PlaceholderTests(BuildCase):
+    def test_plain_placeholder(self):
+        build.build(self.root, ["claude"])
+        self.assertIn("Use AskUserQuestion to ask.", self.read("skills/demo/SKILL.md"))
+
+    def test_placeholder_with_arg_and_template(self):
+        build.build(self.root, ["claude"])
+        text = self.read("skills/demo/SKILL.md")
+        self.assertIn("Task tool with subagent_type=reviewer", text)
+        self.assertIn("/devkit:plan", text)
+
+    def test_sentence_value(self):
+        build.build(self.root, ["kiro"])
+        text = self.read("skills/demo/SKILL.md", "kiro")
+        self.assertIn("ask in plain text with numbered options, then stop", text)
+        self.assertIn("invoke_sub_agent with name: reviewer", text)
+
+    def test_non_placeholder_braces_untouched(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(
+            self.read("skills/demo/plain.txt"),
+            "plain text, no placeholder {{ not one }}\n",
+        )
+
+    def test_unknown_placeholder_fails_with_file_and_line(self):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text(p.read_text() + "\nline {{nope}}\n")
+        with self.assertRaises(build.BuildError) as cm:
+            build.build(self.root, ["claude"])
+        msg = str(cm.exception)
+        self.assertIn("SKILL.md:8", msg)
+        self.assertIn("nope", msg)
+
+    def test_missing_arg_fails(self):
+        p = self.root / "src/agents/reviewer.md"
+        p.write_text("x {{subagent}}\n")
+        with self.assertRaises(build.BuildError):
+            build.build(self.root, ["claude"])
+
+    def test_missing_toml_fails_only_for_requested(self):
+        build.build(self.root, ["claude"])  # no opencode.toml: fine
+        with self.assertRaises(build.BuildError) as cm:
+            build.build(self.root, ["opencode"])
+        self.assertIn("opencode.toml", str(cm.exception))
+
+
+class HeaderTests(BuildCase):
+    def test_markdown_frontmatter_header_after_frontmatter(self):
+        build.build(self.root, ["claude"])
+        lines = self.read("skills/demo/SKILL.md").splitlines()
+        self.assertEqual(lines[:4], ["---", "name: demo", "description: Demo skill", "---"])
+        self.assertTrue(lines[4].startswith("<!-- GENERATED"))
+
+    def test_markdown_without_frontmatter_header_first(self):
+        build.build(self.root, ["claude"])
+        first = self.read("agents/reviewer.md").splitlines()[0]
+        self.assertTrue(first.startswith("<!-- GENERATED"))
+
+    def test_script_header_after_shebang(self):
+        build.build(self.root, ["claude"])
+        lines = self.read("skills/demo/run.sh").splitlines()
+        self.assertEqual(lines[0], "#!/bin/bash")
+        self.assertTrue(lines[1].startswith("# GENERATED"))
+
+    def test_json_has_no_header(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(self.read("skills/demo/data.json"), '{"tool": "AskUserQuestion"}\n')
+
+    def test_exec_bit_kept(self):
+        build.build(self.root, ["claude"])
+        self.assertTrue(os.access(self.out() / "skills/demo/run.sh", os.X_OK))
+
+    def test_binary_copied_byte_for_byte(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(
+            (self.out() / "skills/demo/blob.bin").read_bytes(),
+            (self.root / "src/skills/demo/blob.bin").read_bytes(),
+        )
+
+
+class CheckTests(BuildCase):
+    def test_check_ok_when_up_to_date(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
+    def test_check_lists_stale_and_orphan(self):
+        build.build(self.root, ["claude"])
+        (self.out() / "skills/demo/plain.txt").write_text("edited\n")
+        (self.out() / "skills/demo/extra.txt").write_text("orphan\n")
+        joined = "\n".join(build.check(self.root, ["claude"]))
+        self.assertIn("stale", joined)
+        self.assertIn("skills/demo/plain.txt", joined)
+        self.assertIn("orphan", joined)
+        self.assertIn("skills/demo/extra.txt", joined)
+
+    def test_check_reports_missing_output(self):
+        problems = build.check(self.root, ["claude"])
+        self.assertTrue(any("missing" in p for p in problems))
+
+    def test_check_writes_nothing(self):
+        build.check(self.root, ["claude"])
+        self.assertFalse(self.out().exists())
+
+    def test_build_removes_orphans(self):
+        build.build(self.root, ["claude"])
+        orphan = self.out() / "skills/demo/extra.txt"
+        orphan.write_text("orphan\n")
+        build.build(self.root, ["claude"])
+        self.assertFalse(orphan.exists())
+
+    def test_harness_claude_ignores_other_outputs(self):
+        build.build(self.root, ["claude"])
+        stray = self.root / build.OUTPUTS["kiro"] / "junk.txt"
+        stray.parent.mkdir(parents=True)
+        stray.write_text("x")
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
+    def test_cli_exit_codes(self):
+        script = str(TOOLS / "build.py")
+
+        def run(*args):
+            return subprocess.run(
+                [sys.executable, script, "--root", str(self.root), *args],
+                capture_output=True, text=True)
+
+        self.assertEqual(run("--harness", "claude").returncode, 0)
+        self.assertEqual(run("--harness", "claude", "--check").returncode, 0)
+        (self.out() / "skills/demo/plain.txt").write_text("edited\n")
+        r = run("--harness", "claude", "--check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("skills/demo/plain.txt", r.stdout + r.stderr)
+
+    def test_cli_unknown_placeholder_exit_1(self):
+        (self.root / "src/agents/reviewer.md").write_text("{{nope}}\n")
+        r = subprocess.run(
+            [sys.executable, str(TOOLS / "build.py"), "--root", str(self.root),
+             "--harness", "claude"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("reviewer.md:1", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
