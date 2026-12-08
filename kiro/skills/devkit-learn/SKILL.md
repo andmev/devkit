@@ -308,11 +308,12 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      apply --harness all-installed --current kiro --scope global`. `<tool name>` is the devkit
      name (`Bash`, `Write`, `Edit`, `Read`, `mcp__<server>__<tool>`), and the script checks the
      devkit names: `tool_name` is `Bash` (not `execute_bash`), and a file path is in
-     `tool_input.file_path`. The renderer maps a matcher of plain names to the Kiro CLI tool IDs
-     (`execute_bash`, `fs_write`, `str_replace`, `read_file`, `@<server>/<tool>`); a regex
-     matcher (`(Bash|Write)`, `Bash.*`, `.*`) gets a hook with no matcher (every tool), and the
-     runner tests the regex against the devkit name, as Claude Code does. It copies the
-     script to `~/.kiro/devkit/guards/` and adds a PreToolUse hook to
+     `tool_input.file_path`. The renderer maps a matcher of plain names to every Kiro CLI tool ID
+     of those names (`Write` -> `fs_write`, `fs_append`, `delete_file`; `Bash` -> `execute_bash`;
+     `mcp__<server>__<tool>` -> `@<server>/<tool>`); a regex matcher (`(Bash|Write)`, `Bash.*`,
+     `.*`) gets a hook with no matcher (every tool), and the runner tests the regex against each
+     devkit name of the tool (`str_replace`: `Edit`, `MultiEdit`), as Claude Code does. It
+     copies the script to `~/.kiro/devkit/guards/` and adds a PreToolUse hook to
      `~/.kiro/hooks/devkit-guards.json` that runs it through `~/.kiro/devkit/guards/_run_guard.py`
      (it gives the script the devkit names). A matcher that mixes an MCP tool with other tools
      has no Kiro form: the renderer reports it; use one guard per MCP tool. Prove it: run the

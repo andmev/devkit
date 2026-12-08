@@ -229,8 +229,9 @@ EOF
 ```
 
 If it prints nothing, report "no new unhappy records" and skip the **Steps**, but still do the
-catch-up apply: the last paragraph of **Canonical rules first** (step 4). Rules that a Kiro CLI
-run added reach Claude Code only through it. Then stop this job.
+catch-up: `R migrate --harness claude`, then the apply of the last paragraph of **Canonical
+rules first** (step 4). Rules that a Kiro CLI run added reach Claude Code only through it, and
+old Claude rules reach Kiro CLI only through `migrate`. Then stop this job.
 
 ### Steps
 
@@ -262,7 +263,7 @@ run added reach Claude Code only through it. Then stop this job.
      "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py"`; put each text in single quotes):
 
      ```bash
-     R migrate --harness claude      # once, only if ~/.devkit/rules/global.md does not exist
+     R migrate --harness claude      # every Claude learn run, also when global.md exists
      R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
      R apply --harness all-installed --current claude --scope global          # or:
      R apply --harness all-installed --current claude --scope project --project "<cwd>"
@@ -275,11 +276,13 @@ run added reach Claude Code only through it. Then stop this job.
      `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
      the line has the rule already. Then run the project `apply` and `list`.
      `migrate` imports the rules that learn wrote before (deny and ask rules of
-     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`) and
-     changes no Claude file. `apply` writes the files of the other installed harnesses (Kiro
-     CLI: atomically, with a backup `<file>.bak-<YYYYMMDD>` next to the file) and never writes
-     a Claude Code file. For Claude Code it prints a `claude plan`: per file the rules or lines
-     that it adds, then the exact `old_string` and `new_string` for one Edit tool call (or
+     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`)
+     that `global.md` does not have yet, and changes no Claude file. It is safe to repeat (a
+     second run adds nothing), so run it on every Claude learn run: a Kiro CLI run can make
+     `global.md` first, and the old Claude rules must still reach it. `apply` writes the files
+     of the other installed harnesses (Kiro CLI: atomically, with a backup
+     `<file>.bak-<YYYYMMDD>` next to the file) and never writes a Claude Code file. For Claude
+     Code it prints a `claude plan`: per file the rules or lines that it adds, then the exact `old_string` and `new_string` for one Edit tool call (or
      the `content` for one Write tool call when the file is new, and `chmod +x` for a new
      guard script). Make each planned change with exactly that tool and text (read the file
      first), so Claude Code's own deny rules apply as for any other edit. Then run the same
@@ -289,10 +292,10 @@ run added reach Claude Code only through it. Then stop this job.
      (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); report
      these. If a deny rule blocks a planned edit, do not go around it with another write path:
      use the last item of **Limits** and report the rules of the plan.
-     At the end of this job, run `R apply --harness all-installed --current claude --scope
-     global` (and `--scope project --project "<cwd>"` when the project has a store folder) once
-     more and make its `claude plan`, also when this run added no rule: a learn or setup run
-     in Kiro CLI leaves its Claude Code changes as a plan for Claude Code.
+     At the end of this job, run `R migrate --harness claude`, then `R apply --harness
+     all-installed --current claude --scope global` (and `--scope project --project "<cwd>"`
+     when the project has a store folder) once more and make its `claude plan`, also when this
+     run added no rule: a learn or setup run in Kiro CLI leaves its Claude Code changes as a plan for Claude Code.
    - **Deny rule.** Global (`~/.claude/settings.json`): `add --scope global --kind deny`, then
      `apply --scope global` and make the plan. Syntax: https://code.claude.com/docs/en/permissions
      Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore

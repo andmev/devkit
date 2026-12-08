@@ -574,6 +574,26 @@ class MigrateTest(Base):
         rules.migrate("claude")
         self.assertEqual(read(self.global_md), text)
 
+    def test_migrate_when_global_md_exists_first(self):
+        """A Kiro run can make global.md first; a later Claude migrate still imports the
+        old Claude rules, and a guard that global.md has keeps its store script."""
+        rules.add_global({"kind": "deny", "match": "Bash(rm -rf *)", "date": "2026-12-08",
+                          "cause": "from kiro"})
+        self.fixture()
+        rules.migrate("claude")
+        pairs = [(r["kind"], r["match"]) for r in rules.global_records()]
+        self.assertIn(("deny", "Bash(rm -rf *)"), pairs)
+        self.assertIn(("deny", "Bash(sudo *)"), pairs)
+        self.assertIn(("guard", "Bash"), pairs)
+        self.assertEqual(len([r for r in rules.global_records() if r["kind"] == "line"]), 2)
+        # the store copy of an imported guard may change later; a repeat run keeps it
+        guard = os.path.join(self.store, "rules", "guards", "devkit-guard-push.sh")
+        write(guard, "#!/bin/sh\nexit 0\n")
+        text = read(self.global_md)
+        self.assertEqual(rules.migrate("claude"), [])
+        self.assertEqual(read(self.global_md), text)
+        self.assertEqual(read(guard), "#!/bin/sh\nexit 0\n")
+
     def test_migrate_malformed_settings(self):
         write(os.path.join(self.claude, "settings.json"), "{")
         with self.assertRaises(rules.RulesError):
@@ -685,15 +705,19 @@ class KiroTranslateTest(unittest.TestCase):
 
     def test_guard_matcher(self):
         m = rules.kiro_matcher
-        self.assertEqual(m("Bash"), "execute_bash")
-        self.assertEqual(m("Bash|Write|Edit"), "execute_bash|fs_write|str_replace")
-        self.assertEqual(m("Read"), "read_file")
+        self.assertEqual(m("Bash"), "execute_bash|execute_pwsh")
+        self.assertEqual(m("Bash|Write|Edit"), "execute_bash|execute_pwsh|fs_write|fs_append|"
+                                               "delete_file|str_replace")
+        self.assertEqual(m("Write"), "fs_write|fs_append|delete_file")
+        self.assertEqual(m("MultiEdit"), "fs_append|str_replace|delete_file")
+        self.assertEqual(m("Read"), "read_file|list_directory")
         self.assertEqual(m("Agent|Task"), "invoke_sub_agent")
-        self.assertEqual(m("Edit, Write"), "str_replace|fs_write")     # Claude list form
+        self.assertEqual(m("WebFetch"), "web_fetch")
+        self.assertEqual(m("Edit, Write"), "fs_append|str_replace|delete_file|fs_write")  # list
         # regex, "*" and "": no Kiro matcher; the runner applies the Claude matcher
         for regex in ("(Bash|Write)", "Bash.*", ".*", "*", "", "^Edit$"):
             self.assertEqual(m(regex), "", regex)
-        self.assertIsNone(m("WebFetch"))           # no Kiro tool: reported
+        self.assertIsNone(m("NotebookEdit"))       # no Kiro tool: reported
         self.assertIsNone(m("Bash|NotebookEdit"))
         self.assertIsNone(m("(Bash"))              # not a valid regex
         # MCP: Kiro selectors (hook events name the tool mcp_<server>_<tool>)
@@ -984,7 +1008,7 @@ class KiroGlobalTest(KiroBase):
         self.assertEqual(data["hooks"][0], user["hooks"][0])
         self.assertEqual(data["hooks"][1], {
             "name": "devkit-guard-devkit-guard-push.sh", "trigger": "PreToolUse",
-            "matcher": "execute_bash|fs_write",
+            "matcher": "execute_bash|execute_pwsh|fs_write|fs_append|delete_file",
             "action": {"type": "command",
                        "command": "python3 %s %s 'Bash|Write'" % (runner, script)},
             "timeout": 10})
@@ -1032,7 +1056,8 @@ class KiroGlobalTest(KiroBase):
         self.assertEqual(len([c for c in changes if c.path.endswith(".sh")]), 1)
         self.assertEqual(len([c for c in changes if c.path.endswith("_run_guard.py")]), 1)
         hooks = read_json(self.hooks_file)["hooks"]
-        self.assertEqual([h["matcher"] for h in hooks], ["execute_bash", "fs_write|str_replace"])
+        self.assertEqual([h["matcher"] for h in hooks], ["execute_bash|execute_pwsh",
+                                                    "fs_write|fs_append|delete_file|str_replace"])
         self.assertEqual(hooks[0]["name"], "devkit-guard-devkit-guard-push.sh")
         self.assertTrue(hooks[1]["name"].startswith("devkit-guard-devkit-guard-push.sh-"))
         self.assertEqual(len({h["name"] for h in hooks}), 2)
@@ -1152,6 +1177,17 @@ sys.exit(0)
 """
 
 
+NAME_GUARD = """#!/usr/bin/env python3
+import json, sys
+name = json.load(sys.stdin).get("tool_name", "")
+# blocks the devkit names only (a guard that checks the Claude names)
+if name.startswith("mcp__") or name in ("Write", "Edit", "MultiEdit", "Task", "Agent") \\
+        or name == "kiro_new_tool":
+    sys.exit(2)
+sys.exit(0)
+"""
+
+
 class KiroGuardReviewTest(KiroBase):
     hooks_file = property(lambda self: os.path.join(self.kiro, "hooks", "devkit-guards.json"))
 
@@ -1170,7 +1206,7 @@ class KiroGuardReviewTest(KiroBase):
     def test_bash_guard_blocks_execute_bash(self):
         self.add_guard("Bash|Edit")
         rules.apply("kiro", "global")
-        m = "execute_bash|str_replace"
+        m = "execute_bash|execute_pwsh|fs_append|str_replace|delete_file"
         code, err = self.run_hook(m, {"hook_event_name": "PreToolUse", "tool_name":
                                       "execute_bash", "tool_input": {"command": "echo BLOCKME"}})
         self.assertEqual(code, 2)
@@ -1231,6 +1267,64 @@ class KiroGuardReviewTest(KiroBase):
         rules.apply("kiro", "global")
         self.assertEqual(read_json(self.hooks_file)["hooks"], [hook])
 
+    def run_cmd(self, command, tool, tool_input=None):
+        r = subprocess.run(command, shell=True,
+                           input=json.dumps({"tool_name": tool, "tool_input": tool_input or {}}),
+                           universal_newlines=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+        return r.returncode
+
+    def guard_command(self, matcher, name):
+        self.add_guard(matcher, name=name, body=NAME_GUARD)
+        rules.apply("kiro", "global")
+        [hook] = [h for h in read_json(self.hooks_file)["hooks"] if name in h["name"]]
+        return hook
+
+    def test_mcp_regex_guard_sees_the_mcp_name(self):
+        hook = self.guard_command("mcp__.*", "devkit-guard-m.py")
+        self.assertEqual(hook["matcher"], "@mcp")
+        # the guard blocks only when tool_name starts with mcp__
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "mcp_postgres_query"), 2)
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "mcp_my_srv_query"), 2)
+        hook = self.guard_command("mcp__my_srv__.*", "devkit-guard-m2.py")
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "mcp_my_srv_query"), 2)
+
+    def test_write_and_edit_guards_cover_append_and_delete(self):
+        hook = self.guard_command("Write", "devkit-guard-w.py")
+        self.assertEqual(hook["matcher"], "fs_write|fs_append|delete_file")
+        for tool in ("fs_write", "fs_append", "delete_file"):
+            self.assertEqual(self.run_cmd(hook["action"]["command"], tool), 2, tool)
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "str_replace"), 0)
+        hook = self.guard_command("(Edit)", "devkit-guard-e.py")
+        self.assertNotIn("matcher", hook)
+        for tool, code in (("fs_append", 2), ("str_replace", 2), ("delete_file", 2),
+                           ("fs_write", 0), ("execute_bash", 0)):
+            self.assertEqual(self.run_cmd(hook["action"]["command"], tool), code, tool)
+
+    def test_regex_matcher_keeps_aliases(self):
+        for i, (matcher, tool) in enumerate((("(MultiEdit)", "str_replace"),
+                                             ("(Task)", "invoke_sub_agent"),
+                                             ("Agen.*", "invoke_sub_agent"))):
+            with self.subTest(matcher=matcher):
+                hook = self.guard_command(matcher, "devkit-guard-a%d.py" % i)
+                self.assertEqual(self.run_cmd(hook["action"]["command"], tool), 2)
+                self.assertEqual(self.run_cmd(hook["action"]["command"], "execute_bash"), 0)
+
+    def test_unknown_kiro_tool_is_tried_as_it_is(self):
+        hook = self.guard_command(".*", "devkit-guard-u.py")
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "kiro_new_tool"), 2)
+        hook = self.guard_command("kiro_new.*", "devkit-guard-u2.py")
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "kiro_new_tool"), 2)
+        self.assertEqual(self.run_cmd(hook["action"]["command"], "execute_bash"), 0)
+
+    def test_old_narrow_matcher_is_widened(self):
+        self.add_guard("Write")
+        rules.apply("kiro", "global")
+        [hook] = read_json(self.hooks_file)["hooks"]
+        write(self.hooks_file, dump({"version": "v1", "hooks": [dict(hook, matcher="fs_write")]}))
+        rules.apply("kiro", "global")
+        self.assertEqual(read_json(self.hooks_file)["hooks"], [hook])
+
     def test_mcp_guard_uses_kiro_selector_and_name(self):
         self.add_guard("mcp__postgres__query")
         rules.apply("kiro", "global")
@@ -1257,7 +1351,7 @@ class KiroGuardReviewTest(KiroBase):
                 hooks = read_json(self.hooks_file)["hooks"]
                 self.assertEqual(len(hooks), 2)
                 self.assertEqual(hooks[0], dict(good, **change))        # user hook kept
-                self.assertTrue(rules._kiro_hook_runs(hooks[1], "execute_bash",
+                self.assertTrue(rules._kiro_hook_runs(hooks[1], "execute_bash|execute_pwsh",
                                                       (good["action"]["command"],)))
                 self.assertNotEqual(hooks[0]["name"], hooks[1]["name"])
                 self.assertEqual(rules.apply("kiro", "global"), [])
@@ -1275,7 +1369,9 @@ class KiroGuardReviewTest(KiroBase):
         hooks = read_json(self.hooks_file)["hooks"]
         self.assertEqual(len(hooks), 1)
         self.assertIn("_run_guard.py", hooks[0]["action"]["command"])
-        self.assertEqual(self.run_hook("execute_bash", {"tool_name": "execute_bash",
+        self.assertEqual(hooks[0]["matcher"], "execute_bash|execute_pwsh")     # widened
+        self.assertEqual(rules.apply("kiro", "global"), [])
+        self.assertEqual(self.run_hook("execute_bash|execute_pwsh", {"tool_name": "execute_bash",
                                                         "tool_input": {"command": "BLOCKME"}})[0], 2)
 
 

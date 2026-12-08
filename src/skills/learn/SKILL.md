@@ -326,8 +326,9 @@ EOF
 
 {{if:claude}}
 If it prints nothing, report "no new unhappy records" and skip the **Steps**, but still do the
-catch-up apply: the last paragraph of **Canonical rules first** (step 4). Rules that a Kiro CLI
-run added reach Claude Code only through it. Then stop this job.
+catch-up: `R migrate --harness claude`, then the apply of the last paragraph of **Canonical
+rules first** (step 4). Rules that a Kiro CLI run added reach Claude Code only through it, and
+old Claude rules reach Kiro CLI only through `migrate`. Then stop this job.
 {{end}}
 {{if:kiro}}
 If it prints nothing, report "no new unhappy records" and stop this job.
@@ -371,7 +372,7 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      "{{devkit_root}}/hooks/rules.py"`; put each text in single quotes):
 
      ```bash
-     R migrate --harness claude      # once, only if ~/.devkit/rules/global.md does not exist
+     R migrate --harness claude      # every Claude learn run, also when global.md exists
      R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
      R apply --harness all-installed --current claude --scope global          # or:
      R apply --harness all-installed --current claude --scope project --project "<cwd>"
@@ -384,11 +385,13 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
      the line has the rule already. Then run the project `apply` and `list`.
      `migrate` imports the rules that learn wrote before (deny and ask rules of
-     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`) and
-     changes no Claude file. `apply` writes the files of the other installed harnesses (Kiro
-     CLI: atomically, with a backup `<file>.bak-<YYYYMMDD>` next to the file) and never writes
-     a Claude Code file. For Claude Code it prints a `claude plan`: per file the rules or lines
-     that it adds, then the exact `old_string` and `new_string` for one {{edit_tool}} call (or
+     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`)
+     that `global.md` does not have yet, and changes no Claude file. It is safe to repeat (a
+     second run adds nothing), so run it on every Claude learn run: a Kiro CLI run can make
+     `global.md` first, and the old Claude rules must still reach it. `apply` writes the files
+     of the other installed harnesses (Kiro CLI: atomically, with a backup
+     `<file>.bak-<YYYYMMDD>` next to the file) and never writes a Claude Code file. For Claude
+     Code it prints a `claude plan`: per file the rules or lines that it adds, then the exact `old_string` and `new_string` for one {{edit_tool}} call (or
      the `content` for one {{write_tool}} call when the file is new, and `chmod +x` for a new
      guard script). Make each planned change with exactly that tool and text (read the file
      first), so Claude Code's own deny rules apply as for any other edit. Then run the same
@@ -398,10 +401,10 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); report
      these. If a deny rule blocks a planned edit, do not go around it with another write path:
      use the last item of **Limits** and report the rules of the plan.
-     At the end of this job, run `R apply --harness all-installed --current claude --scope
-     global` (and `--scope project --project "<cwd>"` when the project has a store folder) once
-     more and make its `claude plan`, also when this run added no rule: a learn or setup run
-     in Kiro CLI leaves its Claude Code changes as a plan for Claude Code.
+     At the end of this job, run `R migrate --harness claude`, then `R apply --harness
+     all-installed --current claude --scope global` (and `--scope project --project "<cwd>"`
+     when the project has a store folder) once more and make its `claude plan`, also when this
+     run added no rule: a learn or setup run in Kiro CLI leaves its Claude Code changes as a plan for Claude Code.
    - **Deny rule.** Global (`~/.claude/settings.json`): `add --scope global --kind deny`, then
      `apply --scope global` and make the plan. Syntax: https://code.claude.com/docs/en/permissions
      Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore
@@ -509,11 +512,12 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      apply --harness all-installed --current kiro --scope global`. `<tool name>` is the devkit
      name (`Bash`, `Write`, `Edit`, `Read`, `mcp__<server>__<tool>`), and the script checks the
      devkit names: `tool_name` is `Bash` (not `execute_bash`), and a file path is in
-     `tool_input.file_path`. The renderer maps a matcher of plain names to the Kiro CLI tool IDs
-     (`execute_bash`, `fs_write`, `str_replace`, `read_file`, `@<server>/<tool>`); a regex
-     matcher (`(Bash|Write)`, `Bash.*`, `.*`) gets a hook with no matcher (every tool), and the
-     runner tests the regex against the devkit name, as Claude Code does. It copies the
-     script to `~/.kiro/devkit/guards/` and adds a PreToolUse hook to
+     `tool_input.file_path`. The renderer maps a matcher of plain names to every Kiro CLI tool ID
+     of those names (`Write` -> `fs_write`, `fs_append`, `delete_file`; `Bash` -> `execute_bash`;
+     `mcp__<server>__<tool>` -> `@<server>/<tool>`); a regex matcher (`(Bash|Write)`, `Bash.*`,
+     `.*`) gets a hook with no matcher (every tool), and the runner tests the regex against each
+     devkit name of the tool (`str_replace`: `Edit`, `MultiEdit`), as Claude Code does. It
+     copies the script to `~/.kiro/devkit/guards/` and adds a PreToolUse hook to
      `~/.kiro/hooks/devkit-guards.json` that runs it through `~/.kiro/devkit/guards/_run_guard.py`
      (it gives the script the devkit names). A matcher that mixes an MCP tool with other tools
      has no Kiro form: the renderer reports it; use one guard per MCP tool. Prove it: run the

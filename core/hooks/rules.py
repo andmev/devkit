@@ -762,14 +762,32 @@ KIRO_EFFECTS = {"deny": 3, "ask": 2, "allow": 1, "evaluate": 0}
 _FS_TOOLS = {"Read": "fs_read", "Edit": "fs_write", "Write": "fs_write",
              "MultiEdit": "fs_write", "NotebookEdit": "fs_write"}
 _TOOL_RULE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)(?:\((.*)\))?$", re.S)
-# Claude tool name -> Kiro tool ID (hook matcher). Other names pass through.
-KIRO_TOOL_IDS = {"Bash": "execute_bash", "Read": "read_file", "Write": "fs_write",
-                 "Edit": "str_replace", "MultiEdit": "str_replace", "Agent": "invoke_sub_agent",
-                 "Task": "invoke_sub_agent"}
-# Kiro tool ID -> the devkit name that the guard runner gives a guard when the guard matcher
-# does not name one of the devkit names of that ID (for example the matcher .*).
-DEVKIT_NAMES = {"execute_bash": "Bash", "read_file": "Read", "fs_write": "Write",
-                "str_replace": "Edit", "invoke_sub_agent": "Agent"}
+# The one Kiro <-> devkit tool table: Kiro V3 built-in tool ID -> the devkit (Claude Code)
+# names that a guard matcher may use for it; the first name is the one a guard gets when the
+# matcher does not choose. IDs: https://kiro.dev/docs/tools/ and the V3 write matcher
+# ^(fs_write|fs_append|str_replace|delete_file)$ (https://kiro.dev/docs/cli/v3/migration-guide.md).
+# fs_append and delete_file change a file too: an Edit or a Write guard covers them (fail
+# toward blocking). Other IDs (and MCP tools) pass to the guard as they are.
+KIRO_TOOLS = (
+    ("execute_bash", ("Bash",)),
+    ("execute_pwsh", ("Bash",)),
+    ("read_file", ("Read",)),
+    ("list_directory", ("Read",)),
+    ("file_search", ("Glob",)),
+    ("grep_search", ("Grep",)),
+    ("fs_write", ("Write",)),
+    ("fs_append", ("Write", "Edit", "MultiEdit")),
+    ("str_replace", ("Edit", "MultiEdit")),
+    ("delete_file", ("Write", "Edit", "MultiEdit")),
+    ("web_fetch", ("WebFetch",)),
+    ("remote_web_search", ("WebSearch",)),
+    ("invoke_sub_agent", ("Agent", "Task")),
+)
+# Claude tool name -> its Kiro tool IDs (hook matcher), made from KIRO_TOOLS.
+KIRO_TOOL_IDS = {}
+for _kiro_id, _names in KIRO_TOOLS:
+    for _name in _names:
+        KIRO_TOOL_IDS.setdefault(_name, []).append(_kiro_id)
 
 
 def kiro_home() -> str:
@@ -861,7 +879,8 @@ def _plain_names(matcher: str):
 
 def kiro_matcher(matcher: str):
     """Claude PreToolUse matcher -> Kiro hook matcher.
-    - plain known names (Bash|Write) -> Kiro tool IDs (execute_bash|fs_write);
+    - plain known names (Bash|Write) -> every Kiro tool ID of those names
+      (execute_bash|execute_pwsh|fs_write|fs_append|delete_file);
     - an MCP matcher -> a Kiro @ selector; it must be the only name of the matcher (a
       selector cannot be part of a regex);
     - a regex matcher such as (Bash|Write), Bash.* or .*, and "*" or "" -> "": the hook has
@@ -881,8 +900,9 @@ def kiro_matcher(matcher: str):
     if plain:
         out = []
         for name in plain:
-            if KIRO_TOOL_IDS[name] not in out:
-                out.append(KIRO_TOOL_IDS[name])
+            for kiro_id in KIRO_TOOL_IDS[name]:
+                if kiro_id not in out:
+                    out.append(kiro_id)
         return "|".join(out)
     if plain is None and matcher != "*":
         try:
@@ -894,30 +914,33 @@ def kiro_matcher(matcher: str):
 
 # The Kiro guard runner. Kiro CLI sends a PreToolUse event with the same keys as Claude Code
 # but with Kiro tool IDs (execute_bash, fs_write, mcp_<server>_<tool>, ...). A devkit guard
-# script checks the devkit (Claude) names, so the hook runs it through this runner: it puts the
-# devkit name back, from the tool ID of the event itself (so any matcher works, also .*; the
-# matcher only chooses between two devkit names of one ID, such as Edit and MultiEdit), and
-# adds file_path when Kiro sends path. The guard's
-# exit code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns
-# this file and rewrites it when its text changes.
+# script checks the devkit (Claude) names, so the hook runs it through this runner: it finds
+# every devkit name of the tool ID of the event (KIRO_TOOLS; an MCP ID gives each
+# mcp__<server>__<tool> split; an unknown ID stays as it is), tests the Claude matcher against
+# each of them, and runs the guard with the first name that the matcher selects (fail toward
+# blocking: one alias is enough). It adds file_path when Kiro sends path. The guard's exit
+# code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns this
+# file and rewrites it when its text changes.
 KIRO_GUARD_RUNNER = "_run_guard.py"
 _RUNNER_TEXT = '''#!/usr/bin/env python3
 """devkit: run a devkit guard script on a Kiro CLI PreToolUse event. Written by rules.py.
 
 Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
-Each Kiro tool ID of the event becomes its devkit (Claude Code) name, whatever the matcher, so
-a guard that checks tool_name "Bash" also sees execute_bash. Then the devkit matcher is tested
-against that name as Claude Code does (a hook with a regex matcher has no Kiro matcher and gets
-every tool); a tool that the matcher does not select is allowed without running the guard.
-Exit code, stdout and stderr of the guard pass through.
+Each Kiro tool ID of the event has one or more devkit (Claude Code) names (str_replace: Edit
+and MultiEdit). The devkit matcher is tested as Claude Code does against each name, then
+against the ID itself; the guard runs with the first name that the matcher selects, so a
+guard that checks tool_name "Bash" also sees execute_bash. A tool that no name selects is
+allowed without running the guard. Kiro names an MCP tool mcp_<server>_<tool>; a server name
+can hold "_", so every split mcp__<server>__<tool> is a name. An MCP matcher was already
+applied by Kiro (its @ selector), so its guard always runs. Exit code, stdout and stderr of
+the guard pass through.
 """
 import json
 import re
 import subprocess
 import sys
 
-IDS = %(ids)s
-NAMES = %(names)s
+TOOLS = %(tools)s
 
 
 PLAIN = re.compile(r"^[A-Za-z0-9_\\-\\s,|]*$")
@@ -929,12 +952,30 @@ def plain_names(matcher):
     return [n.strip() for n in re.split(r"[|,]", matcher) if n.strip()]
 
 
-def applies(name, matcher):
-    """Claude Code matcher rules: "*" or "" -> every tool; plain names -> exact names; else
-    a regex tested anywhere in the name. An MCP matcher was already applied by Kiro (its @
-    selector)."""
-    if matcher in ("", "*") or "mcp__" in matcher:
-        return True
+def mcp_names(kiro_name):
+    """mcp_<server>_<tool> (or @<server>/<tool>) -> every mcp__<server>__<tool> form."""
+    if kiro_name.startswith("mcp__"):
+        return [kiro_name]
+    if kiro_name.startswith("@") and "/" in kiro_name:
+        server, tool = kiro_name[1:].split("/", 1)
+        return ["mcp__%%s__%%s" %% (server, tool)]
+    if kiro_name.startswith("mcp_"):
+        rest = kiro_name[4:]
+        out = ["mcp__%%s__%%s" %% (rest[:i], rest[i + 1:])
+               for i, ch in enumerate(rest) if ch == "_" and 0 < i < len(rest) - 1]
+        return out or ["mcp__" + rest]
+    return []
+
+
+def candidates(kiro_name):
+    """The devkit names of a Kiro tool ID, then the ID itself."""
+    names = list(TOOLS.get(kiro_name, ())) or mcp_names(kiro_name)
+    return [n for n in names if n != kiro_name] + [kiro_name]
+
+
+def selects(matcher, name):
+    """Claude Code matcher rules: plain names -> exact names; else a regex tested anywhere
+    in the name."""
     names = plain_names(matcher)
     if names is not None:
         return name in names
@@ -945,20 +986,16 @@ def applies(name, matcher):
 
 
 def devkit_name(kiro_name, matcher):
-    names = plain_names(matcher) or matcher.split("|")
-    for name in names:                     # the matcher's own name (Edit or MultiEdit, ...)
-        if IDS.get(name) == kiro_name:
-            return name
-    if kiro_name in NAMES:
-        return NAMES[kiro_name]
+    """The name the guard gets, or None when the matcher selects no name of this tool."""
+    names = candidates(kiro_name)
+    if matcher in ("", "*"):
+        return names[0]
     for name in names:
-        if name.startswith("mcp__"):
-            parts = name.split("__")
-            server = parts[1] if len(parts) > 1 else ""
-            prefix = "mcp_%%s_" %% server.lower()
-            if server and kiro_name.startswith(prefix):
-                return "mcp__%%s__%%s" %% (server, kiro_name[len(prefix):])
-    return kiro_name
+        if selects(matcher, name):
+            return name
+    if "mcp__" in matcher:                 # Kiro's @ selector chose this tool
+        return names[0]
+    return None
 
 
 def main(argv):
@@ -972,9 +1009,10 @@ def main(argv):
         event = None
     if isinstance(event, dict):
         if isinstance(event.get("tool_name"), str):
-            event["tool_name"] = devkit_name(event["tool_name"], argv[2])
-            if not applies(event["tool_name"], argv[2]):
+            name = devkit_name(event["tool_name"], argv[2])
+            if name is None:
                 return 0                   # the Claude matcher does not select this tool
+            event["tool_name"] = name
         tool_input = event.get("tool_input")
         if isinstance(tool_input, dict) and "file_path" not in tool_input \\
                 and isinstance(tool_input.get("path"), str):
@@ -993,10 +1031,8 @@ if __name__ == "__main__":
 
 
 def kiro_guard_runner_text() -> bytes:
-    def literal(d):
-        return "{%s}" % ", ".join("%r: %r" % kv for kv in sorted(d.items()))
-    return (_RUNNER_TEXT % {"ids": literal(KIRO_TOOL_IDS),
-                            "names": literal(DEVKIT_NAMES)}).encode("utf-8")
+    tools = "{%s}" % ", ".join("%r: %r" % (k, v) for k, v in KIRO_TOOLS)
+    return (_RUNNER_TEXT % {"tools": tools}).encode("utf-8")
 
 
 def kiro_guard_command(runner: str, script: str, matcher: str) -> str:
@@ -1401,6 +1437,15 @@ class KiroRenderer:
                 action = h.get("action")
                 if not (str(h.get("name", "")).startswith(name) and isinstance(action, dict)):
                     continue
+                # An older devkit gave fewer Kiro IDs (Write: fs_write only, no fs_append):
+                # a devkit hook of this guard whose matcher is a part of the new one gets the
+                # new matcher.
+                old = h.get("matcher")
+                if matcher and isinstance(old, str) and old and old != matcher \
+                        and action.get("command") in direct + (command,) \
+                        and set(old.split("|")) < set(matcher.split("|")):
+                    h["matcher"] = matcher
+                    changed = True
                 if h.get("matcher") == matcher and action.get("command") in direct:
                     action["command"] = command
                     changed = True
@@ -1530,13 +1575,18 @@ def apply_installed(scope: str = "all", project: str = "", previous=None, dry_ru
 
 def migrate(harness: str, dry_run: bool = False) -> list:
     """Import the rules that learn wrote into the harness files into global.md. The harness
-    files do not change. Return the added records."""
+    files do not change. Return the added records. Safe to repeat: a record that global.md
+    has (or a stricter one) is skipped, so learn runs it on every Claude run, also when a Kiro
+    run made global.md first."""
     recs = renderer(harness).import_global()
     path = global_md()
     old = _read(path)
+    existing = global_records(old) if old is not None else []
     copies = []
     for rec in recs:
         if rec["kind"] == "guard":
+            if _covered(rec, existing):                # imported before: script is there
+                continue
             src, dst = rec.pop("cause"), os.path.join(guards_dir(), rec["script"])
             rec["cause"] = None
             have = _read_bytes(dst)

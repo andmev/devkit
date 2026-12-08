@@ -217,7 +217,10 @@ class KiroGoldenTest(unittest.TestCase):
         claude = (Path(__file__).resolve().parents[2] / "plugins" / "devkit" / "skills" / "learn"
                   / "SKILL.md").read_text()
         self.assertIn('report "no new unhappy records" and skip the **Steps**, but still do the\n'
-                      "catch-up apply", claude)
+                      "catch-up: `R migrate --harness claude`, then the apply", claude)
+        # migrate runs on every Claude learn run, not only when global.md is missing
+        self.assertNotIn("only if ~/.devkit/rules/global.md does not exist", claude)
+        self.assertIn("At the end of this job, run `R migrate --harness claude`", claude)
         self.assertNotIn('"no new unhappy records" and stop this job', claude)
 
     def test_agents_are_valid_json_with_static_model_and_skills(self):

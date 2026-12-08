@@ -11,8 +11,9 @@ Logs that it reads (read only; it never writes):
 - kiro: `<KIRO_HOME or ~/.kiro>/sessions/<sha256(cwd)[:16]>/sess_<id>/messages.jsonl`; subagent logs
   in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
   Usage: credits from `usage_summary` (Kiro has no token counts). A subagent log is matched
-  to its `invoke_sub_agent` tool call in the session log (`{name, prompt, explanation}`) by
-  the tool call ID (= the log name) or else by the same first prompt: `agent_type` is the
+  to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
+  `subAgentName`, `explanation`) or an `invoke_sub_agent` tool call (`toolCallId`,
+  `{name, prompt, explanation}`) - by that ID or else by the same first prompt: `agent_type` is the
   agent `name`, `description` is the `explanation` (the phase label that exec gives), else
   the agent name. A log without a matching call keeps the old form (no agent type, the
   first 120 characters of its prompt).
@@ -209,22 +210,41 @@ def _read_kiro(path, max_chars, session_id=None):
     return rec
 
 
+def _kiro_str(d, *keys):
+    for key in keys:
+        if isinstance(d.get(key), str) and d.get(key):
+            return d[key]
+    return None
+
+
 def _kiro_calls(path, max_chars):
-    """The invoke_sub_agent tool calls of a session log: [{id, name, prompt, explanation}]."""
+    """The sub-agent spawns of a session log: [{id, name, prompt, explanation}].
+    Two record forms: a `sub_agent_start` record (its `subSessionId`, else its record id, is
+    the name of the child log; agent `subAgentName`; `explanation`; documented at
+    https://skywalking.apache.org/docs/skywalking-ai-sessionizer/latest/en/adapters/kiro/),
+    and an `invoke_sub_agent` tool call (`toolCallId`, args `{name, prompt, explanation}`)."""
     calls = []
     try:
         for obj in _lines(path):
             payload = obj.get("payload")
-            if not isinstance(payload, dict) or payload.get("type") != "tool_call" \
-                    or payload.get("toolName") != "invoke_sub_agent":
+            if not isinstance(payload, dict):
                 continue
-            args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
-            prompt = args.get("prompt")
-            calls.append({"id": payload.get("toolCallId"),
-                          "name": args.get("name") if isinstance(args.get("name"), str) else None,
-                          "prompt": _cut(prompt, max_chars) if isinstance(prompt, str) else None,
-                          "explanation": args.get("explanation")
-                          if isinstance(args.get("explanation"), str) else None})
+            if payload.get("type") == "sub_agent_start":
+                args = payload
+                ident = _kiro_str(payload, "subSessionId", "subExecutionId") \
+                    or (obj.get("id") if isinstance(obj.get("id"), str) else None)
+                name = _kiro_str(payload, "subAgentName", "agentName", "name")
+            elif payload.get("type") == "tool_call" \
+                    and payload.get("toolName") == "invoke_sub_agent":
+                args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+                ident = payload.get("toolCallId")
+                name = _kiro_str(args, "name")
+            else:
+                continue
+            prompt = _kiro_str(args, "prompt")
+            calls.append({"id": ident, "name": name,
+                          "prompt": _cut(prompt, max_chars) if prompt is not None else None,
+                          "explanation": _kiro_str(args, "explanation")})
     except OSError:
         pass
     return calls
