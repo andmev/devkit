@@ -227,6 +227,10 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertNotIn("Loop up to 10 times", text)
         self.assertIn("`[open] <severity>: <file:line> - <description>`", text)
         self.assertIn("**Report open findings**", text)
+        # The last iteration does not start the fixer for blocking findings: they stay open.
+        self.assertIn("skip this item and item 7 when this is iteration 2", text)
+        self.assertIn("[open] <severity>: <file:line> - <description>",
+                      self.text("skills/devkit-exec/references/prompts/progress-file.md"))
 
     def test_exec_worker_briefs_name_the_worktree(self):
         """Kiro subagents start in the session workspace, not the worktree: every code

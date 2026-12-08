@@ -3,7 +3,7 @@ name: brainstorm
 description: Use before any creative work or significant changes. Activates on "brainstorm", "let's brainstorm", "deep analysis", "analyze this feature", "think through", "help me design", "explore options for", or when user asks for thorough analysis of changes, features, or architectural decisions. Guides collaborative dialogue to turn ideas into designs through one-at-a-time questions, approach exploration, and incremental validation.
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, Skill, {{ask}}, EnterPlanMode
 ---
-<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading; design notes go to the devkit store, never to the repository; the quick plan option no longer routes every code change through exec. -->
+<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading; design notes go to the devkit store, never to the repository; the quick plan option no longer routes every code change through exec; added the "Do it now" option for a small change in the session. -->
 
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
@@ -84,7 +84,8 @@ Then use {{ask_tool}}:
     "header": "Next step",
     "options": [
       {"label": "Write plan", "description": "Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via {{skill:plan}} (full or short mode)"},
-      {"label": "Quick plan", "description": "The design is small: write a one-task plan via {{skill:plan}} quick and run {{skill:exec}}"}
+      {"label": "Quick plan", "description": "The design is small: write a one-task plan via {{skill:plan}} quick and run {{skill:exec}}"},
+      {"label": "Do it now", "description": "Small change (about 30 min or less, clear, not risky): do it in this session, no plan and no exec"}
     ],
     "{{multi_select}}": false
   }]
@@ -96,12 +97,14 @@ Then use {{ask_tool}}:
 Design looks complete. What's next?
 1. Write plan - Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via {{skill:plan}} (full or short mode)
 2. Quick plan - The design is small: write a one-task plan via {{skill:plan}} quick and run {{skill:exec}}
+3. Do it now - Small change (about 30 min or less, clear, not risky): do it in this session, no plan and no exec
 Reply with the number.
 ```
 {{end}}
 
-- **Write plan**: invoke `{{skill:plan}} full <task>` (or `{{skill:plan}} short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a `risky` route, the session guide also runs `ask-codex` on the plan before approval
-- **Quick plan**: invoke `{{skill:plan}} quick <task>`. Quick plan runs `{{skill:exec}}` after the plan. For a small change (the size threshold in the routing guide), the session can do the change itself instead; no plan is needed.
+- **Write plan**: invoke `{{skill:plan}} full <task>` (or `{{skill:plan}} short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a risky change (database migrations, auth, payments or money, deletes; see the routing guide), also run `ask-codex` on the plan before the user approves it.
+- **Quick plan**: invoke `{{skill:plan}} quick <task>`. Quick plan runs `{{skill:exec}}` after the plan.
+- **Do it now**: do the change in this session, as the routing guide says for a small change: work in a worktree, make the change, run the targeted tests, open a PR. No plan file, no `{{skill:exec}}`.
 
 ## Key Principles
 

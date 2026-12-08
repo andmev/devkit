@@ -183,7 +183,8 @@ SKIPPED for a planned reason (no Jev key) does not change the result. In
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
    "done").
 4. `/devkit:exec`: a worktree from fresh `origin/<base>`, one fresh subagent per task, one plain
-   review plus fixer, a Codex review loop of at most 2 iterations (open findings go to the final report), stats, push, PR, CI watch.
+   review plus fixer, a Codex review loop of at most 2 iterations (open findings go to the final
+   report), stats, push, PR, CI watch.
    Decisions the agent took for you are in the PR body. The stats step always runs, also when the
    push or the PR fails; the final report shows the stats or `stats failed: <reason>`.
 
