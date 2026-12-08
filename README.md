@@ -183,7 +183,7 @@ SKIPPED for a planned reason (no Jev key) does not change the result. In
    and 3 options for each unclear problem. Review it (agent, Codex, or edit it yourself and say
    "done").
 4. `/devkit:exec`: a worktree from fresh `origin/<base>`, one fresh subagent per task, one plain
-   review plus fixer, a Codex review loop until no CRITICAL/MAJOR, stats, push, PR, CI watch.
+   review plus fixer, a Codex review loop of at most 2 iterations (open findings go to the final report), stats, push, PR, CI watch.
    Decisions the agent took for you are in the PR body. The stats step always runs, also when the
    push or the PR fails; the final report shows the stats or `stats failed: <reason>`.
 
@@ -211,6 +211,12 @@ The two Jev hooks send nothing when the project's `permissions.md` in the store 
 or `ask` for Jev (a hook cannot ask). Secrets are
 redacted before sending. The key comes from `$TYPESAFE_API_KEY` or the Keychain item
 `typesafe-api-key`.
+
+How devkit selects the path: a question gets an answer. A small change (about 30 minutes or less,
+clear, not risky) is done in the session: worktree, targeted tests, PR. Larger work uses a plan,
+your approval and `exec`. Risky work also gets `ask-codex` on the plan. The `devkit route:` line
+from Jev is a hint, not a rule. The external Codex review in `exec` runs at most 2 iterations, and
+open findings go to the final report.
 
 ## Stack layers
 
