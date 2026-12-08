@@ -36,7 +36,11 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    every path input of a read-class tool (read_file, list_directory, file_search,
    grep_search, code: folders, files, operations[].path, include globs and the Glob pattern;
    a folder also stands for the files below it, a glob blocks when it can select a file of
-   the rule); a read-class call without any path input matches (devkit cannot see the reads). WebFetch(domain:x), bare tool
+   the rule); a read-class call without any path input matches (devkit cannot see the reads).
+   The `code` tool is a read for its read-only operations (rules.KIRO_CODE_READ_OPS;
+   pattern_rewrite only previews in kiro-cli 3.9.0) and a write for every other operation
+   (rename_symbol, format_code, an unknown or a missing one): a rename or format can change
+   files beyond its file_path, so every Edit/Write path rule matches it (fail toward blocking). WebFetch(domain:x), bare tool
    names and mcp__ names are supported; other forms are skipped, as the Kiro renderer reports
    them.
 5. A deny match: exit 2. An ask match: Kiro hooks cannot ask, so exit 2 with a message that
@@ -294,6 +298,13 @@ def _host(url: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+def code_wide_write(names: list) -> bool:
+    """True for a Kiro `code` call that can write (rename_symbol, format_code, an unknown
+    operation; the runner keeps the write names for it): a rename or format changes files
+    beyond its file_path (https://kiro.dev/docs/tools/code-intelligence/, Permissions)."""
+    return "code" in names and bool(_WRITE_NAMES & set(names))
+
+
 def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str = "") -> bool:
     match = rec["match"].strip()
     if "(" not in match and (match.startswith("mcp__") or "*" in match):
@@ -329,6 +340,8 @@ def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str
                 return True
             return any(glob_overlaps(arg, t, roots) if is_glob else path_matches(arg, t, roots)
                        for t, is_glob in targets)
+        if tool in _WRITE_NAMES and code_wide_write(names):
+            return True                      # any write path rule: fail toward blocking
         path = tool_input.get("file_path")
         return isinstance(path, str) and os.path.isabs(path) and path_matches(arg, path, roots)
     if tool == "WebFetch":
@@ -385,7 +398,7 @@ def decide(event: dict, cwd: str) -> str:
     tool_input = event.get("tool_input")
     tool_input = dict(tool_input) if isinstance(tool_input, dict) else {}
     run["claude_input"](tool, tool_input, cwd)
-    names = run["candidates"](tool)
+    names = run["candidates"](tool, tool_input)
     main_root = devkitlib.main_worktree_root(cwd)
     roots = [r for r in dict.fromkeys((devkitlib.git_toplevel(cwd), main_root)) if r]
     source = os.path.join(folder, "project.md")
@@ -395,6 +408,12 @@ def decide(event: dict, cwd: str) -> str:
     why = opaque_reason(command) if "Bash" in names and isinstance(command, str) else ""
     if why:
         note = " (%s, so devkit cannot see the program)" % why
+    elif code_wide_write(names):
+        op = tool_input.get("operation")
+        note = (" (the code operation %s can change files beyond its file_path, so every "
+                "Edit/Write path rule of the project applies; use fs_write or str_replace "
+                "for a file outside the rule)" % (
+                    op if isinstance(op, str) and op else "(none)"))
     for rec in hits:
         if rec["kind"] == "deny":
             return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (

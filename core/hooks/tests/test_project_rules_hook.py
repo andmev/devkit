@@ -143,6 +143,62 @@ class DenyTest(Base):
                                                "file_path": "secret/a.py"})
         self.assertAllowed(self.sub, "read_file", {"path": "../secret/a.txt"})
 
+    def test_code_write_operations_are_writes(self):
+        # kiro-cli 3.9.0 payload: operation + RELATIVE file_path (backlog
+        # kiro-code-tool-permission-capability). A rename or format can change files beyond
+        # file_path (https://kiro.dev/docs/tools/code-intelligence/, Permissions), so any
+        # Edit/Write path deny of the project blocks it.
+        for op in ("rename_symbol", "format_code", "format", "nobody_knows"):
+            with self.subTest(op=op):
+                self.assertBlocked(self.repo, "code", {"operation": op,
+                                                       "file_path": "secret/a.py"},
+                                   "Edit(/secret/**)", "(deny)")
+                err = self.assertBlocked(self.repo, "code", {"operation": op,
+                                                             "file_path": "src/app.py"},
+                                         "Edit(/secret/**)", "(deny)", op)
+                self.assertIn("beyond", err)
+        self.assertBlocked(self.sub, "code", {"file_path": "app.py"}, "Edit(/secret/**)")
+        self.assertBlocked(self.repo, "code", {"operation": "pattern_rewrite",
+                                               "file_path": "src/app.py", "pattern": "a",
+                                               "replacement": "b", "apply": True},
+                           "Edit(/secret/**)")
+
+    def test_code_read_operations_are_reads(self):
+        # pattern_rewrite "Always previews - use write tools to apply" (kiro-cli 3.9.0)
+        for op in ("pattern_rewrite", "search_symbols", "get_document_symbols",
+                   "find_references"):
+            with self.subTest(op=op):
+                self.assertAllowed(self.repo, "code", {"operation": op,
+                                                       "file_path": "secret/a.py",
+                                                       "pattern": "a", "replacement": "b"})
+        # a Read path deny still covers a read operation
+        self.assertBlocked(self.repo, "code", {"operation": "get_document_symbols",
+                                               "file_path": ".env.py"}, "Read(/.env*)")
+
+    def test_code_write_without_write_rules_passes(self):
+        path = os.path.join(self.folder, "project.md")
+        with open(path) as f:
+            text = f.read().replace(RULES, "- setup rules: `Bash(echo SMOKEDENY*)` (deny)\n")
+        with open(path, "w") as f:
+            f.write(text)
+        self.assertAllowed(self.repo, "code", {"operation": "rename_symbol",
+                                               "file_path": "src/app.py"})
+        self.assertBlocked(self.repo, "execute_bash", {"command": "echo SMOKEDENY1"})
+
+    def test_code_write_meets_a_write_ask_rule(self):
+        with open(os.path.join(self.folder, "project.md"), "a") as f:
+            f.write("- learn rules: `Write(/docs/**)` (ask)\n")
+        path = os.path.join(self.folder, "project.md")
+        with open(path) as f:
+            text = f.read().replace("`Edit(/secret/**)` (deny), ", "")
+        with open(path, "w") as f:
+            f.write(text)
+        self.assertBlocked(self.repo, "code", {"operation": "rename_symbol",
+                                               "file_path": "src/app.py"},
+                           "Write(/docs/**)", "(ask)")
+        self.assertAllowed(self.repo, "code", {"operation": "search_symbols",
+                                               "file_path": "docs/a.py"})
+
     def test_web_fetch_domain(self):
         self.assertBlocked(self.sub, "web_fetch", {"url": "https://api.evil.com/x"})
         self.assertBlocked(self.sub, "web_fetch", {"url": "https://evil.com"})

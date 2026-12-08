@@ -855,6 +855,26 @@ KIRO_INPUT_KEYS = (
     ("execute_bash", (("cmd", "command"),)),
     ("execute_pwsh", (("cmd", "command"),)),
 )
+# The Kiro `code` tool: its read-only operations. kiro.dev does not publish the operation
+# names; these come from kirodotdev/Kiro issue #9402 (search_symbols, lookup_symbols,
+# get_document_symbols, pattern_search, pattern_rewrite, get_diagnostics, find_references,
+# goto_definition, get_hover, get_completions), the Kiro CLI cheat sheet
+# (manojaiconf26.github.io/documents/kiro-cli-cheatsheet: generate_codebase_overview,
+# search_codebase_map) and live kiro-cli 3.9.0 hook payloads (get_document_symbols,
+# pattern_rewrite). pattern_rewrite "Always previews - use write tools to apply" in the 3.9.0
+# schema, so it is a read; an apply flag (KIRO_CODE_APPLY_FLAGS) makes it a write. Every other
+# operation (rename_symbol, format_code, format, an unknown or a missing one) is a write that
+# can change files beyond its file_path (https://kiro.dev/docs/tools/code-intelligence/,
+# Permissions): it keeps all names of KIRO_TOOLS (fail toward blocking).
+KIRO_CODE_READ_OPS = (
+    "search_symbols", "lookup_symbols", "get_document_symbols", "pattern_search",
+    "pattern_rewrite", "generate_codebase_overview", "search_codebase_map",
+    "find_references", "goto_definition", "get_diagnostics", "get_hover", "get_completions",
+)
+# key -> the value that asks pattern_rewrite to write (not in the 3.9.0 schema; a guard).
+KIRO_CODE_APPLY_FLAGS = (("apply", True), ("write", True), ("dry_run", False),
+                         ("preview", False))
+KIRO_CODE_READ_NAMES = ("Read",)
 # Claude tool name -> its Kiro tool IDs (hook matcher), made from KIRO_TOOLS.
 KIRO_TOOL_IDS = {}
 for _kiro_id, _names in KIRO_TOOLS:
@@ -1001,7 +1021,8 @@ _RUNNER_TEXT = '''#!/usr/bin/env python3
 
 Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
 Each Kiro tool ID of the event has one or more devkit (Claude Code) names (str_replace: Edit
-and MultiEdit). The devkit matcher is tested as Claude Code does against each name, then
+and MultiEdit; a `code` call with a read-only operation, CODE_READ_OPS: Read only; any other
+`code` operation keeps the write names). The devkit matcher is tested as Claude Code does against each name, then
 against the ID itself; the guard runs once with each name that the matcher selects ("" and
 "*" select every name; the first run that does not exit 0 decides), so a guard that checks tool_name "Bash" also sees
 execute_bash. A tool that no name selects is
@@ -1022,6 +1043,9 @@ import sys
 TOOLS = %(tools)s
 INPUT_KEYS = %(input_keys)s
 DEFAULT_KEYS = (("path", "file_path"),)
+CODE_READ_OPS = %(code_read_ops)r
+CODE_APPLY_FLAGS = %(code_apply_flags)r
+CODE_READ_NAMES = %(code_read_names)r
 
 
 def claude_input(kiro_name, tool_input, cwd):
@@ -1062,9 +1086,24 @@ def mcp_names(kiro_name):
     return []
 
 
-def candidates(kiro_name):
-    """The devkit names of a Kiro tool ID, then the ID itself."""
+def code_reads_only(tool_input):
+    """True if a Kiro `code` call only reads: a read-only operation (CODE_READ_OPS) and no
+    apply flag. An unknown or a missing operation is a write (fail toward blocking)."""
+    if not isinstance(tool_input, dict):
+        return False
+    op = tool_input.get("operation")
+    if not isinstance(op, str) or op not in CODE_READ_OPS:
+        return False
+    return not any(key in tool_input and tool_input[key] == value
+                   for key, value in CODE_APPLY_FLAGS)
+
+
+def candidates(kiro_name, tool_input=None):
+    """The devkit names of a Kiro tool ID, then the ID itself. A `code` call that only
+    reads has only the read names."""
     names = list(TOOLS.get(kiro_name, ())) or mcp_names(kiro_name)
+    if kiro_name == "code" and code_reads_only(tool_input):
+        names = list(CODE_READ_NAMES)
     return [n for n in names if n != kiro_name] + [kiro_name]
 
 
@@ -1080,12 +1119,12 @@ def selects(matcher, name):
         return True                        # cannot test: let the guard decide
 
 
-def devkit_names(kiro_name, matcher):
+def devkit_names(kiro_name, matcher, tool_input=None):
     """The names the guard gets (one run each), or [] when the matcher selects no name of
     this tool. Every matcher kind uses the same full candidate list (all devkit aliases,
     every mcp__<server>__<tool> split of an MCP ID, then the raw Kiro ID): "", "*" (and an
     omitted matcher) select all of them, other matchers the names that they select."""
-    names = candidates(kiro_name)
+    names = candidates(kiro_name, tool_input)
     if matcher.strip() in ("", "*"):
         return names
     chosen = [name for name in names if selects(matcher, name)]
@@ -1110,7 +1149,7 @@ def main(argv):
             claude_input(event.get("tool_name"), tool_input, event.get("cwd"))
         names = [None]
         if isinstance(event.get("tool_name"), str):
-            names = devkit_names(event["tool_name"], argv[2])
+            names = devkit_names(event["tool_name"], argv[2], event.get("tool_input"))
             if not names:
                 return 0                   # the Claude matcher does not select this tool
         inputs = []
@@ -1137,7 +1176,10 @@ if __name__ == "__main__":
 def kiro_guard_runner_text() -> bytes:
     tools = "{%s}" % ", ".join("%r: %r" % (k, v) for k, v in KIRO_TOOLS)
     input_keys = "{%s}" % ", ".join("%r: %r" % (k, v) for k, v in KIRO_INPUT_KEYS)
-    return (_RUNNER_TEXT % {"tools": tools, "input_keys": input_keys}).encode("utf-8")
+    return (_RUNNER_TEXT % {"tools": tools, "input_keys": input_keys,
+                            "code_read_ops": KIRO_CODE_READ_OPS,
+                            "code_apply_flags": KIRO_CODE_APPLY_FLAGS,
+                            "code_read_names": KIRO_CODE_READ_NAMES}).encode("utf-8")
 
 
 def kiro_guard_command(runner: str, script: str, matcher: str) -> str:
