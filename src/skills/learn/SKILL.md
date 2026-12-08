@@ -359,29 +359,39 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
      guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
      to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
-     Claude files. Use only these commands (`R` is `python3 "{{devkit_root}}/hooks/rules.py"`;
-     put each text in single quotes):
+     files of every installed harness (Claude Code, and Kiro CLI when devkit is installed
+     there), so one rule reaches all of them. Use only these commands (`R` is `python3
+     "{{devkit_root}}/hooks/rules.py"`; put each text in single quotes):
 
      ```bash
      R migrate --harness claude      # once, only if ~/.devkit/rules/global.md does not exist
      R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
-     R add --scope project --project "<cwd>" --kind deny --match '<rule>'
-     R apply --harness claude --scope global                       # or:
-     R apply --harness claude --scope project --project "<cwd>"
+     R apply --harness all-installed --current claude --scope global          # or:
+     R apply --harness all-installed --current claude --scope project --project "<cwd>"
+     R list --project "<cwd>"        # check: the project rule is in the output
      ```
 
+     A project rule goes into `<store>/project.md` with the {{edit_tool}}, never with a shell
+     command or a script (the store path has `github.com` in it): add `` `<rule>` (deny) `` to
+     the end of the `- learn rules:` line, comma-separated, or add the line
+     `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
+     the line has the rule already. Then run the project `apply` and `list`.
      `migrate` imports the rules that learn wrote before (deny and ask rules of
      `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`) and
      changes no Claude file. `apply` adds or makes stricter only, keeps every other rule and
      key, writes atomically, makes a backup (`<file>.bak-<YYYYMMDD>`; project: in
-     `<store>/backups/`) and stops with exit 1 and no change if a file is not valid JSON.
+     `<store>/backups/`) and stops with exit 1 and no change if a file is not valid JSON or has
+     a form that it does not understand. It prints the harnesses it wrote (`harnesses: ...`)
+     and each rule that Kiro CLI cannot express ("no Kiro form"); report these.
    - **Deny rule.** Global (`~/.claude/settings.json`): `add --scope global --kind deny`, then
      `apply --scope global`. Syntax: https://code.claude.com/docs/en/permissions
      Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore
-     ignores it; never `.claude/settings.json`): `add --scope project`, then `apply --scope
-     project`. Setup protects this file with the deny rule `Edit(/.claude/settings.local.json)`
-     (an `Edit` rule covers Write too), so the project `apply` stops with exit 3 and changes
-     nothing when that rule is in the file; it prints the exact rules that the user must add.
+     ignores it; never `.claude/settings.json`): add the rule to `project.md` (see above), then
+     `apply --scope project`. Setup protects this file with the deny rule
+     `Edit(/.claude/settings.local.json)` (an `Edit` rule covers Write too), so the project
+     `apply` exits 3 and does not change this file when that rule (or any broader `Edit` or
+     `Read` deny rule that covers it) is in force; the files of the other harnesses are still
+     written. It prints the exact rules that the user must add.
      Then use the last item of **Limits**: add the medium rule line and report the printed
      rules. Never write a `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. If
      the apply command is blocked, do not go around it with another write path: use the last
@@ -391,30 +401,41 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
      guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
      to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
-     Kiro CLI files. Use only these commands (`R` is `python3 "{{devkit_root}}/hooks/rules.py"`;
-     put each text in single quotes):
+     files of every installed harness (Kiro CLI, and Claude Code when it is on this machine), so
+     one rule reaches all of them. Use only these commands (`R` is `python3
+     "{{devkit_root}}/hooks/rules.py"`; put each text in single quotes):
 
      ```bash
      R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
-     R add --scope project --project "<cwd>" --kind deny --match '<rule>'
-     R apply --harness kiro --scope global                       # or:
-     R apply --harness kiro --scope project --project "<cwd>"
+     R apply --harness all-installed --current kiro --scope global          # or:
+     R apply --harness all-installed --current kiro --scope project --project "<cwd>"
+     R list --project "<cwd>"        # check: the project rule is in the output
      ```
 
+     A project rule goes into `<store>/project.md` with the {{edit_tool}}, never with a shell
+     command or a script (the store path has `github.com` in it): add `` `<rule>` (deny) `` to
+     the end of the `- learn rules:` line, comma-separated, or add the line
+     `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
+     the line has the rule already. Then run the project `apply` and `list`.
      Write `<rule>` in the devkit rule syntax `Tool(pattern)`: `Bash(<command glob>)`,
      `Read(<path>)` or `Edit(<path>)`; a path that starts with one `/` is the project root. The
      renderer makes a Kiro CLI rule `{capability, match, effect}` from it: `Bash` -> `shell`,
-     `Read` -> `fs_read`, `Edit` -> `fs_write`. It prints each rule that Kiro CLI cannot express
-     ("no Kiro form"); report these. `apply` adds or makes stricter only, keeps every other rule,
-     writes atomically, makes a backup (`<file>.bak-<YYYYMMDD>`; project: in `<store>/backups/`)
-     and stops with exit 1 and no change if a file has a form that it does not understand.
+     `Read` -> `fs_read`, `Edit` -> `fs_write`. It prints the harnesses it wrote
+     (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); report
+     these. `apply` adds or makes stricter only, keeps every other rule, writes atomically,
+     makes a backup (`<file>.bak-<YYYYMMDD>`; project: in `<store>/backups/`) and stops with
+     exit 1 and no change if a file has a form that it does not understand. A run from Kiro CLI
+     never creates a project file of another harness; it only updates one that exists. Exit 3:
+     the project file of another harness is protected by its own deny rule and was not changed;
+     the other files were written. Report the rules that it prints for the user to add by hand.
    - **Deny rule.** Global (`~/.kiro/settings/permissions.yaml`): `add --scope global --kind
      deny`, then `apply --scope global`. Project (`~/.kiro/workspace-roots/<sha256(cwd)[:16]>/permissions.yaml`;
-     outside the repository; Kiro CLI reads it for the workspace `cwd`): `add --scope project`,
-     then `apply --scope project`. A deny rule wins over ask and allow rules. Syntax:
-     https://kiro.dev/docs/permissions.md. The agent's file tools cannot write these files (same
-     page, "Default behavior"), so no self-protect rule is necessary. If the apply command is
-     blocked, do not go around it with another write path: use the last item of **Limits**.
+     outside the repository; Kiro CLI reads it for the workspace `cwd`): add the rule to
+     `project.md` (see above), then `apply --scope project`. A deny rule wins over ask and allow
+     rules. Syntax: https://kiro.dev/docs/permissions.md. The agent's file tools cannot write
+     these files (same page, "Default behavior"), so no self-protect rule is necessary. If the
+     apply command is blocked, do not go around it with another write path: use the last item
+     of **Limits**.
 {{end}}
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
@@ -435,16 +456,18 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
      to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
      '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
-     apply --harness claude --scope global`. The renderer copies the script to
-     `~/.claude/hooks/` and adds it to `hooks.PreToolUse` in `~/.claude/settings.json` with a
-     `matcher` for the tool name. Prove it: send one sample input to
+     apply --harness all-installed --current claude --scope global`. The renderer copies the
+     script to `~/.claude/hooks/` and adds it to `hooks.PreToolUse` in `~/.claude/settings.json`
+     with a `matcher` for the tool name (Kiro CLI, when installed, runs the same script through
+     a runner that gives it the same tool names). Prove it: send one sample input to
      `~/.claude/hooks/devkit-guard-<slug>.sh` that must be blocked (exit 2) and one that must
      pass (exit 0). Docs: https://code.claude.com/docs/en/hooks
    - **Rule line.** Use the style of the target file. Keep it to one line where possible: what to do,
      then the incident date and the cause in brackets. Example for `~/.claude/CLAUDE.md`:
      `23. **Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
      For a global rule, run `R add --scope global --kind line --match '<line without its
-     number>'` and `R apply --harness claude --scope global`: the renderer adds the line to
+     number>'` and `R apply --harness all-installed --current claude --scope global`: the
+     renderer adds the line to
      `~/.claude/CLAUDE.md` with the next number (or as a bullet, in the style of the file). To
      merge into an existing global line, edit the line in `~/.devkit/rules/global.md` and in
      `~/.claude/CLAUDE.md` to the same text.
@@ -458,18 +481,24 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
      to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
      '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
-     apply --harness kiro --scope global`. `<tool name>` is the devkit name (`Bash`, `Write`,
-     `Edit`, `Read`); the renderer maps it to the Kiro CLI tool ID (`execute_bash`, `fs_write`,
-     `str_replace`, `read_file`). The renderer copies the script to `~/.kiro/devkit/guards/` and
-     adds a PreToolUse hook with that `matcher` to `~/.kiro/hooks/devkit-guards.json`. Prove it:
-     send one sample input (`{"tool_name": "execute_bash", "tool_input": {"command": "..."}}`)
-     to `~/.kiro/devkit/guards/devkit-guard-<slug>.sh` that must be blocked (exit 2) and one that
-     must pass (exit 0). Docs: https://kiro.dev/docs/hooks.md
+     apply --harness all-installed --current kiro --scope global`. `<tool name>` is the devkit
+     name (`Bash`, `Write`, `Edit`, `Read`, `mcp__<server>__<tool>`), and the script checks the
+     devkit names: `tool_name` is `Bash` (not `execute_bash`), and a file path is in
+     `tool_input.file_path`. The renderer maps the matcher to the Kiro CLI tool ID
+     (`execute_bash`, `fs_write`, `str_replace`, `read_file`, `@<server>/<tool>`), copies the
+     script to `~/.kiro/devkit/guards/` and adds a PreToolUse hook to
+     `~/.kiro/hooks/devkit-guards.json` that runs it through `~/.kiro/devkit/guards/_run_guard.py`
+     (it gives the script the devkit names). A matcher that mixes an MCP tool with other tools
+     has no Kiro form: the renderer reports it; use one guard per MCP tool. Prove it: run the
+     hook `command` from `~/.kiro/hooks/devkit-guards.json` with one sample Kiro input
+     (`{"tool_name": "execute_bash", "tool_input": {"command": "..."}}`) on stdin that must be
+     blocked (exit 2) and one that must pass (exit 0). Docs: https://kiro.dev/docs/hooks.md
    - **Rule line.** Keep it to one line where possible: what to do, then the incident date and the
      cause in brackets. Example:
      `**Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
      For a global rule, run `R add --scope global --kind line --match '<line>'` and `R apply
-     --harness kiro --scope global`: the renderer adds the line as a bullet to the devkit block of
+     --harness all-installed --current kiro --scope global`: the renderer adds the line as a
+     bullet to the devkit block of
      the global steering file `~/.kiro/steering/devkit-rules.md` (front matter `inclusion:
      always`: every Kiro CLI session loads it). To merge into an existing global line, edit the
      line in `~/.devkit/rules/global.md` and in the devkit block of

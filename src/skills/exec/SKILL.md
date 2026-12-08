@@ -154,6 +154,10 @@ Determine the default branch: use the `base branch:` line of `<store>/project.md
 
 Always run the plan in a git worktree. Do not ask the user. Never change the main checkout.
 
+{{if:kiro}}
+Before any other command of this step, record the folder where this Kiro CLI session started: `session_cwd=$(pwd)` (a plain `pwd`, no `cd` before it). Kiro CLI keeps the session logs under a hash of this folder, and the stats step of Step 9 needs it.
+
+{{end}}
 First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
@@ -322,6 +326,8 @@ Spawn one {{agent_tool}} call with `{{subagent_param}}: "{{worker}}"`, `{{subage
 The stats agent reads this session's main log + subagent logs from `~/.claude/projects/<cwd-encoded>/`, aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 {{end}}
 {{if:kiro}}
+Also replace `SESSION_CWD` with `session_cwd` from Step 2 and `WORKTREE_PATH` with the worktree of the run (`worktree_path`; Case A: the output of `git rev-parse --show-toplevel` in Step 2).
+
 The stats agent reads this session's main log + sub-agent logs through the session reader (`sessions.py --harness kiro`; Kiro CLI keeps them in `~/.kiro/sessions/`), aggregates per-phase credit/duration/tool-use counts (Kiro logs have credits, no tokens), runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
 {{end}}
 

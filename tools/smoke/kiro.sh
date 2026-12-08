@@ -233,6 +233,7 @@ static "agents/devkit-worker.json" test -f "$KIRO_HOME/agents/devkit-worker.json
 static "devkit/hooks/session_guide.py" test -f "$KIRO_HOME/devkit/hooks/session_guide.py"
 static "guard hook in hooks/devkit-guards.json" grep -q "$GUARD" "$KIRO_HOME/hooks/devkit-guards.json"
 static "guard script in devkit/guards" test -x "$KIRO_HOME/devkit/guards/$GUARD"
+static "guard runner devkit/guards/_run_guard.py" test -x "$KIRO_HOME/devkit/guards/_run_guard.py"
 static "project deny in workspace-roots/$WSHASH/permissions.yaml" \
     grep -q SMOKEDENY "$KIRO_HOME/workspace-roots/$WSHASH/permissions.yaml"
 static "fs_read deny .env* in workspace-roots/$WSHASH/permissions.yaml" \

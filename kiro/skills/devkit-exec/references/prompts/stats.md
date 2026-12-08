@@ -2,7 +2,7 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/stats.md @ 4dda38e, MIT. Changed: phases match the cut exec (one review, external review, CI fix); finalize and hg removed. -->
 # Stats summary prompt
 
-Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH`):
+Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH`, `PROGRESS_FILE_PATH`, `SESSION_CWD` and `WORKTREE_PATH`):
 
 ```
 You are a stats-summary agent for a /devkit-exec run that just finished. Read this session's log files, the progress file, and git state to produce a concise markdown summary of the run.
@@ -11,7 +11,7 @@ You are a stats-summary agent for a /devkit-exec run that just finished. Read th
 
 Read the logs only through the session reader. `S` is `python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/sessions.py"`; it prints JSON lines.
 
-1. Run `pwd` to get the cwd.
+1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this Kiro CLI session started; Kiro CLI keeps the session logs under a hash of that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
 2. Run `S show --harness kiro --cwd <cwd> --latest --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
 3. Run `S subagents --harness kiro --cwd <cwd> --latest`. It prints one record per subagent.
 
@@ -42,7 +42,7 @@ Read `PROGRESS_FILE_PATH` for:
 
 ## Git stats
 
-Run from cwd:
+Run from the worktree: start each git command with `cd "WORKTREE_PATH" &&`.
 - `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for total +/- and files-changed count
 - `git diff --stat origin/DEFAULT_BRANCH...HEAD | head -10` and pick top 5 files by churn
 - `git log --oneline DEFAULT_BRANCH..HEAD | wc -l` for commit count on branch

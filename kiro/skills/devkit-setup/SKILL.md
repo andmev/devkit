@@ -175,15 +175,20 @@ behavior").
    of project.md:
 
    ```bash
-   python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness kiro --scope project --project "<checkout>"
+   python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/rules.py" apply --harness all-installed --current kiro --scope project --project "<checkout>"
    ```
 
    It writes `~/.kiro/workspace-roots/<sha256(checkout path)[:16]>/permissions.yaml` (outside
    the repository; Kiro CLI reads it for this workspace). It adds the deny and ask rules, keeps
    every other rule, adds no duplicates and never makes a rule weaker. It prints each rule that
    Kiro CLI cannot express ("no Kiro form"); name these in the report. It writes atomically and
-   puts a backup of the old file into `<store>/backups/`. Exit 1: the file has a form that the
-   renderer does not understand; nothing changed. Show the error and stop.
+   puts a backup of the old file into `<store>/backups/`. It also brings the same rules to the
+   other installed harnesses (`harnesses: ...` in the output); it only updates a project file
+   of another harness that exists and never creates a file in the repository. Exit 1: a file
+   has a form that the renderer does not understand; nothing changed. Show the error and stop.
+   Exit 3: the project file of another harness is protected by its own deny rule and did not
+   change; the Kiro CLI file was written. Name the printed rules in the report for the user to
+   add by hand.
 
 Rerun. The Kiro CLI rules are add-only: the renderer never removes a rule (it ignores
 `--previous-setup-rules`). If the user made an item less strict, name the old rules in the

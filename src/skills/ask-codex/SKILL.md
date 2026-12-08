@@ -67,11 +67,16 @@ First read these project guidance files if present: <ABS_HOME>/.claude/CLAUDE.md
 **Prepend a memory-load preamble.** Codex auto-loads only `AGENTS.md`; it does NOT read Kiro CLI's steering files (`.kiro/steering/*.md` in the project, `~/.kiro/steering/*.md` for the user; `$KIRO_HOME/steering/` when `KIRO_HOME` is set), so the project conventions Kiro follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
-First read these project guidance files if present: <ABS_HOME>/.kiro/steering/, .kiro/steering/
+First read these project guidance files if present: <ABS_KIRO_HOME>/steering/, .kiro/steering/
 ```
 {{end}}
 
+{{if:claude}}
 - Resolve `<ABS_HOME>` to the **absolute** home path (run `echo $HOME`, e.g. `/home/<user>`) and write the literal path — do NOT leave the string `$HOME` in the prompt. Whether `$HOME` expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+{{end}}
+{{if:kiro}}
+- Resolve `<ABS_KIRO_HOME>` to the **absolute** Kiro CLI profile folder: `$KIRO_HOME` when it is set, else `<home>/.kiro` (run `echo "${KIRO_HOME:-$HOME/.kiro}"`, e.g. `/home/<user>/.kiro`; Kiro CLI moves steering, settings and sessions to `KIRO_HOME`: https://kiro.dev/docs/reference/settings.md). Write the literal path — do NOT leave `$KIRO_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+{{end}}
 - No `@` prefix — `@file` is inert in `codex exec` (literal text, not an import).
 - The project-relative paths resolve against Codex's working directory; Codex skips any that don't exist.
 

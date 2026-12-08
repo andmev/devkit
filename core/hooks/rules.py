@@ -31,22 +31,29 @@ Claude renderer (the same output that setup and learn wrote before this module):
 Kiro renderer (Task 8; files below KIRO_HOME, default ~/.kiro; see the section "Kiro
 renderer" below): project rules in `workspace-roots/<sha256(project path)[:16]>/permissions.yaml`,
 global rules in `settings/permissions.yaml`, guards as PreToolUse hooks in
-`hooks/devkit-guards.json` (script in `devkit/guards/`), rule lines in
+`hooks/devkit-guards.json` (script in `devkit/guards/`, run through `devkit/guards/_run_guard.py`
+that gives the guard the devkit tool names), rule lines in
 `steering/devkit-rules.md` with `inclusion: always`. Allow rules stay Claude-only. A rule
 that Kiro cannot express is reported, not dropped silently.
 
 CLI (skills run python3 "<devkit root>/hooks/rules.py" <command>):
-    apply --harness claude|kiro [--scope project|global|all] [--project DIR]
-          [--previous-setup-rules TEXT] [--dry-run]
+    apply --harness claude|kiro|all-installed [--current claude|kiro]
+          [--scope project|global|all] [--project DIR] [--previous-setup-rules TEXT] [--dry-run]
+          all-installed: every installed harness (the --current one, Claude Code when
+          ~/.claude exists, Kiro CLI when KIRO_HOME/devkit/install-manifest.json exists), so
+          one rule change reaches all of them. Only the --current harness creates a new
+          project file (a Claude project file is in the repository).
     add --scope global|project [--project DIR] --kind deny|ask|allow|guard|line --match TEXT
         [--script NAME] [--date YYYY-MM-DD] [--cause TEXT]
     migrate --harness claude|kiro [--dry-run]   import learn's old rules into global.md
     list [--project DIR]                   print the canonical records as JSON lines
 Exit 0: done. Exit 1: a rule file or target file is not valid. Exit 2: bad arguments.
-Exit 3: the Claude project file has the self-protect deny rule Edit(/.claude/settings.local.json)
-and a change is needed: nothing was changed; the message names the rules that the user must
-add or remove by hand (--dry-run prints the full new file). The first setup run (no
-self-protect rule yet) writes the file.
+Exit 3: a deny rule covers the Claude project file (the self-protect rule
+Edit(/.claude/settings.local.json) or any broader Edit or Read rule, in settings.local.json,
+.claude/settings.json or ~/.claude/settings.json; when unsure, a rule counts) and a change is
+needed: that file was not changed (single harness: nothing was changed; all-installed: the
+other files were written); the message names the rules that the user must add or remove by
+hand (--dry-run prints the full new file). The first setup run (no such rule yet) writes it.
 
 Writes hold an advisory lock (<devkit home>/rules/.write.lock) from the check to the last write.
 
@@ -161,9 +168,11 @@ def parse_rule_items(text: str) -> list:
     return [(m.group(2).lower(), m.group(1)) for m in RULE_ITEM.finditer(text or "")]
 
 
-def project_records(folder: str) -> list:
-    """The project rules of the store folder: setup rules, then learn rules."""
-    text = _read(os.path.join(folder, "project.md"))
+def project_records(folder: str, text=None) -> list:
+    """The project rules of the store folder: setup rules, then learn rules. text: the
+    project.md text that the caller read already (one read, no stale second read)."""
+    if text is None:
+        text = _read(os.path.join(folder, "project.md"))
     out = []
     for line in (text or "").splitlines():
         m = PROJECT_LINE.match(line)
@@ -173,9 +182,11 @@ def project_records(folder: str) -> list:
     return out
 
 
-def global_records() -> list:
-    """The records of ~/.devkit/rules/global.md, in file order."""
-    text = _read(global_md())
+def global_records(text=None) -> list:
+    """The records of ~/.devkit/rules/global.md, in file order. text: the global.md text
+    that the caller read already (one read, no stale second read)."""
+    if text is None:
+        text = _read(global_md())
     out, section = [], ""
     for line in (text or "").splitlines():
         if line.startswith("## "):
@@ -294,7 +305,7 @@ def _insert_in_section(text: str, section: str, line: str) -> str:
 
 def _global_text_with(records: list, text: str):
     """Return (new text, added records) for global.md with the new records added."""
-    existing = global_records() if text is not None else []
+    existing = global_records(text) if text is not None else []
     text = text if text is not None else GLOBAL_HEADER
     added = []
     for rec in records:
@@ -309,9 +320,13 @@ def _global_text_with(records: list, text: str):
 def add_global(rec: dict) -> bool:
     """Add one record to global.md. Return False if it (or a stricter one) is there."""
     path = global_md()
-    text, added = _global_text_with([rec], _read(path))
+    # One read: the check in _write_all compares the file with these bytes, so a rule that
+    # another process adds after this read stops the write (no lost rule).
+    before = _read_bytes(path)
+    old = None if before is None else before.decode("utf-8")
+    text, added = _global_text_with([rec], old)
     if added:
-        _write_all([Change(path, _read_bytes(path), text.encode("utf-8"), backup=None)])
+        _write_all([Change(path, before, text.encode("utf-8"), backup=None)])
     return bool(added)
 
 
@@ -324,7 +339,7 @@ def add_project(folder: str, rec: dict) -> bool:
     text = _read(path)
     if text is None:
         raise RulesError("devkit is not set up: %s is missing" % path)
-    if _covered(rec, project_records(folder)):
+    if _covered(rec, project_records(folder, text)):
         return False
     item = "`%s` (%s)" % (rec["match"], rec["kind"])
     lines = text.splitlines()
@@ -573,11 +588,132 @@ def _has_guard(pre: list, matcher: str, dst: str) -> bool:
     return False
 
 
-def _protected_text(path: str, old: dict, new: dict) -> str:
-    """The message for a file that the self-protect rule protects: the exact rules to add
-    and to remove by hand."""
-    out = ["%s has the self-protect deny rule %s, so devkit does not change it; nothing was "
-           "changed. Ask the user to make these changes by hand:" % (path, SELF_PROTECT)]
+# -- protection of the Claude project file ----------------------------------------
+#
+# Claude Code checks file edits against Edit(path) and Read(path) rules (gitignore patterns:
+# //abs, ~/home, /settings-source, other = relative); a Read deny also blocks Edit and Write on
+# the path; Write(path), MultiEdit(path) and NotebookEdit(path) rules with a path other than *
+# never match (https://code.claude.com/docs/en/permissions#read-and-edit). A deny rule that
+# covers <checkout>/.claude/settings.local.json means that the user's own Claude cannot write
+# the file, so devkit does not write it with Python either. When devkit cannot tell, it treats
+# the rule as covering (refuse, never bypass).
+
+_RULE_PARTS = re.compile(r"^([A-Za-z0-9_*?-]+)(?:\((.*)\))?$", re.S)
+_PATH_TOOLS = ("Edit", "Read")                 # path rules that Claude matches for edits
+_BARE_TOOLS = ("Edit", "Read", "Write", "MultiEdit")   # bare (or "*") rules that stop an edit
+
+
+def _glob_regex(pattern: str) -> str:
+    """gitignore glob -> regex: ** crosses folders, * and ? stay in one folder."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out)
+
+
+def _path_covers(pattern: str, checkout: str, project_source: bool) -> bool:
+    """True if the Claude path pattern can match <checkout>/.claude/settings.local.json or its
+    folder .claude (a folder rule covers the files in it). Unsure -> True."""
+    if any(ch in pattern for ch in "[]\\{}!"):
+        return True
+    targets = set()
+    for root in {checkout, os.path.realpath(checkout)}:
+        targets.add(os.path.join(root, ".claude"))
+        targets.add(os.path.join(root, ".claude", "settings.local.json"))
+    if pattern.startswith("//"):
+        rx = _glob_regex(pattern[1:].rstrip("/") or "/")
+    elif pattern == "~" or pattern.startswith("~/"):
+        rx = _glob_regex((home() + pattern[1:]).rstrip("/"))
+    elif pattern.startswith("/") and project_source:
+        roots = {checkout, os.path.realpath(checkout)}
+        rx = "(?:%s)" % "|".join(re.escape(r) for r in roots) + "/" + \
+            _glob_regex(pattern[1:].rstrip("/"))
+    else:
+        # Relative to the current folder (any folder of the checkout), or "/" from a settings
+        # file outside the project: it can match at any depth.
+        rest = pattern.lstrip("/")
+        rest = rest[2:] if rest.startswith("./") else rest
+        if not rest.rstrip("/"):
+            return True
+        rx = "(?:.*/)?" + _glob_regex(rest.rstrip("/"))
+    try:
+        compiled = re.compile(rx + r"\Z", re.S)
+    except re.error:
+        return True
+    return any(compiled.match(t) for t in targets)
+
+
+def covers_project_file(rule: str, checkout: str, project_source: bool = True) -> bool:
+    """True if this Claude deny rule stops Claude Code from writing
+    <checkout>/.claude/settings.local.json (a broad rule counts; unsure counts)."""
+    m = _RULE_PARTS.match((rule or "").strip())
+    if not m:
+        return True
+    tool, arg = m.group(1), m.group(2)
+    if any(ch in tool for ch in "*?"):
+        rx = re.compile(_glob_regex(tool).replace("[^/]", ".") + r"\Z")
+        names = [t for t in _BARE_TOOLS if rx.match(t)]
+        if not names:
+            return False
+        if arg is None:
+            return True
+        tool = names[0]
+    if tool not in _BARE_TOOLS:
+        return False
+    if arg is None or arg.strip() in ("", "*"):
+        return True
+    if tool not in _PATH_TOOLS:
+        return False                              # Write(path) and the like never match
+    return _path_covers(arg.strip(), checkout, project_source)
+
+
+def _deny_rules(path: str) -> list:
+    """The deny rules of a Claude settings file. A missing or unreadable file has none
+    (Claude Code does not use an invalid file either)."""
+    try:
+        _, data = _load_json(path)
+        deny = _permissions(data, path).get("deny", [])
+    except RulesError:
+        return []
+    return [r for r in deny if isinstance(r, str)]
+
+
+def protecting_rules(checkout: str, local_deny: list) -> list:
+    """[(rule, settings file)] of every deny rule that covers the Claude project file: from
+    settings.local.json (local_deny), the project .claude/settings.json and the user's
+    ~/.claude/settings.json."""
+    out = []
+    local = os.path.join(checkout, ".claude", "settings.local.json")
+    shared = os.path.join(checkout, ".claude", "settings.json")
+    user = os.path.join(home(), ".claude", "settings.json")
+    for rules_, source, in_project in ((local_deny, local, True), (_deny_rules(shared), shared, True),
+                                       (_deny_rules(user), user, False)):
+        for rule in rules_:
+            if isinstance(rule, str) and covers_project_file(rule, checkout, in_project):
+                out.append((rule, source))
+    return out
+
+
+def _protected_text(path: str, old: dict, new: dict, protecting=()) -> str:
+    """The message for a file that a deny rule protects: the exact rules to add and to
+    remove by hand."""
+    names = ", ".join("%s (%s)" % (rule, source) for rule, source in protecting) or SELF_PROTECT
+    out = ["%s is protected by the deny rule %s, so devkit does not change it; nothing was "
+           "changed in it. Ask the user to make these changes by hand:" % (path, names)]
     for kind in PERMISSION_KINDS:
         before, after = old.get(kind, []), new.get(kind, [])
         for rule in after:
@@ -612,8 +748,9 @@ class ClaudeRenderer:
             return []
         backup = _backup_path(path, os.path.join(folder, "backups")) if text is not None else None
         protected = None
-        if SELF_PROTECT in old.get("deny", []):
-            protected = _protected_text(path, old, _permissions(data, path))
+        protecting = protecting_rules(checkout, old.get("deny", []))
+        if protecting:
+            protected = _protected_text(path, old, _permissions(data, path), protecting)
         return [Change(path, None if text is None else text.encode("utf-8"), after, backup,
                        protected=protected)]
 
@@ -770,14 +907,122 @@ def kiro_permission(rule: str):
     return None
 
 
-def kiro_matcher(matcher: str) -> str:
-    """Claude PreToolUse matcher (Bash|Write) -> Kiro tool ID regex (execute_bash|fs_write)."""
+_MCP_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _kiro_mcp_selector(name: str):
+    """mcp__<server>__<tool> -> the Kiro selector @<server>/<tool> (all tools of a server:
+    @<server>; every MCP tool: @mcp), or None when the name is not a plain server/tool name.
+    Kiro hook events name MCP tools mcp_<server>_<tool>, and a matcher takes the @ selectors
+    (https://kiro.dev/docs/hooks/types.md, "MCP tool hooks")."""
+    parts = name.split("__")
+    server, tool = (parts[1] if len(parts) > 1 else ""), "__".join(parts[2:])
+    wild = ("", ".*", "*")
+    if server in (".*", "*") and tool in wild:
+        return "@mcp"
+    if not _MCP_NAME.match(server):
+        return None
+    if tool in wild:
+        return "@" + server
+    return "@%s/%s" % (server, tool) if _MCP_NAME.match(tool) else None
+
+
+def kiro_matcher(matcher: str):
+    """Claude PreToolUse matcher (Bash|Write) -> Kiro tool ID regex (execute_bash|fs_write).
+    An MCP matcher becomes a Kiro @ selector; it must be the only name of the matcher (a
+    selector cannot be part of a regex). None: no Kiro form (the guard is reported)."""
+    names = matcher.split("|")
+    if any(n.startswith("mcp__") for n in names):
+        return _kiro_mcp_selector(names[0]) if len(names) == 1 else None
     out = []
-    for name in matcher.split("|"):
+    for name in names:
         name = KIRO_TOOL_IDS.get(name, name)
         if name not in out:
             out.append(name)
     return "|".join(out)
+
+
+# The Kiro guard runner. Kiro CLI sends a PreToolUse event with the same keys as Claude Code
+# but with Kiro tool IDs (execute_bash, fs_write, mcp_<server>_<tool>, ...). A devkit guard
+# script checks the devkit (Claude) names, so the hook runs it through this runner: it puts the
+# devkit name of the guard matcher back and adds file_path when Kiro sends path. The guard's
+# exit code, stdout and stderr pass through (exit 2 blocks in both harnesses). rules.py owns
+# this file and rewrites it when its text changes.
+KIRO_GUARD_RUNNER = "_run_guard.py"
+_RUNNER_TEXT = '''#!/usr/bin/env python3
+"""devkit: run a devkit guard script on a Kiro CLI PreToolUse event. Written by rules.py.
+
+Usage: _run_guard.py <guard script> <devkit matcher, for example Bash|Write>
+Kiro tool IDs become the devkit (Claude Code) names of the matcher, so a guard that checks
+tool_name "Bash" also sees execute_bash. Exit code, stdout and stderr of the guard pass through.
+"""
+import json
+import subprocess
+import sys
+
+IDS = %(ids)s
+
+
+def devkit_name(kiro_name, matcher):
+    for name in matcher.split("|"):
+        if IDS.get(name) == kiro_name:
+            return name
+        if name.startswith("mcp__"):
+            parts = name.split("__")
+            server = parts[1] if len(parts) > 1 else ""
+            prefix = "mcp_%%s_" %% server.lower()
+            if server and kiro_name.startswith(prefix):
+                return "mcp__%%s__%%s" %% (server, kiro_name[len(prefix):])
+    return kiro_name
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write("usage: _run_guard.py <guard script> <matcher>\\n")
+        return 1
+    raw = sys.stdin.buffer.read()
+    try:
+        event = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        event = None
+    if isinstance(event, dict):
+        if isinstance(event.get("tool_name"), str):
+            event["tool_name"] = devkit_name(event["tool_name"], argv[2])
+        tool_input = event.get("tool_input")
+        if isinstance(tool_input, dict) and "file_path" not in tool_input \\
+                and isinstance(tool_input.get("path"), str):
+            tool_input["file_path"] = tool_input["path"]
+        raw = json.dumps(event).encode("utf-8")
+    try:
+        return subprocess.run([argv[1]], input=raw).returncode
+    except OSError as e:
+        sys.stderr.write("devkit guard %%s did not run: %%s\\n" %% (argv[1], e))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+'''
+
+
+def kiro_guard_runner_text() -> bytes:
+    ids = "{%s}" % ", ".join("%r: %r" % kv for kv in sorted(KIRO_TOOL_IDS.items()))
+    return (_RUNNER_TEXT % {"ids": ids}).encode("utf-8")
+
+
+def kiro_guard_command(runner: str, script: str, matcher: str) -> str:
+    """The hook command: python3 <runner> <script> <devkit matcher>, each part quoted
+    (KIRO_HOME may have spaces)."""
+    return " ".join(shlex.quote(p) for p in ("python3", runner, script, matcher))
+
+
+def _kiro_hook_runs(h: dict, matcher: str, commands) -> bool:
+    """True if the Kiro hook is an effective blocking guard: an enabled PreToolUse command
+    hook with this matcher that runs one of the commands (https://kiro.dev/docs/hooks.md)."""
+    action = h.get("action")
+    return (h.get("trigger") == "PreToolUse" and h.get("enabled", True) is not False
+            and h.get("matcher") == matcher and isinstance(action, dict)
+            and action.get("type") == "command" and action.get("command") in commands)
 
 
 # -- permissions.yaml -------------------------------------------------------------
@@ -785,6 +1030,9 @@ def kiro_matcher(matcher: str) -> str:
 _KEY_LINE = re.compile(r"^(\s*)(-\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
 _DASH_LINE = re.compile(r"^(\s*)-\s*(.*)$")
 _RULES_HEAD = re.compile(r"^(?:rules|\"rules\"|'rules')\s*:")
+# A plain YAML value that starts with one of these is an anchor, alias, tag, block text or a
+# reserved form, not a plain string: the text parser refuses it.
+_YAML_SPECIAL = "&*!|>%@`"
 
 
 def _strip_comment(value: str) -> str:
@@ -810,7 +1058,7 @@ def _scalar(value: str, path: str) -> str:
             except ValueError:
                 raise RulesError("%s: bad quoted value %s; nothing was changed" % (path, value))
         return value[1:-1]
-    if value[:1] in "\"'[{" or not value:
+    if value[:1] in "\"'[{" + _YAML_SPECIAL or not value:
         raise RulesError("%s: unexpected value %r; nothing was changed" % (path, value))
     return value
 
@@ -837,11 +1085,49 @@ def _flow_list(value: str, path: str) -> list:
             while j < len(inner) and inner[j] != ",":
                 j += 1
             token = inner[i:j].strip()
-            if token[:1] in "[{":
+            if token[:1] in "[{" + _YAML_SPECIAL:
                 raise RulesError("%s: nested list in %s; nothing was changed" % (path, value))
             items.append(token)
             i = j
     return items
+
+
+_TOP_KEY = re.compile(r"""^("[^"]*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(\s|$)""")
+
+
+def _yaml_top_check(lines: list, path: str) -> None:
+    """Refuse a file whose top level the text parser does not handle safely: indented
+    top-level keys, a flow map or list at the top, several documents, anchors, aliases, tags,
+    merge keys or complex keys at the top, or a top-level list. Raise RulesError."""
+    def refuse(n, why):
+        raise RulesError("%s: line %d: %s; devkit does not change this form of file; nothing "
+                         "was changed" % (path, n + 1, why))
+    first, top = True, None                     # top: the last top-level key
+    for n, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if first and ln.rstrip() == "---":
+            first = False
+            continue
+        if first and ln[0] in " \t":
+            refuse(n, "the top-level keys are indented")
+        first = False
+        if ln[0] in " \t":
+            continue
+        if ln.startswith("---") or ln.startswith("..."):
+            refuse(n, "more than one YAML document")
+        if ln[0] == "-":
+            if top is None or not _RULES_HEAD.match(top):
+                refuse(n, "a list item outside rules")
+            continue
+        m = _TOP_KEY.match(ln)
+        if not m:
+            refuse(n, "not a plain top-level key (flow map, anchor, alias, tag or complex key)")
+        value = ln[m.end():].strip()
+        if m.group(1) == "<<" or value[:1] in ("&", "*", "!", "|", ">"):
+            refuse(n, "an anchor, alias, tag or block text at the top level")
+        top = ln
 
 
 def _yaml_rules(text: str, path: str) -> dict:
@@ -850,6 +1136,7 @@ def _yaml_rules(text: str, path: str) -> dict:
     "flow_empty", "indent" (the dash prefix of the items)}. Raise RulesError if the file
     is not in the documented shape."""
     lines = text.split("\n")
+    _yaml_top_check(lines, path)
     # A top-level rules key, also quoted ("rules": or 'rules':), which is valid YAML.
     heads = [i for i, ln in enumerate(lines) if _RULES_HEAD.match(ln)]
     if len(heads) > 1:
@@ -1077,7 +1364,13 @@ class KiroRenderer:
         if not isinstance(hooks, list) or not all(isinstance(h, dict) for h in hooks):
             raise RulesError("%s: hooks has an unexpected form; nothing was changed" % path)
         changes, changed, planned = [], False, set()
+        runner = os.path.join(kiro, "devkit", "guards", KIRO_GUARD_RUNNER)
+        runner_body = kiro_guard_runner_text()
         for g in guards:
+            matcher = kiro_matcher(g["match"])
+            if matcher is None:                        # reported, not dropped silently
+                SKIPPED.append(("global", "guard", g["match"]))
+                continue
             src = os.path.join(guards_dir(), g["script"])
             dst = os.path.join(kiro, "devkit", "guards", g["script"])
             body = _read_bytes(src)
@@ -1091,20 +1384,43 @@ class KiroRenderer:
             elif have != body:                     # never overwrite a script
                 raise RulesError("%s differs from %s; nothing was changed. Compare them "
                                  "and make them the same by hand" % (dst, src))
+            if runner not in planned:                  # devkit owns the runner: keep it current
+                planned.add(runner)
+                old_runner = _read_bytes(runner)
+                if old_runner != runner_body:
+                    changes.append(Change(runner, old_runner, runner_body, None,
+                                          executable=True))
             name = "devkit-guard-" + g["script"]
-            command = shlex.quote(dst)                 # KIRO_HOME may have spaces
-            matcher = kiro_matcher(g["match"])
+            command = kiro_guard_command(runner, dst, g["match"])
+            direct = (shlex.quote(dst), dst)           # the old form: no runner, Kiro tool IDs
+            ours = kiro_guard_command(runner, dst, "")[:-3]     # without " ''" (the matcher)
             same = [h for h in hooks if h.get("name") == name]
-            if same and same[0].get("action", {}).get("command") not in (command, dst):
+            action0 = same[0].get("action") if same else None
+            have_cmd = action0.get("command") if isinstance(action0, dict) else None
+            # Our name on a command hook that runs something else: a user change; stop.
+            if same and isinstance(action0, dict) and action0.get("type", "command") == "command" \
+                    and have_cmd not in direct and \
+                    not (isinstance(have_cmd, str) and have_cmd.startswith(ours + " ")):
                 raise RulesError("%s has a hook %s with another command; nothing was "
                                  "changed" % (path, name))
+            # An old devkit hook runs the guard without the runner, so a guard that checks
+            # the devkit tool name never blocks: make it run through the runner.
+            for h in hooks:
+                action = h.get("action")
+                if str(h.get("name", "")).startswith(name) and h.get("matcher") == matcher \
+                        and isinstance(action, dict) and action.get("command") in direct:
+                    action["command"] = command
+                    changed = True
             # A guard is one (script, matcher) pair: one script can guard several matchers.
-            if any(h.get("matcher") == matcher and
-                   isinstance(h.get("action"), dict) and
-                   h["action"].get("command") in (command, dst) for h in hooks):
+            # Only an enabled PreToolUse command hook counts.
+            if any(_kiro_hook_runs(h, matcher, (command,)) for h in hooks):
                 continue
-            if same:                                   # the first matcher keeps the plain name
+            names = {h.get("name") for h in hooks}
+            if name in names:                          # the first matcher keeps the plain name
                 name += "-" + hashlib.sha256(matcher.encode("utf-8")).hexdigest()[:8]
+            base, n = name, 2
+            while name in names:
+                name, n = "%s-%d" % (base, n), n + 1
             entry = {"name": name, "trigger": "PreToolUse", "matcher": matcher,
                      "action": {"type": "command", "command": command}, "timeout": 10}
             hooks.append(entry)
@@ -1139,18 +1455,25 @@ def _project(project: str):
     return devkitlib.repo_root(project), folder
 
 
+def _plan(r, scope: str, project: str, previous, new_project_file: bool = True) -> list:
+    changes = []
+    if scope in ("project", "all"):
+        checkout, folder = _project(project or os.getcwd())
+        found = r.project_changes(checkout, folder, strictest(project_records(folder)),
+                                  previous)
+        # new_project_file False: update the project file of this harness only if it exists
+        # (a run from another harness never creates a file in the repository).
+        changes += found if new_project_file else [c for c in found if c.before is not None]
+    if scope in ("global", "all"):
+        changes += r.global_changes(strictest(global_records()))
+    return changes
+
+
 def plan(harness: str, scope: str, project: str = "", previous=None) -> list:
     """Return the changes that apply would write. Raise RulesError before any write."""
     r = renderer(harness)
     del SKIPPED[:]
-    changes = []
-    if scope in ("project", "all"):
-        checkout, folder = _project(project or os.getcwd())
-        changes += r.project_changes(checkout, folder, strictest(project_records(folder)),
-                                     previous)
-    if scope in ("global", "all"):
-        changes += r.global_changes(strictest(global_records()))
-    return changes
+    return _plan(r, scope, project, previous)
 
 
 def apply(harness: str, scope: str = "all", project: str = "", previous=None,
@@ -1162,6 +1485,52 @@ def apply(harness: str, scope: str = "all", project: str = "", previous=None,
             raise ProtectedError("\n".join(refused))
         _write_all(changes)
     return changes
+
+
+ALL_INSTALLED = "all-installed"
+
+
+def kiro_manifest() -> str:
+    """The install manifest that tools/install.py writes: Kiro has devkit when it exists."""
+    return os.path.join(kiro_home(), "devkit", "install-manifest.json")
+
+
+def installed_harnesses(current=None) -> list:
+    """The harnesses that get the rules: the current one (the caller), Claude Code when
+    ~/.claude exists, Kiro CLI when its devkit install manifest exists."""
+    out = []
+    for name in sorted(RENDERERS):
+        if name == current or \
+                (name == "claude" and os.path.isdir(os.path.join(home(), ".claude"))) or \
+                (name == "kiro" and os.path.isfile(kiro_manifest())):
+            out.append(name)
+    return out
+
+
+def apply_installed(scope: str = "all", project: str = "", previous=None, dry_run: bool = False,
+                    current=None):
+    """Apply the rules to every installed harness, so one rule change reaches all of them.
+    Plan all first (a bad file stops the run before any write). A protected file (Claude
+    project file with a covering deny rule) is not written; the other files are, then
+    ProtectedError tells what the user must change by hand. Only the current harness may
+    create its project file. Return (harnesses, changes)."""
+    harnesses = installed_harnesses(current)
+    del SKIPPED[:]
+    changes = []
+    for name in harnesses:
+        changes += _plan(renderer(name), scope, project, previous,
+                         new_project_file=(name == current or name != "claude"))
+    if dry_run:
+        return harnesses, changes
+    refused = [c.protected for c in changes if c.protected]
+    written = [c for c in changes if not c.protected]
+    _write_all(written)
+    if refused:
+        err = ProtectedError("\n".join(refused) + "\nThe files of the other harnesses were "
+                             "written.")
+        err.changes = written
+        raise err
+    return harnesses, changes
 
 
 def migrate(harness: str, dry_run: bool = False) -> list:
@@ -1202,6 +1571,7 @@ def _parser():
     a.add_argument("--project", default="")
     a.add_argument("--previous-setup-rules", dest="previous", default=None)
     a.add_argument("--dry-run", action="store_true")
+    a.add_argument("--current", choices=sorted(RENDERERS), default=None)
     d = sub.add_parser("add")
     d.add_argument("--scope", choices=("project", "global"), required=True)
     d.add_argument("--project", default="")
@@ -1218,6 +1588,22 @@ def _parser():
     return p
 
 
+def _print_changes(changes: list, dry_run: bool) -> None:
+    for c in changes:
+        if dry_run:
+            print("== %s (would %s) ==" % (c.path, "change" if c.before else "create"))
+            print(c.after.decode("utf-8", "replace"), end="")
+        else:
+            print("%s: %s%s" % (c.path, "changed" if c.before else "created",
+                                " (backup %s)" % c.backup if c.backup else ""))
+
+
+def _print_skipped() -> None:
+    for scope, kind, rule in SKIPPED:
+        print("kiro rules: no Kiro form for %s rule %s (%s); it stays Claude-only"
+              % (kind, rule, scope))
+
+
 def cli(argv: list) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -1226,26 +1612,33 @@ def cli(argv: list) -> int:
     try:
         if not args.cmd:
             raise ValueError("a command is required: apply, add, migrate or list")
-        if args.cmd in ("apply", "migrate"):
+        if args.cmd in ("apply", "migrate") and not \
+                (args.cmd == "apply" and args.harness == ALL_INSTALLED):
             renderer(args.harness)
     except ValueError as e:
         sys.stderr.write("rules.py: %s\n" % e)
         return 2
     try:
         if args.cmd == "apply":
-            changes = apply(args.harness, args.scope, args.project, args.previous, args.dry_run)
-            for c in changes:
-                if args.dry_run:
-                    print("== %s (would %s) ==" % (c.path, "change" if c.before else "create"))
-                    print(c.after.decode("utf-8", "replace"), end="")
+            label = args.harness
+            try:
+                if args.harness == ALL_INSTALLED:
+                    harnesses, changes = apply_installed(args.scope, args.project,
+                                                         args.previous, args.dry_run,
+                                                         args.current)
+                    label = "%s (%s)" % (ALL_INSTALLED, ", ".join(harnesses) or "none")
+                    print("harnesses: %s" % (", ".join(harnesses) or "none"))
                 else:
-                    print("%s: %s%s" % (c.path, "changed" if c.before else "created",
-                                        " (backup %s)" % c.backup if c.backup else ""))
+                    changes = apply(args.harness, args.scope, args.project, args.previous,
+                                    args.dry_run)
+            except ProtectedError as e:
+                _print_changes(getattr(e, "changes", []), False)
+                _print_skipped()
+                raise
+            _print_changes(changes, args.dry_run)
             if not changes:
-                print("%s rules: no change" % args.harness)
-            for scope, kind, rule in SKIPPED:
-                print("%s rules: no Kiro form for %s rule %s (%s); it stays Claude-only"
-                      % (args.harness, kind, rule, scope))
+                print("%s rules: no change" % label)
+            _print_skipped()
         elif args.cmd == "add":
             rec = {"kind": args.kind, "match": args.match, "date": args.date,
                    "cause": args.cause, "script": args.script}

@@ -655,7 +655,16 @@ class KiroTranslateTest(unittest.TestCase):
         self.assertEqual(m("Bash|Write|Edit"), "execute_bash|fs_write|str_replace")
         self.assertEqual(m("Read"), "read_file")
         self.assertEqual(m("Agent|Task"), "invoke_sub_agent")
-        self.assertEqual(m("mcp__x__y"), "mcp__x__y")
+        # MCP: Kiro selectors (hook events name the tool mcp_<server>_<tool>)
+        self.assertEqual(m("mcp__x__y"), "@x/y")
+        self.assertEqual(m("mcp__postgres__query"), "@postgres/query")
+        self.assertEqual(m("mcp__postgres"), "@postgres")
+        self.assertEqual(m("mcp__postgres__.*"), "@postgres")
+        self.assertEqual(m("mcp__.*"), "@mcp")
+        # no safe Kiro form: the guard is reported, not written as a hook that never runs
+        self.assertIsNone(m("mcp__x__y|Bash"))
+        self.assertIsNone(m("mcp__x__(a|b)"))
+        self.assertIsNone(m("mcp__x.y__z"))
 
 
 class KiroYamlTest(unittest.TestCase):
@@ -925,12 +934,16 @@ class KiroGlobalTest(KiroBase):
         script = os.path.join(self.kiro, "devkit", "guards", "devkit-guard-push.sh")
         self.assertEqual(read(script), "#!/bin/sh\nexit 2\n")
         self.assertTrue(os.stat(script).st_mode & stat.S_IXUSR)
+        runner = os.path.join(self.kiro, "devkit", "guards", "_run_guard.py")
+        self.assertTrue(os.stat(runner).st_mode & stat.S_IXUSR)
         data = read_json(self.hooks_file)
         self.assertEqual(data["hooks"][0], user["hooks"][0])
         self.assertEqual(data["hooks"][1], {
             "name": "devkit-guard-devkit-guard-push.sh", "trigger": "PreToolUse",
             "matcher": "execute_bash|fs_write",
-            "action": {"type": "command", "command": script}, "timeout": 10})
+            "action": {"type": "command",
+                       "command": "python3 %s %s 'Bash|Write'" % (runner, script)},
+            "timeout": 10})
         self.assertEqual(data["version"], "v1")
         self.assertEqual(rules.apply("kiro", "global"), [])
 
@@ -940,8 +953,9 @@ class KiroGlobalTest(KiroBase):
             self.add_guard()
             rules.apply("kiro", "global")
             script = os.path.join(self.kiro, "devkit", "guards", "devkit-guard-push.sh")
+            runner = os.path.join(self.kiro, "devkit", "guards", "_run_guard.py")
             command = read_json(self.hooks_file)["hooks"][0]["action"]["command"]
-            self.assertEqual(command, "'%s'" % script)
+            self.assertEqual(command, "python3 '%s' '%s' Bash" % (runner, script))
             r = subprocess.run(command, shell=True, input="", universal_newlines=True)
             self.assertEqual(r.returncode, 2)
             self.assertEqual(rules.apply("kiro", "global"), [])
@@ -972,6 +986,7 @@ class KiroGlobalTest(KiroBase):
         self.add_guard(match="Write|Edit")
         changes = rules.apply("kiro", "global")
         self.assertEqual(len([c for c in changes if c.path.endswith(".sh")]), 1)
+        self.assertEqual(len([c for c in changes if c.path.endswith("_run_guard.py")]), 1)
         hooks = read_json(self.hooks_file)["hooks"]
         self.assertEqual([h["matcher"] for h in hooks], ["execute_bash", "fs_write|str_replace"])
         self.assertEqual(hooks[0]["name"], "devkit-guard-devkit-guard-push.sh")
@@ -1015,6 +1030,273 @@ class KiroGlobalTest(KiroBase):
                            stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(self.user_file()))
+
+
+# ---- review fixes: stale read, broad protection, Kiro guards, YAML forms, all-installed ----
+
+class StaleReadTest(Base):
+    def test_add_global_never_drops_a_concurrent_rule(self):
+        rules.add_global({"kind": "deny", "match": "Bash(a *)"})
+        orig = rules._global_text_with
+
+        def racing(records, text):
+            out = orig(records, text)
+            # another process adds a rule after this process read the file
+            with open(self.global_md, "a", encoding="utf-8") as f:
+                f.write("- deny: `Bash(other *)`\n")
+            return out
+        with mock.patch.object(rules, "_global_text_with", racing):
+            with self.assertRaises(rules.RulesError):
+                rules.add_global({"kind": "deny", "match": "Bash(b *)"})
+        self.assertIn("Bash(other *)", read(self.global_md))
+
+
+class ProtectionTest(Base):
+    def test_patterns_that_cover_the_project_file(self):
+        repo = os.path.realpath(tempfile.mkdtemp(prefix="devkit-prot-", dir=self.home))
+        cover = ("Edit(/.claude/settings.local.json)", "Edit(/.claude/**)", "Edit(/.claude/*)",
+                 "Edit(/.claude)", "Edit(/.claude/)", "Edit(**)", "Edit(/**)", "Edit(*)",
+                 "Edit(**/settings.local.json)", "Edit(settings.local.json)", "Edit(*.json)",
+                 "Edit(.claude/settings.local.json)", "Edit(./.claude/**)", "Edit(/**/*.json)",
+                 "Edit(/.claude/settings.*.json)", "Edit(/.claude/settings.local.jso?)",
+                 "Edit(//%s/.claude/**)" % repo.lstrip("/"), "Edit(~/**)", "Edit", "Write",
+                 "Write(*)", "MultiEdit", "Read", "Read(/.claude/**)", "Read(**/.claude/**)",
+                 "*", "E*", "Edit(/.claude/{a,b})", "Edit(/.claude/[s]ettings.local.json)",
+                 "not a rule (")
+        for rule in cover:
+            with self.subTest(rule=rule):
+                self.assertTrue(rules.covers_project_file(rule, repo))
+        free = ("Write(/.claude/settings.local.json)", "Write(/.claude/**)", "Bash(rm *)",
+                "Edit(/src/**)", "Read(/.env*)", "Edit(//etc/**)", "Edit(~/elsewhere/**)",
+                "NotebookEdit", "Edit(/.claude/settings.json)", "WebFetch", "mcp__x__y",
+                "Bash", "Edit(/.claude/settings.local.json.bak)")
+        for rule in free:
+            with self.subTest(rule=rule):
+                self.assertFalse(rules.covers_project_file(rule, repo))
+
+    def settings(self, repo):
+        return os.path.join(repo, ".claude", "settings.local.json")
+
+    def test_broad_local_deny_refuses(self):
+        repo, folder = self.project()
+        write(self.settings(repo), json.dumps({"permissions": {"deny": ["Edit(/.claude/**)"]}}))
+        before = snapshot(repo), snapshot(folder)
+        with self.assertRaises(rules.ProtectedError) as ctx:
+            rules.apply("claude", "project", project=repo)
+        self.assertEqual((snapshot(repo), snapshot(folder)), before)
+        self.assertIn("Edit(/.claude/**)", str(ctx.exception))
+        code, out, err = self.run_cli("apply", "--harness", "claude", "--scope", "project",
+                                      "--project", repo)
+        self.assertEqual(code, 3)
+
+    def test_user_settings_deny_refuses_even_a_new_file(self):
+        repo, folder = self.project()
+        write(os.path.join(self.claude, "settings.json"),
+              json.dumps({"permissions": {"deny": ["Edit(**/.claude/**)"]}}))
+        with self.assertRaises(rules.ProtectedError):
+            rules.apply("claude", "project", project=repo)
+        self.assertFalse(os.path.exists(self.settings(repo)))
+
+    def test_shared_project_settings_deny_refuses(self):
+        repo, folder = self.project()
+        write(os.path.join(repo, ".claude", "settings.json"),
+              json.dumps({"permissions": {"deny": ["Edit(/.claude/settings.local.json)"]}}))
+        with self.assertRaises(rules.ProtectedError):
+            rules.apply("claude", "project", project=repo)
+        self.assertFalse(os.path.exists(self.settings(repo)))
+
+
+GUARD_PY = """#!/usr/bin/env python3
+import json, sys
+event = json.load(sys.stdin)
+name, data = event.get("tool_name"), event.get("tool_input") or {}
+if name == "Bash" and "BLOCKME" in data.get("command", ""):
+    sys.stderr.write("devkit guard: BLOCKME is denied\\n")
+    sys.exit(2)
+if name == "Edit" and data.get("file_path", "").endswith(".lock"):
+    sys.exit(2)
+if name == "mcp__postgres__query" and "DROP" in data.get("sql", ""):
+    sys.exit(2)
+sys.exit(0)
+"""
+
+
+class KiroGuardReviewTest(KiroBase):
+    hooks_file = property(lambda self: os.path.join(self.kiro, "hooks", "devkit-guards.json"))
+
+    def add_guard(self, match, name="devkit-guard-x.py", body=GUARD_PY):
+        write(os.path.join(self.store, "rules", "guards", name), body)
+        rules.add_global({"kind": "guard", "match": match, "script": name})
+
+    def run_hook(self, matcher, event):
+        [hook] = [h for h in read_json(self.hooks_file)["hooks"] if h["matcher"] == matcher]
+        r = subprocess.run(hook["action"]["command"], shell=True, input=json.dumps(event),
+                           universal_newlines=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+        return r.returncode, r.stderr
+
+    def test_bash_guard_blocks_execute_bash(self):
+        self.add_guard("Bash|Edit")
+        rules.apply("kiro", "global")
+        m = "execute_bash|str_replace"
+        code, err = self.run_hook(m, {"hook_event_name": "PreToolUse", "tool_name":
+                                      "execute_bash", "tool_input": {"command": "echo BLOCKME"}})
+        self.assertEqual(code, 2)
+        self.assertIn("BLOCKME is denied", err)
+        self.assertEqual(self.run_hook(m, {"tool_name": "execute_bash",
+                                           "tool_input": {"command": "echo ok"}})[0], 0)
+        self.assertEqual(self.run_hook(m, {"tool_name": "str_replace",
+                                           "tool_input": {"path": "/x/a.lock"}})[0], 2)
+        self.assertEqual(self.run_hook(m, {"tool_name": "str_replace",
+                                           "tool_input": {"path": "/x/a.txt"}})[0], 0)
+
+    def test_mcp_guard_uses_kiro_selector_and_name(self):
+        self.add_guard("mcp__postgres__query")
+        rules.apply("kiro", "global")
+        code, _ = self.run_hook("@postgres/query", {"tool_name": "mcp_postgres_query",
+                                                    "tool_input": {"sql": "DROP TABLE x"}})
+        self.assertEqual(code, 2)
+
+    def test_mcp_guard_without_kiro_form_is_reported(self):
+        self.add_guard("mcp__postgres__query|Bash")
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global")
+        self.assertEqual(code, 0, err)
+        self.assertIn("no Kiro form for guard rule mcp__postgres__query|Bash", out)
+        self.assertFalse(os.path.exists(self.hooks_file))
+
+    def test_disabled_or_other_trigger_hook_is_not_the_guard(self):
+        self.add_guard("Bash")
+        rules.apply("kiro", "global")
+        good = read_json(self.hooks_file)["hooks"][0]
+        for change in ({"enabled": False}, {"trigger": "PostToolUse"},
+                       {"action": {"type": "agent", "prompt": "x"}}):
+            with self.subTest(change=change):
+                write(self.hooks_file, dump({"version": "v1", "hooks": [dict(good, **change)]}))
+                rules.apply("kiro", "global")
+                hooks = read_json(self.hooks_file)["hooks"]
+                self.assertEqual(len(hooks), 2)
+                self.assertEqual(hooks[0], dict(good, **change))        # user hook kept
+                self.assertTrue(rules._kiro_hook_runs(hooks[1], "execute_bash",
+                                                      (good["action"]["command"],)))
+                self.assertNotEqual(hooks[0]["name"], hooks[1]["name"])
+                self.assertEqual(rules.apply("kiro", "global"), [])
+
+    def test_old_direct_hook_is_moved_to_the_runner(self):
+        self.add_guard("Bash")
+        script = os.path.join(self.kiro, "devkit", "guards", "devkit-guard-x.py")
+        write(script, GUARD_PY)
+        os.chmod(script, 0o755)
+        write(self.hooks_file, dump({"version": "v1", "hooks": [
+            {"name": "devkit-guard-devkit-guard-x.py", "trigger": "PreToolUse",
+             "matcher": "execute_bash", "action": {"type": "command", "command": script},
+             "timeout": 10}]}))
+        rules.apply("kiro", "global")
+        hooks = read_json(self.hooks_file)["hooks"]
+        self.assertEqual(len(hooks), 1)
+        self.assertIn("_run_guard.py", hooks[0]["action"]["command"])
+        self.assertEqual(self.run_hook("execute_bash", {"tool_name": "execute_bash",
+                                                        "tool_input": {"command": "BLOCKME"}})[0], 2)
+
+
+class KiroYamlFormTest(KiroBase):
+    def test_unsafe_forms_are_refused(self):
+        for text in ("  rules:\n    - capability: shell\n      effect: deny\n",
+                     "  # c\n  policies: []\n  rules: []\n",
+                     "{rules: []}\n", "[1]\n", "- a\n", "rules: &r []\n",
+                     "rules: []\n---\nrules: []\n", "x: &a 1\nrules: []\n", "<<: *base\n",
+                     "? rules\n: []\n", "rules: !!seq []\n",
+                     "rules:\n  - capability: *cap\n    effect: deny\n",
+                     "rules:\n  - capability: shell\n    match: [*x]\n    effect: deny\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(rules.RulesError):
+                    rules._yaml_with(text, [("shell", ["rm *"], "deny")], "p.yaml")
+
+    def test_indented_file_changes_nothing(self):
+        text = "  rules:\n    - capability: shell\n      match: [\"git *\"]\n      effect: deny\n"
+        write(self.user_file(), text)
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global")
+        self.assertEqual(code, 1)
+        self.assertIn("indented", err)
+        self.assertEqual(read(self.user_file()), text)
+
+    def test_document_start_is_fine(self):
+        text = "---\n# mine\nrules:\n  - capability: shell\n    match: [\"a\"]\n    effect: allow\n"
+        new = rules._yaml_with(text, [("shell", ["b"], "deny")], "p.yaml")
+        self.assertTrue(new.startswith(text))
+
+
+class AllInstalledTest(KiroBase):
+    def install_kiro(self):
+        write(rules.kiro_manifest(), "{}\n")
+
+    def local(self, repo):
+        return os.path.join(repo, ".claude", "settings.local.json")
+
+    def test_detection(self):
+        self.assertEqual(rules.installed_harnesses(), [])
+        self.assertEqual(rules.installed_harnesses("kiro"), ["kiro"])
+        os.makedirs(self.claude)
+        self.assertEqual(rules.installed_harnesses(), ["claude"])
+        self.install_kiro()
+        self.assertEqual(rules.installed_harnesses(), ["claude", "kiro"])
+
+    def test_learn_rule_reaches_every_installed_harness(self):
+        os.makedirs(self.claude)
+        self.install_kiro()
+        repo, folder = self.project()
+        write(self.local(repo), json.dumps({"permissions": {"deny": ["Bash(x *)"]}}))
+        with open(os.path.join(folder, "project.md"), "a") as f:
+            f.write("- learn rules: `Bash(rm -rf *)` (deny)\n")
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current",
+                                      "kiro", "--project", repo)
+        self.assertEqual(code, 0, err)
+        self.assertIn("harnesses: claude, kiro", out)
+        self.assertIn("Bash(rm -rf *)", read_json(self.local(repo))["permissions"]["deny"])
+        self.assertIn("sudo *", read(self.user_file()))
+        self.assertIn("rm -rf *", read(self.ws_file(repo)))
+        self.assertIn("Bash(sudo *)", read_json(os.path.join(self.claude, "settings.json"))
+                      ["permissions"]["deny"])
+
+    def test_other_harness_never_creates_the_claude_project_file(self):
+        os.makedirs(self.claude)
+        self.install_kiro()
+        repo, folder = self.project()
+        rules.apply_installed("project", project=repo, current="kiro")
+        self.assertFalse(os.path.exists(self.local(repo)))
+        self.assertTrue(os.path.isfile(self.ws_file(repo)))
+        rules.apply_installed("project", project=repo, current="claude")
+        self.assertTrue(os.path.isfile(self.local(repo)))
+
+    def test_protected_claude_file_other_files_written_exit_3(self):
+        os.makedirs(self.claude)
+        self.install_kiro()
+        repo, folder = self.project()
+        rules.apply("claude", "project", project=repo)            # has the self-protect rule
+        with open(os.path.join(folder, "project.md"), "a") as f:
+            f.write("- learn rules: `Bash(rm -rf *)` (deny)\n")
+        before = read(self.local(repo))
+        code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current",
+                                      "claude", "--scope", "project", "--project", repo)
+        self.assertEqual(code, 3)
+        self.assertIn('add to permissions.deny: "Bash(rm -rf *)"', err)
+        self.assertEqual(read(self.local(repo)), before)
+        self.assertIn("rm -rf *", read(self.ws_file(repo)))
+        self.assertIn(self.ws_file(repo), out)
+
+    def test_bad_file_stops_before_any_write(self):
+        os.makedirs(self.claude)
+        self.install_kiro()
+        repo, folder = self.project()
+        write(self.ws_file(repo), "  rules: []\n")
+        with self.assertRaises(rules.RulesError):
+            rules.apply_installed("project", project=repo, current="claude")
+        self.assertFalse(os.path.exists(self.local(repo)))
+
+    def test_unknown_current_is_an_argument_error(self):
+        code, out, err = self.run_cli("apply", "--harness", "all-installed", "--current", "x")
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

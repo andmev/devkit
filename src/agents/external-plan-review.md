@@ -20,16 +20,28 @@ Take the prompt below and replace `PLAN_FILE_PATH` with the plan path. Write the
 shell would run as command substitutions.
 
 ```
+{{if:claude}}
 Review an implementation plan before any code is written. Read the plan at PLAN_FILE_PATH, then read the
 project's CLAUDE.md (if present) and the source files the plan names, so you judge the plan against the
 code as it is. Do not modify any file.
+{{end}}
+{{if:kiro}}
+Review an implementation plan before any code is written. Read the plan at PLAN_FILE_PATH, then read the
+project's AGENTS.md and .kiro/steering/*.md (if present) and the source files the plan names, so you judge
+the plan against the code as it is. Do not modify any file.
+{{end}}
 
 Report:
 - assumptions about existing code that the code contradicts (wrong names, paths, signatures, behavior)
 - missing steps that would leave the stated problem unsolved, or changes the plan forgets (callers, tests, docs)
 - over-engineering: abstractions, options or layers the stated problem does not need
 - task ordering that breaks the build or tests between tasks, and tasks that cannot be tested as written
+{{if:claude}}
 - conflicts with the project conventions in CLAUDE.md
+{{end}}
+{{if:kiro}}
+- conflicts with the project conventions in AGENTS.md and .kiro/steering/
+{{end}}
 
 The plan follows a fixed template (Overview, Context, Development Approach, Testing Strategy, Progress
 Tracking, Implementation Steps with checkboxes, Post-Completion). Do not report its required sections,
@@ -47,7 +59,12 @@ If nothing found: NO ISSUES FOUND.
 
 ## Step 2: Run the reviewer
 
+{{if:claude}}
 Run via Bash in the foreground with `timeout: 600000`:
+{{end}}
+{{if:kiro}}
+Run it with the execute_bash tool in the foreground; give it at least 10 minutes (codex is slow):
+{{end}}
 
 ```bash
 codex exec --sandbox read-only -c model_reasoning_effort="high" "$(cat /tmp/external-plan-review-<plan-name>.txt)" 2>/tmp/external-plan-review-<plan-name>.err < /dev/null
@@ -62,8 +79,14 @@ words would otherwise read as findings. The tool result is the reviewer's stdout
 
 Judge findings on stdout only. Read the `.err` file for rule 3. The first matching rule wins:
 
+{{if:claude}}
 1. The Bash call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
    Never report partial output as a result.
+{{end}}
+{{if:kiro}}
+1. The shell call timed out or was interrupted: `External plan review: failed - reviewer did not finish`.
+   Never report partial output as a result.
+{{end}}
 2. Exit `127` (codex not found): `External plan review: skipped - codex CLI not installed`.
 3. Any other non-zero exit: `External plan review: failed (exit
    <code>) - <last line of the .err file, or the first stdout line when it is empty>`.

@@ -176,18 +176,23 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    `setup rules` line of project.md:
 
    ```bash
-   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness claude --scope project --project "<checkout>"
+   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness all-installed --current claude --scope project --project "<checkout>"
    ```
 
    It adds the rules to `permissions.deny` and `permissions.ask`, keeps every other key and
    rule, adds no duplicates and never makes a rule weaker. It writes atomically and puts a
    backup of the old file into `<store>/backups/`. After it the self-protect deny rule is
-   active. Exit 1: a file is not valid JSON; nothing changed. Show the error and stop. Exit 3:
-   the file already has the self-protect deny rule `Edit(/.claude/settings.local.json)` and a
-   change is necessary; nothing changed. The renderer never changes a protected file: it prints
-   the exact rules to add and to remove. Do not try other write paths: run the same command
-   again with `--dry-run`, show the full new JSON and the printed rules, and tell the user to
-   paste it. Validate the file with `python3 -m json.tool`.
+   active. It also writes the same rules into every other installed harness (Kiro CLI, when
+   devkit is installed there: a file outside the repository), and prints the harnesses
+   (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); name these
+   in the report. Exit 1: a file is not valid JSON or has a form that the renderer does not
+   understand; nothing changed. Show the error and stop. Exit 3: a deny rule protects the file
+   (the self-protect rule `Edit(/.claude/settings.local.json)` or a broader `Edit` or `Read`
+   deny rule that covers it) and a change is necessary; this file did not change (the files of
+   the other harnesses did). The renderer never changes a protected file: it prints the exact
+   rules to add and to remove. Do not try other write paths: run the same command again with
+   `--dry-run`, show the full new JSON and the printed rules, and tell the user to paste it.
+   Validate the file with `python3 -m json.tool`.
 
 Rerun. Before step 5.2 overwrites project.md, copy the value of the old `setup rules` line (no
 line: make the value from the old values with the table in step 4, same format). Add it to the
