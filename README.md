@@ -23,7 +23,8 @@ All devkit data lives in one store folder per project, outside the repository:
 ```text
 ~/.devkit/projects/<key>/
   project.md        - key: value lines: remote, root commit, paths, aliases, profile,
-                      base branch, setup date, tests targeted, tests full, ci, dev site
+                      base branch, setup date, tests targeted, tests full, ci, dev site,
+                      stacks and stack keys (docs/reference/stack-layers.md)
   permissions.md    - <item>: allow|ask|deny
   rules.md          dated project lessons (from learn)
   plans/            plans; plans/completed/ after exec

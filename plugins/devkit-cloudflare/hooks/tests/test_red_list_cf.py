@@ -303,6 +303,20 @@ class RedListCfTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assert_allow(cmd)
 
+    def test_review4_escapes_and_exec_tools_denied(self):
+        for cmd in ["sed -n '1e wrangler deploy' README.md", "wrangler $'depl\\x6fy'",
+                    "npx wrangler $'deploy' --env dev", 'wrangler $"deploy" --env dev',
+                    "wrangler depl\\oy", "npx wrangler deploy --env d\\ev",
+                    'wrangler "depl\\oy" --env dev', "wrang$'l'er deploy",
+                    "rg --pre ./x wrangler deploy", "less '+!wrangler deploy' f",
+                    "grep wrangler\\.toml -r ."]:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(cmd)
+        for cmd in ["npx wrangler deploy --env dev", "echo wrangler deploy",
+                    "grep -r 'wrangler\\.toml' .", "git log -- wrangler.toml"]:
+            with self.subTest(cmd=cmd):
+                self.assert_allow(cmd)
+
     def test_unreadable_reason(self):
         hso = self.run_hook("wrangler deploy # --env dev")["hookSpecificOutput"]
         self.assertIn("cannot read this command; run it in a plain form", hso["permissionDecisionReason"])

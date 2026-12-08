@@ -12,10 +12,13 @@ SKILLS = Path(__file__).resolve().parents[2] / "skills"
 EXPECTED = {"workers-environments", "d1-migrations", "dev-testing", "stack-rules"}
 # skill -> keys of project.md that its Project facts block must name
 KEYS = {
-    "workers-environments": ["envs:", "deploy dev:", "deploy prod:", "rollback:"],
-    "d1-migrations": ["databases:", "migrations:"],
-    "dev-testing": ["dev site:", "tests targeted:"],
+    "workers-environments": ["envs:", "deploy dev:", "deploy prod:", "rollback:", "dev branch:"],
+    "d1-migrations": ["databases:", "migrations:", "envs:", "base branch:"],
+    "dev-testing": ["dev site:", "tests targeted:", "envs:", "base branch:", "dev branch:"],
 }
+# A key used as `<key>` or `key:` outside the Project facts block must be in that block.
+USED_KEYS = ["envs:", "base branch:", "dev branch:", "dev site:", "tests targeted:", "databases:",
+             "migrations:", "deploy dev:", "deploy prod:", "rollback:"]
 OLD_WORDS = re.compile(r"conveyor|eng-|(?<![-\w])kit\b", re.IGNORECASE)
 
 
@@ -79,6 +82,17 @@ class SkillsTest(unittest.TestCase):
             for key in keys:
                 self.assertIn("`%s`" % key, block, "%s: %s" % (name, key))
             self.assertIn("ask the user once", block, name)
+
+    def test_used_keys_are_listed(self):
+        for name in KEYS:
+            text = read(name)
+            block = text.split("## Project facts", 1)[1].split("\n## ", 1)[0]
+            rest = body_without_notes(text).replace(block, "")
+            for key in USED_KEYS:
+                used = "`%s`" % key in rest or "<%s>" % key[:-1] in rest
+                if used:
+                    self.assertIn("`%s`" % key, block, "%s uses %s" % (name, key))
+            self.assertNotIn("`develop`", rest, name)
 
     def test_stack_rules_has_no_own_keys(self):
         text = read("stack-rules")

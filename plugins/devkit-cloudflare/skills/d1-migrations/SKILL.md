@@ -6,7 +6,7 @@ description: Rules for Cloudflare D1 migrations, checks and rollback with wrangl
 # D1 migrations and checks
 
 Source: plugins/cloudflare-stack/skills/d1-migrations/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
-Changed: added the Project facts block and the env-name line.
+Changed: added the Project facts block (with `envs:` and `base branch:`) and the env-name line.
 
 Sources: borodkina-admin `docs/runbook.md` ("Database migrations", "Rollback"), `wrangler.jsonc`.
 Cloudflare docs: https://developers.cloudflare.com/d1/reference/migrations/ and
@@ -17,12 +17,14 @@ https://developers.cloudflare.com/d1/reference/time-travel/
 Read these keys from the store `project.md` (one `- key: value` line each):
 - `databases:` the D1 databases and their bindings, per environment.
 - `migrations:` the migrations folder and the apply path (by hand or by the deploy job).
+- `envs:` the deployed environments, for example `dev, prod`.
+- `base branch:` the branch that pull requests target.
 
 If a key is missing, ask the user once, or read the `d1_databases` block of `wrangler.jsonc` /
 `wrangler.toml`.
 
 In the commands below, `--env dev` stands for the non-production env named in `envs:`, and
-`develop` stands for the project's base branch. Use the project's names. Do not guess an env name.
+`<base branch>` for the `base branch:` value. Use the project's names. Do not guess an env name.
 
 ## Migration files
 
@@ -58,4 +60,4 @@ In the commands below, `--env dev` stands for the non-production env named in `e
   The guard hook of this plugin always denies it. The user runs it, or says yes in chat first.
 - A restore also reverts rows that other apps wrote to a shared database since the bookmark.
   For production, agree it with the user first.
-- Then fix the cause on `develop` and release again.
+- Then fix the cause on `<base branch>` and release again.

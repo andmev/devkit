@@ -133,13 +133,15 @@ use the `workers-environments`, `d1-migrations` and `dev-testing` skills.
 
 The hook works in two stages. Stage 1: a command that names `wrangler` and a guarded word
 (`deploy`, `publish`, `rollback`, `secret`, `delete`, `versions`, `pages`, `restore`, or `d1`
-with `remote`) is checked; all other commands pass. Stage 2: a checked command passes only in a
+with `remote`) is checked; all other commands pass. A command that names `wrangler` and has
+`$'...'`, `$"..."` or a backslash escape (outside single quotes) is always denied. Stage 2: a
+checked command passes only in a
 plain form: one `wrangler ...` command, directly or after `npx`, `pnpm`, `pnpm exec`,
 `pnpm dlx`, `yarn`, `bunx`, `bun x` or `npm exec` (options `-y`, `--yes`, `--` only); no
 comment, `$`, backtick, quoted operator or redirection before it; known options before the
 subcommand; and an explicit non-production target. Commands that only use read-only text tools
-(`echo`, `printf`, `grep`, `rg`, `cat`, `less`, `head`, `tail`, `sed -n`, `git log|show|diff|commit`)
-pass. Every other form (`sh -c`, `eval`, `env`, `sudo`, `VAR=value`, `dotenv --`, two wrangler
+(`echo`, `printf`, `grep`, `cat`, `head`, `tail`, `git log|show|diff|commit`) pass. Tools that
+can run a command from their arguments (`sed`, `rg`, `less`) are not text tools. Every other form (`sh -c`, `eval`, `env`, `sudo`, `VAR=value`, `dotenv --`, two wrangler
 commands) is denied: "the guard cannot read this command; run it in a plain form".
 
 An `--env` or `--branch` value that is empty (`--env ""` selects the production top level) or
@@ -148,6 +150,8 @@ a glob counts as production. A repeated `--env` or `--branch` must be safe in ev
 
 The hook denies. It does not read the store. For a production env name that the hook does not
 know, the project adds `ask` rules to `.claude/settings.local.json` (the `setup` skill does this).
+The hook stops mistakes in plain commands. It is not a sandbox against deliberate obfuscation;
+the hard limits are the permission rules and CI.
 
 Sources: these rules come from the earlier dev-kit skills. The
 Workers, D1 and Turnstile rules come from the installed Cloudflare skills

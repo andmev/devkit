@@ -6,7 +6,8 @@ description: Rules for Cloudflare Workers environments (top-level config vs env.
 # Workers environments
 
 Source: plugins/cloudflare-stack/skills/workers-environments/SKILL.md in andmev/dev-kit @ 74e6faf (local repo).
-Changed: added the Project facts block and the env-name line; the rollback line names the guard hook;
+Changed: added the Project facts block (with `dev branch:`) and the env-name line; the rollback
+line names the guard hook;
 the top level sets `workers_dev: false`, triggers are inheritable, rollback restores the
 version's bindings and can restore changed secrets (Cloudflare docs, wrangler 4.156 source).
 
@@ -21,12 +22,13 @@ Read these keys from the store `project.md` (one `- key: value` line each):
 - `envs:` the deployed environments, for example `dev, prod`.
 - `deploy dev:` and `deploy prod:` how each environment is deployed.
 - `rollback:` how the project rolls back.
+- `dev branch:` the branch whose push deploys the dev environment.
 
 If a key is missing, ask the user once, or read `wrangler.jsonc` / `wrangler.toml` and the CI
-workflows. Do not guess an environment name.
+workflows. Do not guess an environment or a branch name.
 
 In the commands below, `dev` (`--env dev`, `env.dev`) stands for the non-production env named in
-`envs:`, and `develop` stands for the project's base branch. Use the project's names.
+`envs:`, and `<dev branch>` for the `dev branch:` value. Use the project's names.
 
 ## Config layout
 
@@ -57,7 +59,7 @@ In the commands below, `dev` (`--env dev`, `env.dev`) stands for the non-product
 
 ## Branches and deploy
 
-- `develop` deploys only to the dev environment. The production branch (`master` or `main`) deploys
+- `<dev branch>` deploys only to the dev environment. The production branch (`master` or `main`) deploys
   to production. Never push or merge into the production branch without an explicit request.
 - Let CI deploy. It runs the full tests first, then deploys.
 - Do not push a temporary branch if the host builds a preview for each branch (Cloudflare Pages

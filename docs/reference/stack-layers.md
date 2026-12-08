@@ -42,7 +42,18 @@ Rules:
 - A skill never writes project facts to a repository file: facts go to `project.md` in the
   store. Code, configuration and migration edits are normal task work.
 - A guard hook does not read the store. A project adds extra protection only through `ask` or
-  `deny` rules that `setup` writes to `.claude/settings.local.json`.
+  `deny` rules that `setup` writes to `.claude/settings.local.json` (the main checkout's file;
+  worktrees use it too).
+- Guard threat model: a guard hook stops mistakes of the agent in plain commands. It is not a
+  sandbox against deliberate obfuscation; it denies what it cannot read. The hard limits are the
+  permission rules and CI.
+
+## Stack keys in `project.md`
+
+`setup` writes `stacks:` and the keys of each picked layer. `devkit-cloudflare` keys: `envs:`,
+`dev branch:` (the branch whose push deploys dev; from the CI workflow that deploys with the dev
+env, else asked), `deploy dev:`, `deploy prod:`, `rollback:`, `databases:`, `migrations:`. Its
+skills also read the base keys `base branch:`, `dev site:` and `tests targeted:`.
 
 ## Add a new stack layer
 

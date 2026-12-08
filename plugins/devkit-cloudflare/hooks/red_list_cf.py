@@ -9,13 +9,19 @@ two-stage, fail-safe check (a blocklist of shell shapes cannot be complete):
 
 1. Trigger (text level, after joining backslash-newlines and removing quotes): the command
    names `wrangler` and a guarded word (deploy, publish, rollback, secret, delete, versions,
-   pages, restore, or d1 together with remote). Other commands: print nothing.
+   pages, restore, or d1 together with remote). Other commands: print nothing. A command that
+   names `wrangler` and has ANSI-C or locale quoting (`$'...'`, `$"..."`) or a backslash escape
+   (outside single quotes) is denied: the shell can build any word from it.
 2. Safe shape (strict): a triggered command passes only if it has no `$`, backtick, comment or
    quoted operator; exactly one segment runs wrangler, directly or after a plain runner (npx,
    pnpm [exec|dlx], yarn, bunx, bun x, npm exec; options -y, --yes, --); the wrangler options
    before the subcommand are known; and the target is explicitly non-production. A command
-   that uses only read-only text tools (echo, grep, git log, ...) passes. Anything else is
-   denied: the hook cannot read it.
+   that uses only read-only text tools (echo, printf, grep, cat, head, tail,
+   git log|show|diff|commit) passes. Tools that can run a command from their arguments (sed `e`,
+   rg --pre, less `!`) are not on that list. Anything else is denied: the hook cannot read it.
+
+Threat model: the guard stops mistakes of the agent in plain commands. It is not a sandbox
+against deliberate obfuscation; the hard limits are the permission rules and CI.
 
 The hook prints a "deny" decision or nothing. It never prints "allow". If the hook fails, it
 prints nothing (fail open) and exits 0. Python 3 standard library only; each plugin is
@@ -35,7 +41,9 @@ SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "!"
 # Plain package runners: runner -> accepted subcommands. bun and npm need theirs.
 RUNNERS = {"npx": (), "pnpm": ("exec", "dlx"), "yarn": (), "bunx": (), "bun": ("x",), "npm": ("exec",)}
 RUNNER_OPTIONS = {"-y", "--yes", "--"}
-TEXT_TOOLS = {"echo", "printf", "grep", "rg", "cat", "less", "head", "tail"}
+# Read-only text tools. Not here: sed (its `e` command runs a shell command), rg (--pre runs a
+# program), less (`!` and +commands run a shell command).
+TEXT_TOOLS = {"echo", "printf", "grep", "cat", "head", "tail"}
 GIT_READ = {"log", "show", "diff", "commit"}
 # Wrangler options that take a value. Other options are boolean; an unknown option followed by
 # a word is unclear (value or subcommand?), so the hook cannot read the command.
@@ -65,17 +73,39 @@ ADVICE = (
 UNREADABLE = "the guard cannot read this command; run it in a plain form"
 UNREADABLE_ADVICE = (
     " Use one `wrangler ...` command, directly or after npx, pnpm, yarn, bunx, bun x or npm exec,"
-    " with no comment, `$`, backtick or redirection before it, and an explicit --env or --branch."
+    " with no comment, `$`, backtick, backslash or redirection before it, and an explicit --env or --branch."
     " A red-list command needs the user's yes in chat; ask once at the end of the run."
 )
 
 
 # ---- stage 1: trigger ----------------------------------------------------
 
-def is_guarded(text: str) -> bool:
-    words = set(WORD.findall(re.sub(r"['\"\\]", "", text)))
+def words_of(text: str) -> set:
+    """The words after removing quotes, backslashes and the `$` of `$'...'` / `$"..."`."""
+    return set(WORD.findall(re.sub(r"\$(?=['\"])|['\"\\]", "", text)))
+
+
+def is_guarded(words: set) -> bool:
     return "wrangler" in words and bool(
         words & GUARDED_WORDS or {"d1", "remote"} <= words)
+
+
+def has_escape(text: str) -> bool:
+    """ANSI-C or locale quoting, or a backslash outside single quotes."""
+    if "$'" in text or '$"' in text:
+        return True
+    quote = ""
+    for ch in text:
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            return True
+        elif ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote else '"'
+    return False
 
 
 # ---- stage 2: safe shape -------------------------------------------------
@@ -150,7 +180,7 @@ def is_text_tool(seg: list) -> bool:
     if any(is_redirect(t) for t in seg):
         return False
     name, nxt = prog(seg[0]), (seg[1] if len(seg) > 1 else "")
-    return name in TEXT_TOOLS or (name == "git" and nxt in GIT_READ) or (name == "sed" and nxt == "-n")
+    return name in TEXT_TOOLS or (name == "git" and nxt in GIT_READ)
 
 
 def is_wrangler(word: str) -> bool:
@@ -264,7 +294,10 @@ def red_list_reason(pos: list, values: dict, remote: bool) -> str:
 def check_command(command: str) -> str:
     """Return the deny reason for a command, or ""."""
     text = command.replace("\\\r\n", "").replace("\\\n", "")
-    if not is_guarded(text):
+    words = words_of(text)
+    if "wrangler" in words and has_escape(text):
+        return UNREADABLE
+    if not is_guarded(words):
         return ""
     if UNSAFE.search(text) or COMMENT.search(mask(text)):
         return UNREADABLE
