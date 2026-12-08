@@ -62,9 +62,13 @@ class SessionGuideTest(unittest.TestCase):
         self.assertLessEqual(len(p.stdout), 10000)   # hook stdout cap (code.claude.com/docs/en/hooks)
 
     def test_missing_guide_is_silent(self):
+        import io
         import session_guide
         from unittest import mock
+        # main() reads the event from sys.stdin until EOF: give it an empty stream, or the
+        # test waits forever when the test runner's stdin is an open pipe.
         with mock.patch.object(session_guide, "GUIDE", "/nonexistent/routing.md"), \
+                mock.patch("sys.stdin", io.StringIO("")), \
                 mock.patch("sys.stdout") as out:
             session_guide.main()
         out.write.assert_not_called()

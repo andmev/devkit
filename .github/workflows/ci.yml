@@ -44,11 +44,13 @@ jobs:
       - name: OpenCode plugin tests (node --test)
         run: node --test adapters/opencode/devkit.test.js
 
+      # run-open-stdin.py: stdin stays open, so a test that reads the real stdin fails (124)
+      # instead of passing on the closed CI stdin and hanging in a background agent task.
       - name: Hook tests (Python 3.12)
-        run: python3 -m unittest discover -s core/hooks/tests -v
+        run: python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s core/hooks/tests -v
 
       - name: Stack layer hook tests (devkit-cloudflare, hand-written plugin)
-        run: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
+        run: python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
 
   hooks-py39:
     # Users run the hooks with the system python3, which is 3.9 on macOS.
@@ -71,7 +73,7 @@ jobs:
           python-version: '3.9'
 
       - name: Hook tests (Python 3.9)
-        run: python3 -m unittest discover -s core/hooks/tests -v
+        run: python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s core/hooks/tests -v
 
       - name: Stack layer hook tests (Python 3.9)
-        run: python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
+        run: python3 .github/scripts/run-open-stdin.py 600 python3 -m unittest discover -s plugins/devkit-cloudflare/hooks/tests -v
