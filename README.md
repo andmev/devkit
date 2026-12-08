@@ -98,7 +98,20 @@ The rules live in one place: `~/.devkit/rules/global.md` (permissions, guards, r
 `setup rules` and `learn rules` lines in the project's `project.md`. `core/hooks/rules.py` renders
 them. For Claude Code it prints a plan; the agent applies it with the Edit tool, so a deny rule
 guards the settings files too. For Kiro and OpenCode, `rules.py` writes the native files itself.
-It only adds or makes rules stricter.
+It only adds or makes rules stricter. `rules.py` never writes a file whose real path is a Claude
+Code file (also through a shared symlink target, for example a dotfiles file that both
+`~/.claude/CLAUDE.md` and OpenCode's `AGENTS.md` link to).
+
+Project shell rules in OpenCode are at least as strict as OpenCode's own engine, but they are not
+a sandbox. The devkit plugin reads each command as the shell does: it removes quotes (`'...'`,
+`"..."`, `$'...'`, `$"..."`, backslashes), redirections (`2>/dev/null`, `>out`, `&>f`, `<in`),
+leading `VAR=value` words and precommands (`env`, `sudo`, `nohup`, `timeout`, ...), and it also
+checks the commands inside `$(...)`, backticks and subshells. A word with a variable, a
+substitution or a glob counts as "anything" in that place. When a shell deny or ask rule exists,
+devkit blocks the forms it cannot analyze: a variable or substitution as the command, a glob in
+the command, brace expansion, arithmetic, `eval`, `sh -c`, here-documents and an open quote.
+File rules also apply to `local:/path` (OpenCode `experimental.machines`); a path on another
+machine is blocked while a read or edit deny or ask rule exists.
 
 ### Smoke tests
 

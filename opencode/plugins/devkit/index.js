@@ -117,6 +117,31 @@ export function ruleEffect(permissions, action, resource, platform = process.pla
   return effect
 }
 
+/** A path with an environment prefix, as OpenCode reads it with experimental.machines
+ * (S/core/src/environment/path.ts parse): "local:/x" is /x on this server (file-access.ts
+ * strips the prefix), "<machine>:/x" or "<machine>:~/x" is a path on another machine. Returns
+ * {machine, rest} or undefined. */
+export function machinePath(path) {
+  if (typeof path !== "string") return undefined
+  const m = /^([^/\\:]{2,}):(?=\/(?!\/)|~|[A-Za-z]:[\\/]|\\)/.exec(path)
+  return m ? { machine: m[1], rest: path.slice(m[0].length) } : undefined
+}
+
+/** A tool input with the environment prefix removed from its paths, for the guards, which
+ * check path text (local:/p/.env is /p/.env). */
+export function guardInput(tool, input) {
+  if (!input || typeof input !== "object") return input ?? {}
+  const strip = (p) => machinePath(p)?.rest ?? p
+  const out = { ...input }
+  if (typeof out.path === "string") out.path = strip(out.path)
+  if (tool === "patch" && typeof out.patchText === "string")
+    out.patchText = out.patchText.replace(
+      /^(\*\*\* (?:(?:Add|Update|Delete) File|Move to): )(.+)$/gm,
+      (_, head, p) => head + strip(p.trim()),
+    )
+  return out
+}
+
 function absolute(path, directory) {
   if (typeof path !== "string" || !path) return undefined
   if (path.startsWith("~/")) path = join(homedir(), path.slice(2))
@@ -183,7 +208,7 @@ function patchPaths(text) {
 // BASH_PRECOMMANDS, ZSH_PRECOMMANDS), plus common wrappers that run their arguments.
 const PRECOMMANDS = new Set([
   "builtin", "command", "time", "!", "noglob", "nocorrect", "exec", "-",
-  "nohup", "env", "sudo", "doas", "xargs",
+  "nohup", "env", "sudo", "doas", "xargs", "nice", "timeout", "stdbuf", "ionice", "caffeinate", "setsid",
 ])
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 // Reserved words that open, continue or close a compound command (if/then, while/do, for,
@@ -246,12 +271,336 @@ function unverifiable(command, commands) {
   return undefined
 }
 
-/** The shell resources of a command: the whole text and every simple command, also the ones
- * inside $(...), backticks and (...) subshells, as OpenCode finds nested commands
- * (S/core/src/shell/parse.ts). Splitting is coarse on purpose (a separator inside quotes also
- * splits): an extra resource can only block more. Each command is also tried without quote
- * characters (g"it" push runs git push). Returns {resources, reason}; reason is set when the
- * command cannot be analyzed. */
+// ---- shell tokenizer: words as the shell reads them ------------------------------------
+
+const ANSI_SIMPLE = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" }
+
+/** The text of the body of an ANSI-C $'...' string (bash QUOTING: \n, \xHH, \NNN, \uHHHH, ...). */
+export function ansiC(body) {
+  let out = ""
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]
+    if (c !== "\\" || i + 1 >= body.length) {
+      out += c
+      continue
+    }
+    const d = body[++i]
+    let m
+    if (d in ANSI_SIMPLE) out += ANSI_SIMPLE[d]
+    else if ((m = /^[0-7]{1,3}/.exec(body.slice(i)))) {
+      out += String.fromCharCode(parseInt(m[0], 8) & 0xff)
+      i += m[0].length - 1
+    } else if (d === "x" && (m = /^[0-9A-Fa-f]{1,2}/.exec(body.slice(i + 1)))) {
+      out += String.fromCharCode(parseInt(m[0], 16))
+      i += m[0].length
+    } else if ((d === "u" || d === "U") && (m = /^[0-9A-Fa-f]+/.exec(body.slice(i + 1, i + 1 + (d === "u" ? 4 : 8))))) {
+      const code = parseInt(m[0], 16)
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : "?"
+      i += m[0].length
+    } else if (d === "c" && i + 1 < body.length) out += String.fromCharCode(body.charCodeAt(++i) & 0x1f)
+    else out += "\\" + d
+  }
+  return out
+}
+
+/**
+ * Tokenize a shell command as bash reads it: quotes ('...', "...", $'...', $"..."), backslash
+ * escapes, line continuations, comments, redirections (dropped with their targets: 2>/dev/null,
+ * >out, &>f, 2>&1, <in), separators (; & | && || |& newline), { } groups and (...) subshells.
+ * The commands inside $(...), `...`, <(...) and >(...) are listed too, and the word that holds
+ * one is dynamic. Returns {commands, reasons}: each command is a list of words {val, pat,
+ * dynamic, glob, brace, quoted, raw}: val is the text after quote removal (a dynamic part is
+ * "*"), pat an OpenCode wildcard of what the word can be. reasons lists what the tokenizer does
+ * not resolve (arithmetic, an open quote, a here-document, ...).
+ */
+export function tokenizeShell(src) {
+  src = String(src ?? "")
+  const commands = []
+  const reasons = []
+  const n = src.length
+  let i = 0
+  /** i is after an opener; read the list up to its ")" and step past it. */
+  const nested = (open) => {
+    if (parseList(")")) i++
+    else reasons.push(`unbalanced ${open}`)
+  }
+  function parseList(close) {
+    let words = []
+    let word = null
+    let redirect = false // the next word is a redirection target: dropped
+    const fresh = () => ({ val: "", pat: "", bare: "", dynamic: false, glob: false, brace: false, quoted: false, start: i, raw: "" })
+    const endWord = () => {
+      if (!word) return
+      word.raw = src.slice(word.start, i)
+      word.brace = /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(word.bare)
+      if (redirect) redirect = false
+      else words.push(word)
+      word = null
+    }
+    const endCommand = () => {
+      endWord()
+      if (words.length) commands.push(words)
+      words = []
+      redirect = false
+    }
+    const lit = (text, quoted) => {
+      word ??= fresh()
+      word.val += text
+      word.pat += text
+      word.bare += quoted ? "_".repeat(text.length) : text
+      if (quoted) word.quoted = true
+    }
+    const dyn = () => {
+      word ??= fresh()
+      word.dynamic = true
+      word.val += "*"
+      word.pat += "*"
+      word.bare += "_"
+    }
+    const sub = (text) => {
+      const inner = tokenizeShell(text)
+      commands.push(...inner.commands)
+      reasons.push(...inner.reasons)
+    }
+    /** A $ form at i. inQuotes: inside "...". */
+    const dollar = (inQuotes) => {
+      const next = src[i + 1]
+      if (next === "(" && src[i + 2] === "(") {
+        reasons.push("arithmetic $(( ))")
+        let depth = 0
+        for (; i < n; i++) {
+          if (src[i] === "(") depth++
+          else if (src[i] === ")" && --depth === 0) break
+        }
+        i++
+        dyn()
+      } else if (next === "(") {
+        i += 2
+        nested("$(")
+        dyn()
+      } else if (next === "[") {
+        reasons.push("arithmetic $[ ]")
+        const end = src.indexOf("]", i)
+        i = end < 0 ? n : end + 1
+        dyn()
+      } else if (next === "{") {
+        const from = i
+        let depth = 0
+        for (; i < n; i++) {
+          if (src[i] === "\\") i++
+          else if (src[i] === "{") depth++
+          else if (src[i] === "}" && --depth === 0) break
+        }
+        if (i >= n) reasons.push("unbalanced ${")
+        if (/\$\(|`|<\(|>\(/.test(src.slice(from, i))) reasons.push("a command inside ${...}")
+        i++
+        dyn()
+      } else if (next !== undefined && /[A-Za-z_]/.test(next)) {
+        i += 2
+        while (i < n && /\w/.test(src[i])) i++
+        dyn()
+      } else if (next !== undefined && /[0-9@*#?$!-]/.test(next)) {
+        i += 2
+        dyn()
+      } else if (!inQuotes && next === "'") {
+        let j = i + 2
+        for (; j < n && src[j] !== "'"; j++) if (src[j] === "\\") j++
+        if (j >= n) {
+          reasons.push("unterminated $'")
+          i = n
+          return
+        }
+        lit(ansiC(src.slice(i + 2, j)), true)
+        i = j + 1
+      } else if (!inQuotes && next === '"') i++ // $"..." reads as "..."
+      else {
+        lit("$", inQuotes)
+        i++
+      }
+    }
+    const backtick = () => {
+      let j = i + 1
+      let inner = ""
+      for (; j < n && src[j] !== "`"; j++) {
+        if (src[j] === "\\" && j + 1 < n && "`\\$".includes(src[j + 1])) inner += src[++j]
+        else inner += src[j]
+      }
+      if (j >= n) {
+        reasons.push("unbalanced backticks")
+        i = n
+      } else i = j + 1
+      sub(inner)
+      dyn()
+    }
+    while (i < n) {
+      const c = src[i]
+      if (c === "\\") {
+        if (src[i + 1] === "\n") i += 2
+        else if (src[i + 1] === "\r" && src[i + 2] === "\n") i += 3
+        else {
+          lit(i + 1 < n ? src[i + 1] : "\\", true)
+          i += 2
+        }
+      } else if (c === "'") {
+        const end = src.indexOf("'", i + 1)
+        if (end < 0) {
+          reasons.push("unterminated '")
+          i = n
+        } else {
+          lit(src.slice(i + 1, end), true)
+          i = end + 1
+        }
+      } else if (c === '"') {
+        word ??= fresh()
+        word.quoted = true
+        i++
+        for (;;) {
+          if (i >= n) {
+            reasons.push('unterminated "')
+            break
+          }
+          const d = src[i]
+          if (d === '"') {
+            i++
+            break
+          }
+          if (d === "\\" && i + 1 < n && '$`"\\\n'.includes(src[i + 1])) {
+            if (src[i + 1] !== "\n") lit(src[i + 1], true)
+            i += 2
+          } else if (d === "$") dollar(true)
+          else if (d === "`") backtick()
+          else {
+            lit(d, true)
+            i++
+          }
+        }
+      } else if (c === "$") dollar(false)
+      else if (c === "`") backtick()
+      else if (c === " " || c === "\t" || c === "\r") {
+        endWord()
+        i++
+      } else if (c === "#" && !word) {
+        while (i < n && src[i] !== "\n") i++
+      } else if ((c === "<" || c === ">") && src[i + 1] === "(") {
+        i += 2
+        nested(`${c}(`)
+        dyn()
+      } else if (c === "<" || c === ">" || (c === "&" && src[i + 1] === ">")) {
+        // A redirection; an all-digit word right before it is its file descriptor.
+        if (word && !word.quoted && !word.dynamic && /^\d+$/.test(src.slice(word.start, i))) word = null
+        else endWord()
+        const op = /^(?:&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>)/.exec(src.slice(i))[0]
+        if (op === "<<" || op === "<<-") reasons.push("here-document")
+        i += op.length
+        redirect = true
+      } else if (c === ";" || c === "&" || c === "|" || c === "\n") {
+        endCommand()
+        i++
+      } else if (c === "(") {
+        if (word) reasons.push("( inside a word")
+        endCommand()
+        i++
+        nested("(")
+      } else if (c === ")") {
+        if (close === ")") {
+          endCommand()
+          return true
+        }
+        reasons.push("unbalanced parentheses")
+        endCommand()
+        i++
+      } else if (!word && (c === "{" || c === "}") && /[\s;&|]/.test(src[i + 1] ?? " ")) {
+        endCommand() // the group words { and }
+        i++
+      } else if (c === "*" || c === "?") {
+        lit(c, false)
+        word.glob = true
+        i++
+      } else if (c === "[") {
+        const end = src.indexOf("]", i + 2)
+        const body = end < 0 ? "" : src.slice(i, end + 1)
+        if (end > 0 && !/[\s;&|<>()'"`$\\]/.test(body)) {
+          word ??= fresh()
+          word.val += body
+          word.pat += "?"
+          word.bare += body
+          word.glob = true
+          i = end + 1
+        } else {
+          lit("[", false)
+          i++
+        }
+      } else {
+        lit(c, false)
+        i++
+      }
+    }
+    endCommand()
+    return close === undefined
+  }
+  parseList(undefined)
+  return { commands, reasons }
+}
+
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/
+
+/** The forms of one tokenized simple command that can run: leading VAR=value words, reserved
+ * words and precommands (with their options) removed. After a precommand each later word is
+ * also tried as the command (sudo -u root git push runs "git push"). */
+function commandForms(words) {
+  let k = 0
+  let firstPre = -1
+  for (;;) {
+    while (k < words.length && ASSIGNMENT_WORD.test(words[k].raw)) k++
+    const w = words[k]
+    if (!w || w.dynamic) break
+    if (KEYWORDS.has(w.val) || w.val === "{" || w.val === "}") k++
+    else if (PRECOMMANDS.has(w.val)) {
+      if (firstPre < 0) firstPre = k
+      k++
+      while (words[k] && words[k].val.startsWith("-")) k++
+    } else break
+  }
+  const forms = [words.slice(k)]
+  if (firstPre >= 0) for (let j = firstPre + 1; j < words.length; j++) if (j !== k) forms.push(words.slice(j))
+  return forms.filter((f) => f.length)
+}
+
+/** The tokenized view of a command: {resources, patterns, reasons}. resources: each simple
+ * command after quote removal, without redirections, assignments and precommands. patterns:
+ * an OpenCode wildcard for each command with a dynamic or glob word ($X, $(...), *, ?, [..]):
+ * a deny or ask rule that can match it blocks. reasons: forms that block when a shell deny or
+ * ask rule exists (a dynamic or glob command word, brace expansion, arithmetic, eval, sh -c). */
+export function tokenizedShell(text) {
+  const { commands, reasons } = tokenizeShell(text)
+  const resources = []
+  const patterns = []
+  for (const words of commands) {
+    for (const form of commandForms(words)) {
+      const head = form[0]
+      const name = head.val
+      if (head.dynamic) reasons.push("a dynamic command word")
+      else if (head.glob) reasons.push("a glob in the command word")
+      if (form.some((w) => w.brace)) reasons.push("brace expansion")
+      if (UNMODELLED_HEADS.has(name)) reasons.push(`${name} is not analyzed`)
+      if (name === "eval" || name === "source" || name === ".") reasons.push(`dynamic execution (${name})`)
+      if (SHELLS.has(name.split("/").pop()) && form.slice(1).some((w) => /^-[A-Za-z]*c/.test(w.val)))
+        reasons.push(`dynamic execution (${name} -c)`)
+      resources.push(form.map((w) => w.val).join(" "))
+      if (form.some((w) => w.dynamic || w.glob)) patterns.push(form.map((w) => w.pat).join(" "))
+    }
+  }
+  return { resources, patterns, reasons }
+}
+
+/** The shell resources of a command. Two views, both checked (an extra resource can only
+ * block more):
+ * - coarse: the whole text and every piece between separators, also inside $(...), backticks
+ *   and (...) subshells, as OpenCode finds nested commands (S/core/src/shell/parse.ts), each
+ *   also without quote characters;
+ * - tokenized (tokenizedShell): quotes removed as the shell does ($'push' is push), and
+ *   redirections, assignments and precommands removed (2>/dev/null git push is git push).
+ * Returns {resources, patterns, reason}; reason is set when the command cannot be analyzed. */
 export function shellResources(command) {
   const text = String(command ?? "").replace(/\\\r?\n/g, " ")
   const commands = text
@@ -263,8 +612,36 @@ export function shellResources(command) {
     resources.add(c)
     resources.add(simpleCommand(c.replace(/["'\\]/g, "")))
   }
+  const tokens = tokenizedShell(String(command ?? ""))
+  for (const r of tokens.resources) resources.add(r)
   resources.delete("")
-  return { resources: [...resources], reason: unverifiable(text, commands) }
+  return {
+    resources: [...resources],
+    patterns: [...new Set(tokens.patterns)],
+    reason: unverifiable(text, commands) ?? tokens.reasons[0],
+  }
+}
+
+/** The decision of shell rules `perms` for an analyzed command ({resources, patterns,
+ * reason} of shellResources): undefined, or {effect, text}. */
+function shellVerdict(perms, analysis, platform, what = "cannot be analyzed") {
+  const strict = perms.filter((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask"))
+  if (!strict.length) return undefined
+  for (const resource of analysis.resources) {
+    const effect = ruleEffect(perms, "shell", resource, platform)
+    if (effect === "deny" || effect === "ask") return { effect, text: `shell ${resource}` }
+  }
+  if (analysis.reason)
+    return {
+      effect: "deny",
+      text: `shell command that ${what} (${analysis.reason}) while a shell rule exists; rewrite it without eval, sh -c, a variable command or brace expansion`,
+    }
+  const ic = ignoresCase("shell", platform)
+  for (const pattern of analysis.patterns ?? []) {
+    const rule = strict.find((r) => wildcardIntersects(String(r.resource ?? ""), pattern, ic))
+    if (rule) return { effect: rule.effect, text: `shell ${pattern} (a variable, substitution or glob can make it ${rule.resource})` }
+  }
+  return undefined
 }
 
 /** The checks that a tool call asks for: {action, resource} for a fixed resource, {action,
@@ -272,23 +649,32 @@ export function shellResources(command) {
  * analyzed. Tools without a rule form give []. */
 export function permissionTargets(tool, input, directory) {
   const data = input && typeof input === "object" ? input : {}
+  // A path as typed, and (machines on) local:/x as /x. A path on another machine is a
+  // {machine} target: blocked when a deny or ask rule of that action exists.
   const path = (action, p) => {
-    const abs = absolute(p, directory)
-    return abs === undefined ? [] : [{ action, path: abs }]
+    const env = machinePath(p)
+    if (env && env.machine !== "local") return [{ action, machine: p }]
+    const out = []
+    for (const form of env ? [env.rest, p] : [p]) {
+      const abs = absolute(form, directory)
+      if (abs !== undefined) out.push({ action, path: abs })
+    }
+    return out
   }
   switch (tool) {
-    case "shell": {
-      const { resources, reason } = shellResources(data.command)
-      const out = resources.map((resource) => ({ action: "shell", resource }))
-      return reason ? [...out, { action: "shell", reason }] : out
-    }
+    case "shell":
+      return [{ action: "shell", analysis: shellResources(data.command) }]
     case "read":
       return path("read", data.path)
     case "grep":
     case "glob": {
       // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path,
       // and every file the search can reach under it is a read path too (see searchHit).
-      const dir = absolute(data.path || ".", directory)
+      const where = data.path || "."
+      const env = machinePath(where)
+      if (env && env.machine !== "local")
+        return [{ action: tool, resource: String(data.pattern ?? "*") }, { action: "read", machine: where }]
+      const dir = absolute(env ? env.rest : where, directory)
       const search = {
         dir,
         // grep: --hidden and the include glob; glob: the pattern, hidden files only on request
@@ -323,8 +709,12 @@ export function permissionTargets(tool, input, directory) {
 /** The (action, resource) pairs of a tool call, with paths relative to `base`. */
 export function permissionChecks(tool, input, directory, base = directory) {
   return permissionTargets(tool, input, directory)
-    .filter((t) => !t.reason && !t.search)
-    .map((t) => [t.action, t.path === undefined ? t.resource : pathResource(t.path, base)])
+    .filter((t) => !t.search && !t.machine)
+    .flatMap((t) =>
+      t.analysis
+        ? t.analysis.resources.map((r) => [t.action, r])
+        : [[t.action, t.path === undefined ? t.resource : pathResource(t.path, base)]],
+    )
 }
 
 /** The decision of the project rules for one tool call: undefined, or {effect, text} for a
@@ -345,12 +735,17 @@ export function projectDecision(projects, tool, input, directory, platform = pro
     for (const key of keys) {
       const perms = projects[key]?.permissions ?? []
       if (!perms.length || !(inside(realDir, key) || (abs && inside(abs, key)))) continue
-      if (target.reason) {
-        if (perms.some((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask")))
-          return {
-            effect: "deny",
-            text: `shell command that cannot be analyzed (${target.reason}) while a shell rule exists; rewrite it without eval, sh -c or a variable command`,
-          }
+      if (target.analysis) {
+        const found = shellVerdict(perms, target.analysis, platform)
+        if (found) return found
+        continue
+      }
+      if (target.machine) {
+        // A path on another machine (experimental.machines): devkit cannot map it to the
+        // project rules, so any read or edit deny or ask rule blocks it.
+        const rule = perms.find((r) => (r.effect === "deny" || r.effect === "ask") && wildcardMatches(r.action, target.action))
+        if (rule)
+          return { effect: "deny", text: `${target.action} ${target.machine} (a path on another machine while a ${target.action} rule exists)` }
         continue
       }
       let resources = [target.resource]
@@ -382,9 +777,11 @@ export function shellEvaluation(projects, resources, reason, directory, platform
     if (!perms.length || !inside(realDir, key)) continue
     if (reason && perms.some((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask")))
       return { effect: "deny", text: `shell command that OpenCode cannot analyze (${reason}) while a shell rule exists` }
+    // OpenCode keeps the text of each command as written (quotes, redirections): devkit reads
+    // each one again with its own tokenizer (git $'push' is git push).
     for (const resource of resources ?? []) {
-      const effect = ruleEffect(perms, "shell", String(resource), platform)
-      if (effect === "deny" || effect === "ask") return { effect, text: `shell ${resource}` }
+      const found = shellVerdict(perms, shellResources(String(resource)), platform)
+      if (found) return found
     }
   }
   return undefined
@@ -466,12 +863,18 @@ export function globTest(glob) {
   return (rel) => rx.test(rel) !== negate
 }
 
-/** The OpenCode wildcard of every path a search can reach, as a superset: `pre` is the
- * search folder as a resource prefix ("" or "dir/"). */
-function searchWildcard(pre, glob) {
-  if (typeof glob !== "string" || !glob || glob.startsWith("!") || /[[{\\]/.test(glob)) return pre + "*"
-  const g = glob.replace(/\*\*/g, "*").replace(/^\//, "")
-  return g.includes("/") ? pre + g : pre + "*" + g
+/** The OpenCode wildcards of every path a search can reach, as a superset: `pre` is the
+ * search folder as a resource prefix ("" or "dir/"). A "**" + "/" matches zero or more
+ * folders, so each one gives two forms: removed, and "*" + "/" (OpenCode's "*" crosses "/"). */
+export function searchWildcards(pre, glob) {
+  if (typeof glob !== "string" || !glob || glob.startsWith("!") || /[[{\\]/.test(glob)) return [pre + "*"]
+  let forms = [glob.replace(/^\//, "")]
+  while (forms.some((f) => f.includes("**/"))) {
+    if (forms.length > 64) return [pre + "*"]
+    forms = forms.flatMap((f) => (f.includes("**/") ? [f.replace("**/", ""), f.replace("**/", "*/")] : [f]))
+  }
+  const wild = forms.map((f) => f.replace(/\*\*/g, "*")).map((g) => (g.includes("/") ? pre + g : pre + "*" + g))
+  return [...new Set(wild)]
 }
 
 /** The first file that the search reads and that a deny or ask rule covers: {effect, text},
@@ -512,7 +915,7 @@ function searchDecision(projects, search, realDir, platform) {
       for (const base of bases) {
         const prefix = pathResource(dir, base)
         const pre = prefix === "." ? "" : `${prefix}/`
-        if (!wildcardIntersects(pattern, searchWildcard(pre, search.glob), ic)) continue
+        if (!searchWildcards(pre, search.glob).some((w) => wildcardIntersects(pattern, w, ic))) continue
         const literal = pattern.split(/[*?]/)[0]
         const lit = fold(literal)
         const start = isAbsolute(pattern) ? dirname(literal + "x") : join(base, dirname(literal + "x"))
@@ -729,7 +1132,7 @@ export function createPlugin(options = {}) {
             session_id: e.sessionID,
             cwd: toolDirectory(e),
             tool_name: e.tool,
-            tool_input: e.input ?? {},
+            tool_input: guardInput(e.tool, e.input),
           })
           const result = await run(
             python,

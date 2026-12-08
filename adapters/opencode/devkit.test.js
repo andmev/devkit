@@ -7,7 +7,21 @@ import { dirname, join } from "node:path"
 import { afterEach, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-import plugin, { createPlugin, devkitRoot, globTest, permissionChecks, ruleEffect, runCommand, wildcardIntersects, wildcardMatches } from "./devkit.js"
+import plugin, {
+  ansiC,
+  createPlugin,
+  devkitRoot,
+  globTest,
+  guardInput,
+  machinePath,
+  permissionChecks,
+  ruleEffect,
+  runCommand,
+  searchWildcards,
+  tokenizeShell,
+  wildcardIntersects,
+  wildcardMatches,
+} from "./devkit.js"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const tmp = []
@@ -558,6 +572,114 @@ describe("project rules: external review findings", () => {
     const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: "*.pem", effect: "deny" }]) })
     assert.match(await outcome(h, "grep", { pattern: "." }), /more than 5000 files/)
     assert.equal(await outcome(h, "grep", { pattern: ".", include: "*.txt" }), false) // *.txt cannot be *.pem
+  })
+
+  test("shell: quotes, redirections and dynamic words are normalized; unresolved forms block (table)", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    const table = [
+      // Reviewer's forms (OpenCode's scanner keeps their text as written).
+      ["2>/dev/null git push origin main", /denies shell git push origin main/],
+      ["git $'push' origin main", /denies shell git push origin main/],
+      [">out git push", /denies shell git push/],
+      ['git "push"', /denies shell git push/],
+      ["g\\it push", /denies shell git push/],
+      ["$(echo git) push", /denies|cannot be analyzed \(a dynamic command word\)/],
+      ["${X}push", /cannot be analyzed \((a dynamic command word|a variable as the command)\)/],
+      // More redirections and quoting.
+      ["git push origin main 2>&1 >/dev/null", /denies shell git push origin main/],
+      ["&>log git push", /denies shell git push/],
+      ["git 2>/dev/null push", /denies shell git push/],
+      ["<in git push", /denies shell git push/],
+      ["git $'\\x70ush'", /denies shell git push/],
+      ['git $"push"', /denies shell git push/],
+      ["git 'pu'\"sh\" x", /denies shell git push x/],
+      ["sudo -u root git push", /denies shell git push/],
+      ["git pu?h", /denies shell git pu\?h/],
+      ["git pu[s]h x", /denies shell git pu\?h x/],
+      ["git $(echo push) origin", /denies shell git \* origin/],
+      ["git $X", /denies shell git \*/],
+      ["$X", /cannot be analyzed \((a dynamic command word|a variable as the command)\)/],
+      ["g* push", /cannot be analyzed \(a glob in the command word\)/],
+      ["git {push,status}", /cannot be analyzed \(brace expansion\)/],
+      ["echo 'unterminated", /cannot be analyzed \(unterminated '\)/],
+      // Allowed: nothing here can run git push.
+      ['git commit -m "push it" 2>/dev/null', false],
+      ["npm test > out.txt 2>&1", false],
+      ["find . -name '*.js' -exec wc -l {} \\;", false],
+      ["ls *.md # git push", false],
+      ["echo $HOME", false],
+      ["git status --porcelain | grep push", false],
+    ]
+    for (const [command, want] of table) {
+      const got = await outcome(h, "shell", { command })
+      if (want === false) assert.equal(got, false, command)
+      else assert.match(String(got), want, command)
+    }
+  })
+
+  test("shell: the permission evaluate hook reads OpenCode's resource text with the tokenizer", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    for (const resource of ["2>/dev/null git push origin main", "git $'push' origin main", '"git" push']) {
+      const e = { sessionID: "s1", action: "shell", resources: [resource], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](e)
+      assert.equal(e.effect, "deny", resource)
+    }
+    const ok = { sessionID: "s1", action: "shell", resources: ["git status 2>/dev/null"], effect: "allow" }
+    await h.ctx.hooks["permission.evaluate"](ok)
+    assert.equal(ok.effect, "allow")
+  })
+
+  test("tokenizeShell: words, redirections and nested commands", () => {
+    const words = (src) => tokenizeShell(src).commands.map((c) => c.map((w) => w.val))
+    assert.deepEqual(words("2>/dev/null git push origin main"), [["git", "push", "origin", "main"]])
+    assert.deepEqual(words("a 'b c' \"d $X\" e\\ f"), [["a", "b c", "d *", "e f"]])
+    assert.deepEqual(words("echo $(git push) | tee >(wc) 2>&1"), [["git", "push"], ["echo", "*"], ["wc"], ["tee", "*"]])
+    assert.deepEqual(words("x=1 y=$'a\\tb' cmd"), [["x=1", "y=a\tb", "cmd"]])
+    assert.deepEqual(words("a; b && c || d & e\nf"), [["a"], ["b"], ["c"], ["d"], ["e"], ["f"]])
+    assert.equal(ansiC("\\x41\\101\\u0042\\n"), "AAB\n")
+  })
+
+  test("grep include with **/ matches zero folders too", async () => {
+    const directory = tempDir()
+    mkdirSync(join(directory, "adapters", "opencode"), { recursive: true })
+    writeFileSync(join(directory, "adapters", "opencode", "package.json"), "{}\n")
+    mkdirSync(join(directory, "src"))
+    writeFileSync(join(directory, "src", "a.ts"), "x\n")
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: "adapters/opencode/package.json", effect: "deny" }]) })
+    assert.match(await outcome(h, "grep", { pattern: ".", include: "**/adapters/opencode/package.json" }), /denies read adapters\/opencode\/package.json/)
+    assert.match(await outcome(h, "grep", { pattern: ".", include: "**/opencode/**/*.json" }), /denies read adapters\/opencode\/package.json/)
+    assert.match(await outcome(h, "grep", { pattern: ".", include: "adapters/**/package.json" }), /denies read/)
+    assert.match(await outcome(h, "grep", { pattern: ".", path: "adapters", include: "**/package.json" }), /denies read/)
+    assert.equal(await outcome(h, "grep", { pattern: ".", include: "**/src/*.ts" }), false)
+    assert.deepEqual(searchWildcards("", "**/a/b.json"), ["a/b.json", "*/a/b.json"])
+    assert.deepEqual(searchWildcards("d/", "x/**/y"), ["d/x/y", "d/x/*/y"])
+    assert.equal(globTest("**/adapters/opencode/package.json")("adapters/opencode/package.json"), true)
+    assert.equal(globTest("a/**/b")("a/b"), true)
+    assert.equal(globTest("a/**/b")("a/x/y/b"), true)
+  })
+
+  test("local: paths (experimental.machines) meet the project rules and the guards", async () => {
+    const directory = tempDir()
+    writeFileSync(join(directory, ".env"), "SECRET=1\n")
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }, { action: "edit", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "read", { path: `local:${directory}/.env` }), /denies read .env$/)
+    assert.match(await outcome(h, "write", { path: `local:${directory}/.env.x`, content: "" }), /denies edit .env.x/)
+    assert.match(await outcome(h, "patch", { patchText: `*** Begin Patch\n*** Update File: local:${directory}/.env\n*** End Patch` }), /denies edit .env/)
+    assert.match(await outcome(h, "grep", { pattern: ".", path: `local:${directory}` }), /denies read .env/)
+    assert.match(await outcome(h, "read", { path: "gpu:/work/.env" }), /a path on another machine/)
+    assert.match(await outcome(h, "grep", { pattern: ".", path: "gpu:~/x" }), /a path on another machine/)
+    assert.equal(await outcome(h, "read", { path: `local:${directory}/src.txt` }), false)
+    // Without a read rule, a machine path passes; "C:" and URLs are not machine paths.
+    const h2 = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "rm *", effect: "deny" }]) })
+    assert.equal(await outcome(h2, "read", { path: "gpu:/work/.env" }), false)
+    assert.equal(machinePath("C:/x"), undefined)
+    assert.equal(machinePath("https://x"), undefined)
+    assert.deepEqual(machinePath("local:/p/.env"), { machine: "local", rest: "/p/.env" })
+    // Guards get the path without the prefix.
+    assert.deepEqual(guardInput("read", { path: "local:/p/.env" }), { path: "/p/.env" })
+    assert.equal(guardInput("patch", { patchText: "*** Add File: local:/p/x\n" }).patchText, "*** Add File: /p/x\n")
   })
 
   test("wildcardIntersects and globTest", () => {

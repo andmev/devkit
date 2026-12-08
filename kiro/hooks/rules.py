@@ -475,13 +475,20 @@ class _Lock:
         return False
 
 
-def _write_all(changes: list) -> None:
+def _write_all(changes: list, claude_paths=()) -> None:
     """Write the changes. Under the lock, first check that no target changed since it was
-    read (another process): then stop before any write."""
+    read (another process): then stop before any write. A change whose real file is a
+    Claude Code file (_is_claude_file; claude_paths: the Claude files of the plan) stops the
+    run before any write: only an agent Edit changes those."""
     if not changes:
         return
     if any(c.by_agent for c in changes):              # a Claude Code file: never from Python
         raise ValueError("rules.py does not write Claude Code files; the agent edits them")
+    for c in changes:
+        if _is_claude_file(c.path, claude_paths):
+            raise RulesError("%s resolves to the Claude Code file %s; rules.py never writes "
+                             "it and nothing was changed. Make it a separate file, or let "
+                             "the agent edit it" % (c.path, os.path.realpath(c.path)))
     with _Lock():
         for c in changes:
             if _read_bytes(c.path) != c.before:
@@ -1480,6 +1487,12 @@ class KiroRenderer:
         lines = [r["match"] for r in records if r["kind"] == "line"]
         if lines:
             steer = os.path.join(kiro, "steering", "devkit-rules.md")
+            if _is_claude_file(steer):
+                # A write would go through the link into a Claude file (agent Edit only).
+                sys.stderr.write("rules.py: %s resolves to the Claude file %s; devkit does "
+                                 "not write it, so Kiro does not get the rule lines\n"
+                                 % (steer, os.path.realpath(steer)))
+                return changes
             old = _read(steer)
             new = _steering_with(old, lines, steer)
             if new is not None:
@@ -1686,12 +1699,26 @@ def opencode_global_rules_file() -> str:
     return agents
 
 
-def _is_claude_file(path: str) -> bool:
-    """True when path (after symlinks) is a Claude Code file: inside ~/.claude, or named
-    CLAUDE.md, CLAUDE.local.md, settings.json or settings.local.json in a .claude folder."""
+def _claude_known_files() -> list:
+    """The Claude Code files that the Claude renderer plans for (global): CLAUDE.md,
+    CLAUDE.local.md, settings.json and settings.local.json in ~/.claude."""
+    claude = os.path.join(home(), ".claude")
+    return [os.path.join(claude, n) for n in
+            ("CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json")]
+
+
+def _is_claude_file(path: str, extra=()) -> bool:
+    """True when path (after symlinks) is a Claude Code file: inside ~/.claude or
+    ~/.claude/hooks (after their own links), the same real file as a known Claude file
+    (_claude_known_files, plus `extra`: the Claude files of a plan; a dotfiles file that both
+    ~/.claude/CLAUDE.md and AGENTS.md link to is a Claude file), or named CLAUDE.md,
+    CLAUDE.local.md, settings.json or settings.local.json in a .claude folder."""
     real = os.path.realpath(path)
-    claude = os.path.realpath(os.path.join(home(), ".claude"))
-    if real == claude or real.startswith(claude + os.sep):
+    for folder in (os.path.join(home(), ".claude"), os.path.join(home(), ".claude", "hooks")):
+        claude = os.path.realpath(folder)
+        if real == claude or real.startswith(claude + os.sep):
+            return True
+    if any(real == os.path.realpath(f) for f in list(_claude_known_files()) + list(extra)):
         return True
     name = os.path.basename(real)
     if name in ("CLAUDE.md", "CLAUDE.local.md"):
@@ -1839,10 +1866,30 @@ def _oc_intersects(a: str, b: str) -> bool:
     return any(meet(x, y) for x in forms(a) for y in forms(b))
 
 
-def _oc_overlap(a: dict, b: dict) -> bool:
-    """True when items a and b can match the same call (action and resource overlap)."""
-    return (_oc_intersects(a.get("action", ""), b.get("action", ""))
-            and _oc_intersects(a.get("resource", ""), b.get("resource", "")))
+_OC_PATH_ACTIONS = ("external_directory", "read", "edit")
+
+
+def _oc_ignores_case(action: str, platform=None) -> bool:
+    """OpenCode ignores case for path actions on macOS and Windows and for every action on
+    Windows (S/core/src/permission/policy.ts ignoresCase). `action` may be a wildcard: it
+    ignores case when it can match a path action."""
+    platform = platform or sys.platform
+    if platform == "win32":
+        return True
+    return platform == "darwin" and any(_oc_intersects(action, a) for a in _OC_PATH_ACTIONS)
+
+
+def _oc_overlap(a: dict, b: dict, platform=None) -> bool:
+    """True when items a and b can match the same call (action and resource overlap). Paths
+    compare without case where OpenCode ignores it: allow ".ENV*" overlaps deny ".env*" on
+    macOS."""
+    act_a, act_b = a.get("action", ""), b.get("action", "")
+    if not _oc_intersects(act_a, act_b):
+        return False
+    res_a, res_b = a.get("resource", ""), b.get("resource", "")
+    if _oc_ignores_case(act_a, platform) or _oc_ignores_case(act_b, platform):
+        res_a, res_b = res_a.lower(), res_b.lower()
+    return _oc_intersects(res_a, res_b)
 
 
 def _oc_covered(items: list, want: dict) -> bool:
@@ -2321,7 +2368,8 @@ def apply(harness: str, scope: str = "all", project: str = "", previous=None,
     Code change (by_agent) is only planned: the agent makes it with the Edit or Write tool."""
     changes = plan(harness, scope, project, previous)
     if not dry_run:
-        _write_all([c for c in changes if not c.by_agent])
+        _write_all([c for c in changes if not c.by_agent],
+                   [c.path for c in changes if c.by_agent])
     return changes
 
 
@@ -2359,7 +2407,8 @@ def apply_installed(scope: str = "all", project: str = "", previous=None, dry_ru
         changes += _plan(renderer(name), scope, project, previous,
                          new_project_file=(name == current or name != "claude"))
     if not dry_run:
-        _write_all([c for c in changes if not c.by_agent])
+        _write_all([c for c in changes if not c.by_agent],
+                   [c.path for c in changes if c.by_agent])
     return harnesses, changes
 
 

@@ -988,6 +988,21 @@ class KiroGlobalTest(KiroBase):
             '  - capability: shell\n    match: ["npm publish*"]\n    effect: ask\n'))
         self.assertEqual(rules.apply("kiro", "global"), [])
 
+    def test_steering_that_shares_the_claude_md_target_is_never_written(self):
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# shared\n")
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        os.symlink(target, os.path.join(self.home, ".claude", "CLAUDE.md"))
+        os.makedirs(os.path.dirname(self.steering), exist_ok=True)
+        os.symlink(target, self.steering)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("kiro", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("sudo *", read(self.user_file()))         # other Kiro files still written
+
     def test_user_rules_kept_and_backup_next_to_file(self):
         old = "rules:\n  - capability: all\n    effect: allow\n"
         write(self.user_file(), old)
@@ -1892,6 +1907,24 @@ class OpenCodeTranslateTest(unittest.TestCase):
         self.assertEqual(added, [{"action": "read", "resource": ".env*", "effect": "deny"}])
         self.assertEqual(items[-1]["effect"], "deny")
 
+    def test_overlap_ignores_path_case_on_darwin_and_win32(self):
+        # External review (PR3): deny read .env* then allow read .ENV*: OpenCode ignores path
+        # case on macOS (policy.ts ignoresCase), so .env is readable. The deny is appended again.
+        deny = {"action": "read", "resource": ".env*", "effect": "deny"}
+        allow = {"action": "read", "resource": ".ENV*", "effect": "allow"}
+        for platform, want in (("darwin", True), ("win32", True), ("linux", False)):
+            with self.subTest(platform=platform):
+                self.assertEqual(rules._oc_overlap(deny, allow, platform), want)
+        shell = ({"action": "shell", "resource": "git push *"},
+                 {"action": "shell", "resource": "GIT PUSH *"})
+        self.assertFalse(rules._oc_overlap(*shell, platform="darwin"))
+        self.assertTrue(rules._oc_overlap(*shell, platform="win32"))
+        self.assertTrue(rules._oc_overlap({"action": "*", "resource": ".ENV"}, deny, "darwin"))
+        with mock.patch.object(rules.sys, "platform", "darwin"):
+            items = [dict(deny), dict(allow)]
+            self.assertEqual(rules._oc_add(items, [dict(deny)]), [deny])
+            self.assertEqual(items[-1], deny)
+
 
 class OpenCodeJsoncTest(unittest.TestCase):
     item = {"action": "shell", "resource": "sudo *", "effect": "deny"}
@@ -2141,6 +2174,37 @@ class OpenCodeGlobalTest(OpenCodeBase):
         self.assertTrue(os.path.islink(self.agents))
         self.assertIn("- Rule one.\n", read(self.own))
         self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_shared_symlink_target_with_claude_md_is_never_written(self):
+        # External review (PR3): ~/.claude/CLAUDE.md and AGENTS.md both link to
+        # ~/dotfiles/AGENTS.md. A write to AGENTS.md would change the Claude instructions.
+        target = os.path.join(self.home, "dotfiles", "AGENTS.md")
+        write(target, "# shared\n")
+        os.makedirs(os.path.join(self.home, ".claude"), exist_ok=True)
+        os.symlink(target, os.path.join(self.home, ".claude", "CLAUDE.md"))
+        os.makedirs(self.oc, exist_ok=True)
+        os.symlink(target, self.agents)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            rules.apply("opencode", "global")
+        self.assertIn("Claude file", err.getvalue())
+        self.assertEqual(read(target), "# shared\n")
+        self.assertIn("- Rule one.\n", read(self.own))
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
+
+    def test_python_write_to_a_claude_target_of_the_plan_stops_the_run(self):
+        # A planned Claude file (by_agent) and a Python change with the same real file: no write.
+        target = os.path.join(self.home, "dotfiles", "x.md")
+        write(target, "x\n")
+        link = os.path.join(self.home, "elsewhere", "y.md")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(target, link)
+        change = rules.Change(link, b"x\n", b"y\n", None)
+        with self.assertRaises(rules.RulesError):
+            rules._write_all([change], [target])
+        self.assertEqual(read(target), "x\n")
+        rules._write_all([change])                     # not a Claude file: written
+        self.assertEqual(read(target), "y\n")
 
     def test_agents_md_link_to_a_dotfiles_file_is_written_through(self):
         target = os.path.join(self.home, "dotfiles", "AGENTS.md")
