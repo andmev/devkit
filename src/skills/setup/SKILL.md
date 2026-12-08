@@ -1,11 +1,11 @@
 ---
 name: setup
-{{if:claude}}
+# {{if:claude}}
 description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to the project's .claude/settings.local.json. Writes nothing else into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
-{{end}}
-{{if:kiro}}
+# {{end}}
+# {{if:kiro}}
 description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to Kiro CLI's per-workspace permissions file ~/.kiro/workspace-roots/<hash>/permissions.yaml, outside the repository. Writes nothing into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
-{{end}}
+# {{end}}
 ---
 
 # Setup: one question, a preset, a store folder outside the repository

@@ -6,6 +6,7 @@ plus harness-only files from adapters/<harness>/ (see ADAPTERS).
 Placeholders {{name}} or {{name:arg}} are replaced with the text from harness/<h>.toml.
 Harness blocks: a line {{if:kiro}} (or {{if:claude,kiro}}) up to a line {{end}} goes only into
 the named harnesses; the two marker lines go into no output. No nesting.
+A marker line may start with "# " (# {{if:kiro}}, # {{end}}) so that frontmatter stays valid YAML.
 Needs Python 3.11+ (tomllib). Standard library only.
 """
 import argparse
@@ -43,8 +44,8 @@ ADAPTERS = {
 # Dev-only source folders that never go into an output
 EXCLUDED = ("core/hooks/tests",)
 PLACEHOLDER = re.compile(r"\{\{([a-z_]+)(?::([a-z0-9-]+))?\}\}")
-BLOCK_OPEN = re.compile(r"^[ \t]*\{\{if:([a-z]+(?:,[a-z]+)*)\}\}[ \t]*$")
-BLOCK_END = re.compile(r"^[ \t]*\{\{end\}\}[ \t]*$")
+BLOCK_OPEN = re.compile(r"^[ \t]*(?:#[ \t]*)?\{\{if:([a-z]+(?:,[a-z]+)*)\}\}[ \t]*$")
+BLOCK_END = re.compile(r"^[ \t]*(?:#[ \t]*)?\{\{end\}\}[ \t]*$")
 BLOCK_ANY = re.compile(r"\{\{(if:[a-z,]*|end)\}\}")
 IGNORED = {"__pycache__", ".DS_Store"}
 # Source files that never go into an output: dot-folders and dot-files (.pytest_cache,

@@ -109,6 +109,16 @@ class HarnessBlockTests(BuildCase):
         self.assertTrue(self.read("skills/demo/SKILL.md").startswith("---\nname: demo\ndescription: C\n---\n"))
         self.assertIn("description: K\n", self.read("skills/demo/SKILL.md", "kiro"))
 
+    def test_comment_markers_keep_frontmatter_yaml(self):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\n# {{if:claude}}\ndescription: C\n# {{end}}\n#{{if:kiro}}\n"
+                     "description: K\n  # {{end}}\n---\nbody\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertTrue(self.read("skills/demo/SKILL.md").startswith("---\nname: demo\ndescription: C\n---\n"))
+        kiro = self.read("skills/demo/SKILL.md", "kiro")
+        self.assertIn("description: K\n", kiro)
+        self.assertNotIn("{{", kiro)
+
     def test_blocks_alone_add_no_header(self):
         p = self.root / "src/references/note.md"
         p.parent.mkdir(parents=True, exist_ok=True)
