@@ -65,6 +65,55 @@ class SessionGuideTest(unittest.TestCase):
         self.assertIn("Stack layers and domain skills:", out)    # long rules never cut the guide
         self.assertIn("[Cut here. Read the full file: %s]" % os.path.join(self.folder, "rules.md"), out)
 
+    def run_kiro(self, d, sid="sess_1"):
+        with mock.patch.object(session_guide.sys, "argv", ["session_guide.py", "--harness", "kiro"]):
+            return self.run_main(io.StringIO(json.dumps({"cwd": d, "session_id": sid})))
+
+    def test_kiro_guide_short_and_critical_lines_first(self):
+        # Kiro CLI 3.6+ cuts hook output above 3,000 characters
+        # (https://kiro.dev/docs/hooks/types/ "Long Hook output").
+        rules_path = None
+        for rules in (None, "".join("- 2026-12-08: lesson number %d, keep it.\n" % i for i in range(20))):
+            d = self.project(rules=rules)
+            rules_path = os.path.join(self.folder, "rules.md")
+            out = self.run_kiro(d)
+            self.assertLessEqual(len(out), 2800)
+            lines = out.splitlines()
+            self.assertEqual(lines[0], "devkit project folder: %s" % self.folder)
+            self.assertEqual(lines[1], "devkit session id: sess_1")
+            self.assertIn(os.path.join(session_guide.PLUGIN_ROOT, "references", "routing.md"), out)
+            self.assertTrue(os.path.isabs(session_guide.GUIDE))
+            self.assertNotIn("Stack layers and domain skills:", out)       # long text by path only
+            if rules:
+                head = "## Project rules (from %s)" % rules_path
+                self.assertIn(head, out)
+                self.assertIn("lesson number 19, keep it.", out)
+                self.assertLess(out.index(head), out.index("routing.md"))   # rules before the pointer
+            else:
+                self.assertNotIn("Project rules", out)
+
+    def test_kiro_long_rules_cut_with_pointer(self):
+        d = self.project(rules="- 2026-12-08: lesson\n" * 2000)
+        out = self.run_kiro(d)
+        self.assertLessEqual(len(out), 2800)
+        self.assertTrue(out.startswith("devkit project folder: %s\n" % self.folder))
+        self.assertIn("[Cut here. Read the full file: %s]" % os.path.join(self.folder, "rules.md"), out)
+        self.assertIn(os.path.join(session_guide.PLUGIN_ROOT, "references", "routing.md"), out)
+
+    def test_kiro_without_session_id(self):
+        d = self.project()
+        with mock.patch.object(session_guide.sys, "argv", ["session_guide.py", "--harness", "kiro"]):
+            out = self.run_main(io.StringIO(json.dumps({"cwd": d})))
+        self.assertTrue(out.startswith("devkit project folder: %s\n" % self.folder))
+        self.assertNotIn("session id", out)
+
+    def test_opencode_keeps_full_guide(self):
+        d = self.project()
+        with mock.patch.object(session_guide.sys, "argv", ["session_guide.py", "--harness", "opencode"]):
+            out = self.run_main(io.StringIO(json.dumps({"cwd": d, "session_id": "s"})))
+        self.assertTrue(out.startswith("# devkit routing guide"))
+        self.assertIn("Stack layers and domain skills:", out)
+
     def test_nothing_without_project_md(self):
         d = self.project(active=False)
         write(os.path.join(d, "AGENTS.md"), "# p\n\n## devkit\n")    # repository files do not count
