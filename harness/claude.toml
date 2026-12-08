@@ -1,0 +1,16 @@
+# Claude Code: placeholder -> exact native text. Read by tools/build.py.
+[placeholders]
+ask = "AskUserQuestion"
+todo = "TaskCreate"
+todo_update = "TaskUpdate"
+worktree = "EnterWorktree"
+devkit_root = "${CLAUDE_PLUGIN_ROOT}"
+agent_tool = "Agent tool"
+subagent_param = "subagent_type"
+worker = "general-purpose"
+
+[placeholders.subagent]   # {{subagent:plan-review}}
+template = "Task tool with subagent_type={arg}"
+
+[placeholders.skill]      # {{skill:exec}}: how the user calls a skill
+template = "/devkit:{arg}"

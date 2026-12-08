@@ -170,5 +170,41 @@ class CheckTests(BuildCase):
         self.assertIn("reviewer.md:1", r.stderr)
 
 
+class AdapterTests(BuildCase):
+    """Harness-only files (adapters/<h>/) and dev-only files (core/hooks/tests)."""
+
+    def setUp(self):
+        super().setUp()
+        files = {
+            "adapters/claude/plugin.json": '{"name": "devkit"}\n',
+            "adapters/claude/hooks.json": '{"hooks": {}}\n',
+            "core/hooks/lib.py": "x = 1\n",
+            "core/hooks/tests/test_lib.py": "import lib\n",
+        }
+        for rel, text in files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def test_claude_adapters_mapped(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(self.read(".claude-plugin/plugin.json"), '{"name": "devkit"}\n')
+        self.assertEqual(self.read("hooks/hooks.json"), '{"hooks": {}}\n')
+
+    def test_adapters_only_for_their_harness(self):
+        build.build(self.root, ["kiro"])
+        self.assertFalse((self.out("kiro") / ".claude-plugin").exists())
+        self.assertFalse((self.out("kiro") / "hooks/hooks.json").exists())
+
+    def test_hook_tests_not_in_output(self):
+        build.build(self.root, ["claude"])
+        self.assertTrue((self.out() / "hooks/lib.py").is_file())
+        self.assertFalse((self.out() / "hooks/tests").exists())
+
+    def test_check_clean_with_adapters(self):
+        build.build(self.root, ["claude"])
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
