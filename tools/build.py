@@ -8,6 +8,7 @@ Needs Python 3.11+ (tomllib). Standard library only.
 """
 import argparse
 import os
+import shutil
 import re
 import sys
 from pathlib import Path
@@ -198,6 +199,10 @@ def build(root, harnesses):
         for rel, (raw, exe) in expected.items():
             target = out_root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_dir() and not target.is_symlink():
+                # An output path that must be a file is a directory. build owns out_root,
+                # so remove the whole tree, ignored junk included (.DS_Store, __pycache__).
+                shutil.rmtree(target)
             if not target.exists() or target.read_bytes() != raw:
                 target.write_bytes(raw)
             mode = target.stat().st_mode

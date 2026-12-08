@@ -159,6 +159,18 @@ class CheckTests(BuildCase):
         self.assertTrue(target.is_file())
         self.assertEqual(build.check(self.root, ["claude"]), [])
 
+    def test_build_replaces_output_dir_with_ignored_junk(self):
+        build.build(self.root, ["claude"])
+        target = self.out() / "skills/demo/plain.txt"
+        target.unlink()
+        target.mkdir()
+        (target / ".DS_Store").write_text("x\n")
+        (target / "__pycache__").mkdir()
+        (target / "__pycache__/m.pyc").write_bytes(b"x")
+        build.build(self.root, ["claude"])
+        self.assertTrue(target.is_file())
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
     def test_build_replaces_output_file_with_dir(self):
         build.build(self.root, ["claude"])
         stale = self.out() / "skills/demo/sub"
