@@ -8,19 +8,19 @@ You are a stats-summary agent for a {{skill:exec}} run that just finished. Read 
 
 ## Find the session log
 
+Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/hooks/sessions.py"`; it prints JSON lines.
+
 1. Run `pwd` to get the cwd.
-2. Encode the path for the projects directory: replace each `/` with `-` and prefix with `-`. Example: `/private/tmp/foo` → `-private-tmp-foo`.
-3. Find the current session's main log: list `~/.claude/projects/<encoded>/*.jsonl` and pick the newest by mtime — that's THIS session's main log.
-4. Derive the session id from the filename (`<session-id>.jsonl`). Subagent logs live at `~/.claude/projects/<encoded>/<session-id>/subagents/*.jsonl` paired with `*.meta.json`.
+2. Run `S show --harness {{harness_id}} --cwd <cwd> --latest --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
+3. Run `S subagents --harness {{harness_id}} --cwd <cwd> --latest`. It prints one record per subagent.
 
 ## Aggregate per-subagent metrics
 
-For each `agent-*.meta.json` + `agent-*.jsonl` pair in the subagents directory:
+For each subagent record:
 
-- Read the meta file for `agentType` and `description`.
-- Use the meta file's mtime as the spawn timestamp (close approximation; the file is created when the subagent is spawned).
-- Read the LAST event in the corresponding `.jsonl` for finish time and final `usage` block.
-- The usage block contains `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. Sum them per-subagent for a "tokens used" approximation. Count tool_use events in the jsonl for `tool_uses`.
+- `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
+- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+- `tool_uses` is the number of tool calls.
 
 Group subagents by phase using the `description` field:
 - "Execute task" / "Execute Task" → Task loop
@@ -29,7 +29,7 @@ Group subagents by phase using the `description` field:
 - "Fixer - external review", "Fixer - codex", "Codex fixer" → External review fixer
 - "CI fix" → CI fix
 
-A phase's parallel execution detection: if all agents within a phase have meta mtimes within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
+A phase's parallel execution detection: if all agents within a phase have `started` times within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
 
 ## Read the progress file
 

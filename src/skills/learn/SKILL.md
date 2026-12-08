@@ -197,7 +197,11 @@ that it does not happen again.
   `YYYY-MM-DDTHH:MM:SS`), `cwd` (project folder), `p` (probability), `prompt` (redacted text),
   `strength` (`mild` | `medium` | `strong`). A record without `strength` is `medium`.
 - `~/.claude/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
-- The current conversation, and the session transcripts in `~/.claude/projects/<project>/*.jsonl`.
+- The current conversation, and the session transcripts of the project. Read them only through
+  the session reader (it knows where the harness keeps its logs): `S` is
+  `python3 "{{devkit_root}}/hooks/sessions.py"`; `S list --harness {{harness_id}} --cwd <cwd>` lists the sessions
+  (newest first), and `S show --harness {{harness_id}} --file <path> --prompts-only` prints the prompts of one
+  session as JSON.
 
 The record id is `<ts>-<first 12 hex chars of sha256(prompt)>`. This command prints the unhandled
 records with their id and strength:
@@ -229,7 +233,7 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
 1. **Find the mistake.** For each record, find what the agent did just before the prompt. If the
    record is from this session, use the conversation. Else search the transcripts of the project
-   (the folder name is `cwd` with `/` and `.` changed to `-`) for a short part of the prompt, and
+   (`S list`, then `S show --file <path>`) for a short part of the prompt, and
    read the agent's actions before it. Write the cause in one short sentence, in your own words.
    If the record is not about the agent (for example, the user is angry at a slow CI or a third-party
    tool), the action is `none`.

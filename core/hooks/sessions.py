@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""One reader for the session logs of every harness.
+
+Skills (learn, the exec stats prompt) must not know where a harness keeps its logs or how a
+log line looks. They call this script and get one common record.
+
+Logs that it reads (read only; it never writes):
+- claude: `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<encoded cwd>/<session>.jsonl`; subagent logs in
+  `<session>/subagents/agent-*.jsonl` with `agent-*.meta.json` (`agentType`, `description`).
+  Usage: token counts of the assistant messages (each API message once).
+- kiro: `<KIRO_HOME or ~/.kiro>/sessions/<sha256(cwd)[:16]>/sess_<id>/messages.jsonl`; subagent logs
+  in `sub-executions/<id>.jsonl`. Line: `{"id","timestamp","payload":{"type":...}}`.
+  Usage: credits from `usage_summary` (Kiro has no token counts).
+
+Common record (a harness or a log without usage data gives `"usage": null`, not an error):
+    {"harness", "session_id", "path", "cwd", "started", "ended",
+     "prompts": [{"ts", "text"}], "actions": [{"ts", "tool", "input"}], "tool_uses": N,
+     "usage": null
+              | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                 "output_tokens", "total_tokens"}          (claude)
+              | {"credits", "unit": "credit"}               (kiro)}
+A subagent record has the same keys plus `agent_type` and `description`.
+
+CLI (skills run python3 "<devkit root>/hooks/sessions.py" <command>); output is JSON lines:
+    list      --harness H [--cwd DIR] [--limit N]    sessions of a project, newest first
+    show      --harness H (--latest [--cwd DIR] | --file PATH) [--prompts-only] [--max-chars N]
+    subagents --harness H (--latest [--cwd DIR] | --file PATH)   one line per subagent
+`--cwd` defaults to the current folder. Exit 0: done. Exit 1: no session or file not readable.
+Exit 2: bad arguments.
+
+Python 3.9, standard library only.
+"""
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import sys
+
+HARNESSES = ("claude", "kiro")
+MAX_CHARS = 2000
+ACTION_CHARS = 300
+
+
+def _check(harness):
+    if harness not in HARNESSES:
+        raise ValueError("unknown harness: %r (known: %s)" % (harness, ", ".join(HARNESSES)))
+
+
+def claude_home():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+
+
+def kiro_home():
+    return os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro")
+
+
+def _cut(text, limit):
+    text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _lines(path):
+    """Yield the JSON objects of a JSONL file. A line that is not valid JSON is skipped."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                yield obj
+
+
+def _record(harness, path, session_id):
+    return {"harness": harness, "session_id": session_id, "path": path, "cwd": None,
+            "started": None, "ended": None, "prompts": [], "actions": [], "tool_uses": 0,
+            "usage": None}
+
+
+def _stamp(rec, ts):
+    if isinstance(ts, str) and ts:
+        rec["started"] = rec["started"] or ts
+        rec["ended"] = ts
+
+
+# ---------------------------------------------------------------- claude
+
+CLAUDE_USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens",
+                     "cache_read_input_tokens", "output_tokens")
+
+
+def _claude_prompt_text(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return None
+        parts = [b.get("text", "") for b in content
+                 if isinstance(b, dict) and b.get("type") == "text"]
+        return "\n".join(p for p in parts if p) or None
+    return None
+
+
+def _read_claude(path, max_chars, session_id=None):
+    rec = _record("claude", path, session_id or os.path.basename(path)[:-len(".jsonl")])
+    usage_by_message = {}
+    for obj in _lines(path):
+        _stamp(rec, obj.get("timestamp"))
+        rec["cwd"] = rec["cwd"] or obj.get("cwd")
+        kind = obj.get("type")
+        message = obj.get("message")
+        if kind == "user" and not obj.get("isMeta"):
+            text = _claude_prompt_text(message)
+            if text:
+                rec["prompts"].append({"ts": obj.get("timestamp"), "text": _cut(text, max_chars)})
+        elif kind == "assistant" and isinstance(message, dict):
+            for block in message.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    rec["tool_uses"] += 1
+                    rec["actions"].append({"ts": obj.get("timestamp"), "tool": block.get("name"),
+                                           "input": _cut(block.get("input", {}), ACTION_CHARS)})
+            usage = message.get("usage")
+            if isinstance(usage, dict):
+                usage_by_message[message.get("id") or obj.get("uuid") or len(usage_by_message)] = usage
+    if usage_by_message:
+        total = {k: 0 for k in CLAUDE_USAGE_KEYS}
+        for usage in usage_by_message.values():
+            for k in CLAUDE_USAGE_KEYS:
+                value = usage.get(k)
+                total[k] += value if isinstance(value, int) else 0
+        total["total_tokens"] = sum(total.values())
+        rec["usage"] = total
+    return rec
+
+
+def _claude_subagents(path, max_chars):
+    folder = os.path.join(path[:-len(".jsonl")], "subagents")
+    out = []
+    for log in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
+        rec = _read_claude(log, max_chars)
+        meta = {}
+        try:
+            with open(log[:-len(".jsonl")] + ".meta.json", encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            pass
+        rec["agent_type"] = meta.get("agentType")
+        rec["description"] = meta.get("description")
+        out.append(rec)
+    return out
+
+
+def _claude_dirs(cwd):
+    root = os.path.join(claude_home(), "projects")
+    if cwd is None:
+        return sorted(glob.glob(os.path.join(root, "*")))
+    names = [re.sub(r"[^A-Za-z0-9]", "-", cwd), "-" + cwd.strip("/").replace("/", "-")]
+    return [os.path.join(root, n) for n in dict.fromkeys(names) if os.path.isdir(os.path.join(root, n))][:1]
+
+
+def _find_claude(cwd):
+    paths = []
+    for d in _claude_dirs(cwd):
+        paths += glob.glob(os.path.join(d, "*.jsonl"))
+    return paths, lambda p: os.path.basename(p)[:-len(".jsonl")]
+
+
+# ---------------------------------------------------------------- kiro
+
+def _kiro_usage(credits):
+    return {"credits": round(credits, 6), "unit": "credit"}
+
+
+def _read_kiro(path, max_chars, session_id=None):
+    rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
+    credits, has_usage = 0.0, False
+    for obj in _lines(path):
+        _stamp(rec, obj.get("timestamp"))
+        payload = obj.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        kind = payload.get("type")
+        if kind == "user" and isinstance(payload.get("content"), str):
+            rec["prompts"].append({"ts": obj.get("timestamp"),
+                                   "text": _cut(payload["content"], max_chars)})
+        elif kind == "tool_call":
+            rec["tool_uses"] += 1
+            rec["actions"].append({"ts": obj.get("timestamp"), "tool": payload.get("toolName"),
+                                   "input": _cut(payload.get("args", {}), ACTION_CHARS)})
+        elif kind == "usage_summary":
+            for turn in payload.get("promptTurnSummaries") or []:
+                value = turn.get("usage") if isinstance(turn, dict) else None
+                if isinstance(value, (int, float)):
+                    credits += value
+                    has_usage = True
+    if has_usage:
+        rec["usage"] = _kiro_usage(credits)
+    return rec
+
+
+def _kiro_subagents(path, max_chars):
+    out = []
+    for log in sorted(glob.glob(os.path.join(os.path.dirname(path), "sub-executions", "*.jsonl"))):
+        rec = _read_kiro(log, max_chars, session_id=os.path.basename(log)[:-len(".jsonl")])
+        rec["agent_type"] = None
+        rec["description"] = rec["prompts"][0]["text"][:120] if rec["prompts"] else None
+        out.append(rec)
+    return out
+
+
+def _find_kiro(cwd):
+    root = os.path.join(kiro_home(), "sessions")
+    folders = ([os.path.join(root, hashlib.sha256(cwd.encode("utf-8")).hexdigest()[:16])]
+               if cwd is not None else glob.glob(os.path.join(root, "*")))
+    paths = []
+    for d in folders:
+        paths += glob.glob(os.path.join(d, "sess_*", "messages.jsonl"))
+    return paths, lambda p: os.path.basename(os.path.dirname(p))
+
+
+# ---------------------------------------------------------------- public API
+
+def find_sessions(harness, cwd=None):
+    """Sessions of a project (all projects if cwd is None): [{session_id, path, mtime}],
+    newest first."""
+    _check(harness)
+    paths, ident = (_find_claude if harness == "claude" else _find_kiro)(cwd)
+    rows = []
+    for p in paths:
+        try:
+            rows.append({"session_id": ident(p), "path": p, "mtime": os.path.getmtime(p)})
+        except OSError:
+            continue
+    return sorted(rows, key=lambda r: r["mtime"], reverse=True)
+
+
+def read_session(harness, path, max_chars=MAX_CHARS):
+    """The common record of one session log. Raises OSError if the file cannot be read."""
+    _check(harness)
+    return (_read_claude if harness == "claude" else _read_kiro)(path, max_chars)
+
+
+def read_subagents(harness, path, max_chars=MAX_CHARS):
+    """The common records of the subagent logs that belong to a session log."""
+    _check(harness)
+    return (_claude_subagents if harness == "claude" else _kiro_subagents)(path, max_chars)
+
+
+# ---------------------------------------------------------------- CLI
+
+def _emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+
+def _resolve(args):
+    """The session log path from --file or --latest. None (and a message) if not found."""
+    if args.file:
+        return args.file
+    found = find_sessions(args.harness, args.cwd)
+    if not found:
+        sys.stderr.write("no %s session found for %s\n" % (args.harness, args.cwd))
+        return None
+    return found[0]["path"]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="sessions.py", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("list", "show", "subagents"):
+        p = sub.add_parser(name)
+        p.add_argument("--harness", required=True, choices=HARNESSES)
+        p.add_argument("--cwd", default=os.getcwd())
+        if name == "list":
+            p.add_argument("--limit", type=int, default=20)
+        else:
+            group = p.add_mutually_exclusive_group(required=True)
+            group.add_argument("--latest", action="store_true")
+            group.add_argument("--file")
+            p.add_argument("--max-chars", type=int, default=MAX_CHARS)
+        if name == "show":
+            p.add_argument("--prompts-only", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.command == "list":
+        for row in find_sessions(args.harness, args.cwd)[:args.limit]:
+            _emit(row)
+        return 0
+    path = _resolve(args)
+    if path is None:
+        return 1
+    try:
+        if args.command == "show":
+            rec = read_session(args.harness, path, args.max_chars)
+            if args.prompts_only:
+                rec = {k: rec[k] for k in ("harness", "session_id", "path", "cwd", "started",
+                                           "ended", "prompts", "usage")}
+            _emit(rec)
+        else:
+            for rec in read_subagents(args.harness, path, args.max_chars):
+                _emit(rec)
+    except OSError as exc:
+        sys.stderr.write("cannot read %s: %s\n" % (path, exc))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

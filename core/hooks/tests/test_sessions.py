@@ -1,0 +1,223 @@
+"""Tests for sessions.py: one reader for the session logs of every harness.
+
+The fixtures in fixtures/sessions are small synthetic files in the real formats (Claude
+JSONL, Kiro V3 messages.jsonl). No test reads the real ~/.claude or ~/.kiro: every test uses
+temporary CLAUDE_CONFIG_DIR and KIRO_HOME folders.
+"""
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+from _util import HOOKS
+import sessions
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sessions")
+CWD = "/work/proj"
+SCRIPT = os.path.join(HOOKS, "sessions.py")
+
+
+def kiro_hash(path):
+    return hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="devkit-sessions-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.claude = os.path.join(self.tmp, "claude")
+        self.kiro = os.path.join(self.tmp, "kiro")
+        shutil.copytree(os.path.join(FIX, "claude"), os.path.join(self.claude, "projects"))
+        ws = os.path.join(self.kiro, "sessions", kiro_hash(CWD))
+        os.makedirs(ws)
+        for name in ("sess_abc", "sess_nousage"):
+            shutil.copytree(os.path.join(FIX, "kiro", name), os.path.join(ws, name))
+        # sess_abc is the newest session of the workspace
+        os.utime(os.path.join(ws, "sess_nousage", "messages.jsonl"), (1000, 1000))
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.claude, "KIRO_HOME": self.kiro})
+        env.start()
+        self.addCleanup(env.stop)
+        self.cpath = os.path.join(self.claude, "projects", "-work-proj", "sess-1.jsonl")
+        self.kpath = os.path.join(ws, "sess_abc", "messages.jsonl")
+
+
+class ClaudeReader(Base):
+    def test_common_record(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual(r["harness"], "claude")
+        self.assertEqual(r["session_id"], "sess-1")
+        self.assertEqual(r["cwd"], CWD)
+        self.assertEqual(r["started"], "2026-01-01T10:00:00.000Z")
+        self.assertEqual(r["ended"], "2026-01-01T10:05:00.000Z")
+
+    def test_prompts_skip_meta_and_tool_results(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual([p["text"] for p in r["prompts"]], ["first prompt", "second prompt"])
+        self.assertEqual(r["prompts"][0]["ts"], "2026-01-01T10:00:00.000Z")
+
+    def test_actions(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual(len(r["actions"]), 1)
+        self.assertEqual(r["actions"][0]["tool"], "Bash")
+        self.assertIn("echo hi", r["actions"][0]["input"])
+        self.assertEqual(r["tool_uses"], 1)
+
+    def test_usage_counts_each_api_message_once(self):
+        u = sessions.read_session("claude", self.cpath)["usage"]
+        self.assertEqual(u["input_tokens"], 5)
+        self.assertEqual(u["cache_creation_input_tokens"], 100)
+        self.assertEqual(u["cache_read_input_tokens"], 200)
+        self.assertEqual(u["output_tokens"], 30)
+        self.assertEqual(u["total_tokens"], 335)
+
+    def test_bad_line_is_skipped(self):
+        self.assertEqual(len(sessions.read_session("claude", self.cpath)["prompts"]), 2)
+
+    def test_find_by_cwd_newest_first(self):
+        found = sessions.find_sessions("claude", CWD)
+        self.assertEqual([f["session_id"] for f in found], ["sess-1"])
+        self.assertEqual(found[0]["path"], self.cpath)
+
+    def test_find_other_cwd_is_empty(self):
+        self.assertEqual(sessions.find_sessions("claude", "/other"), [])
+
+    def test_subagents(self):
+        subs = sessions.read_subagents("claude", self.cpath)
+        self.assertEqual(len(subs), 1)
+        s = subs[0]
+        self.assertEqual(s["agent_type"], "general-purpose")
+        self.assertEqual(s["description"], "Execute task 1")
+        self.assertEqual(s["started"], "2026-01-01T10:01:00.000Z")
+        self.assertEqual(s["ended"], "2026-01-01T10:01:09.000Z")
+        self.assertEqual(s["tool_uses"], 1)
+        self.assertEqual(s["usage"]["total_tokens"], 2 + 10 + 50 + 12)
+
+    def test_no_assistant_records_gives_null_usage(self):
+        p = os.path.join(self.tmp, "x.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": CWD, "timestamp": "t",
+                                "message": {"content": "hi"}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertIsNone(r["usage"])
+        self.assertEqual(len(r["prompts"]), 1)
+
+
+class KiroReader(Base):
+    def test_common_record(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual(r["harness"], "kiro")
+        self.assertEqual(r["session_id"], "sess_abc")
+        self.assertEqual(r["started"], "2026-01-01T10:00:00.000Z")
+        self.assertEqual(r["ended"], "2026-01-01T10:01:05.000Z")
+
+    def test_prompts_and_actions(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual([p["text"] for p in r["prompts"]], ["kiro prompt", "second kiro prompt"])
+        self.assertEqual(r["actions"][0]["tool"], "execute_bash")
+        self.assertIn("echo hi", r["actions"][0]["input"])
+        self.assertEqual(r["tool_uses"], 1)
+
+    def test_usage_in_credits(self):
+        u = sessions.read_session("kiro", self.kpath)["usage"]
+        self.assertEqual(u, {"credits": 0.75, "unit": "credit"})
+
+    def test_no_usage_summary_gives_null_usage_not_error(self):
+        p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
+        r = sessions.read_session("kiro", os.path.normpath(p))
+        self.assertIsNone(r["usage"])
+        self.assertEqual(r["prompts"][0]["text"], "no usage prompt")
+
+    def test_find_by_cwd_newest_first(self):
+        found = sessions.find_sessions("kiro", CWD)
+        self.assertEqual([f["session_id"] for f in found], ["sess_abc", "sess_nousage"])
+
+    def test_subagents_from_sub_executions(self):
+        subs = sessions.read_subagents("kiro", self.kpath)
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["session_id"], "x1")
+        self.assertEqual(subs[0]["usage"], {"credits": 0.1, "unit": "credit"})
+        self.assertEqual(subs[0]["tool_uses"], 1)
+
+    def test_session_without_sub_executions(self):
+        p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
+        self.assertEqual(sessions.read_subagents("kiro", os.path.normpath(p)), [])
+
+
+class General(Base):
+    def test_unknown_harness(self):
+        with self.assertRaises(ValueError):
+            sessions.find_sessions("nope", CWD)
+        with self.assertRaises(ValueError):
+            sessions.read_session("nope", self.cpath)
+
+    def test_missing_file_is_an_error_for_the_caller(self):
+        with self.assertRaises(OSError):
+            sessions.read_session("claude", os.path.join(self.tmp, "none.jsonl"))
+
+    def test_long_text_is_cut(self):
+        p = os.path.join(self.tmp, "long.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "t",
+                                "message": {"content": "x" * 5000}}) + "\n")
+        r = sessions.read_session("claude", p, max_chars=100)
+        self.assertLessEqual(len(r["prompts"][0]["text"]), 101)
+
+
+class Cli(Base):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = sessions.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_list(self):
+        code, out, _ = self.run_cli("list", "--harness", "kiro", "--cwd", CWD)
+        self.assertEqual(code, 0)
+        rows = [json.loads(x) for x in out.splitlines()]
+        self.assertEqual(rows[0]["session_id"], "sess_abc")
+
+    def test_show_latest(self):
+        code, out, _ = self.run_cli("show", "--harness", "claude", "--cwd", CWD, "--latest")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_id"], "sess-1")
+
+    def test_show_file_and_prompts_only(self):
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--file", self.kpath,
+                                    "--prompts-only")
+        rec = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertNotIn("actions", rec)
+        self.assertEqual(len(rec["prompts"]), 2)
+
+    def test_subagents_command(self):
+        code, out, _ = self.run_cli("subagents", "--harness", "claude", "--cwd", CWD, "--latest")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.splitlines()[0])["agent_type"], "general-purpose")
+
+    def test_no_session_exits_1(self):
+        code, out, err = self.run_cli("show", "--harness", "claude", "--cwd", "/other", "--latest")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertTrue(err)
+
+    def test_bad_harness_exits_2(self):
+        with self.assertRaises(SystemExit) as cm, redirect_stderr(io.StringIO()):
+            sessions.main(["list", "--harness", "nope", "--cwd", CWD])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_script_runs_with_python3(self):
+        r = subprocess.run([sys.executable, SCRIPT, "list", "--harness", "claude", "--cwd", CWD],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.splitlines()[0])["session_id"], "sess-1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,6 +8,7 @@ devkit_root = "${CLAUDE_PLUGIN_ROOT}"
 agent_tool = "Agent tool"
 subagent_param = "subagent_type"
 worker = "general-purpose"
+harness_id = "claude"
 
 [placeholders.subagent]   # {{subagent:plan-review}}
 template = "Task tool with subagent_type={arg}"
