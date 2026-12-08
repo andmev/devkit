@@ -292,6 +292,15 @@ function gitdirOf(top) {
   }
 }
 
+/** True when the .git entry of `top` is a file (a worktree or submodule link), not a folder. */
+function isGitFile(top) {
+  try {
+    return statSync(join(top, ".git")).isFile()
+  } catch {
+    return false
+  }
+}
+
 /** The roots of the git worktree that holds `dir`: {top, main} (realpaths; main is the main
  * checkout, the parent of --git-common-dir, as devkitlib.main_worktree_root), or undefined when
  * `dir` is not in a git worktree. Throws when git cannot answer. */
@@ -304,7 +313,9 @@ export function gitWorktreeRoots(dir, git = "git") {
     timeout: GIT_TIMEOUT_MS,
     stdio: ["ignore", "pipe", "pipe"],
   })
-  if (r.status === 128 && /not a git repository/i.test(r.stderr ?? "")) return undefined
+  // "Not a git repository" means no project rules only for a .git folder. A .git file is a
+  // worktree link: a stale or missing git dir must not drop the rules (fail toward blocking).
+  if (r.status === 128 && /not a git repository/i.test(r.stderr ?? "") && !isGitFile(near)) return undefined
   if (r.error || r.status !== 0) throw new Error(String(r.error ?? (r.stderr || `exit ${r.status}`).trim()))
   const [top, common] = r.stdout.split("\n").map((l) => l.trim())
   if (!top || !common) throw new Error(`unexpected git output: ${JSON.stringify(r.stdout)}`)
@@ -322,8 +333,10 @@ export function worktreeProjects(projects, dirs, roots) {
   const keys = Object.keys(projects ?? {}).filter((k) => projects[k]?.permissions?.length)
   if (!keys.length) return projects
   let out = projects
-  for (const dir of dirs) {
-    const realDir = realish(dir)
+  // Each path is checked lexically and as its realpath: /wt/.env may link outside /wt, and
+  // the lexical /wt/.env is still a file of the worktree /wt.
+  const forms = dirs.flatMap((d) => [realish(d), join(realish(dirname(d)), basename(d)), d])
+  for (const realDir of new Set(forms)) {
     if (keys.some((k) => inside(realDir, k))) {
       // A nested worktree whose git dir is in <key>/.git is the key's own (exec Case B): the
       // key's rules already apply there. Any other nested .git entry is asked to git.

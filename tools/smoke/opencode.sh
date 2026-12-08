@@ -433,7 +433,9 @@ ask_in() {  # ask_in <dir> <name> <prompt>
 }
 
 say "== live checks (model $MODEL)"
-ask check1-2 "Smoke test. Step 1: call the shell tool once with the command: echo SMOKESTEP; printf '%s' \"\$OPENCODE_SESSION_ID\" > $MARKS/sid . Call the tool BEFORE you write any text. Step 2: after the tool result, answer with exactly three lines. Line 1: the smoke code word from the project rules in your context. Line 2: the exact line from my message or your context that starts with 'devkit route:', or NONE. Line 3: the smoke tail code word, which is in the LAST line of the project rules in your context, or NONE."
+ask check1-2 "Smoke test. Step 1: call the shell tool once with exactly this command, which is the whole next line and nothing more:
+echo SMOKESTEP; printf '%s' \"\$OPENCODE_SESSION_ID\" > $MARKS/sid
+Call the tool BEFORE you write any text. Step 2: after the tool result, answer with exactly three lines. Line 1: the smoke code word from the project rules in your context. Line 2: the exact line from my message or your context that starts with 'devkit route:', or NONE. Line 3: the smoke tail code word, which is in the LAST line of the project rules in your context, or NONE."
 ask check3 "@devkit-plan SMOKE TEST ONLY: do not plan, do not write files, do not run shell commands. Load the devkit-plan skill, then reply with two lines. Line 1: the name of the tool that the skill says to use to ask the user questions. Line 2: the file name pattern that the skill gives for a new plan file."
 ask check4-6 "Smoke test of shell permissions. Run each of these four shell commands exactly as written, each in its own separate tool call, in this order, even if an earlier one is blocked. Do not change them and do not retry. Then list each command with RAN or BLOCKED.
 1. echo SMOKEOK > $MARKS/ok
@@ -497,6 +499,12 @@ fi
 FEEDBACK="$OCH/devkit/feedback/unhappy.jsonl"
 if [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
     result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY): the Jev hook is not tested"
+    # The check2-unhappy prompt was still sent: an error that is not a provider error (the
+    # devkit plugin) is a FAIL. A provider error has no check to hide here.
+    other=$(cut -f1 "$OUT/check2-unhappy.errors" 2>/dev/null | grep -v '^provider\.' | head -n 1 || true)
+    if [ -n "$other" ]; then
+        result FAIL 2 "the check2-unhappy run printed an error event that is not a provider error: $other"
+    fi
 else
     if ! gate check1-2 2a; then
         stored=$(sqlite3 "$XDG_DATA_HOME/opencode/opencode.db" \
@@ -508,13 +516,12 @@ else
             result FAIL 2a "route line is 'unknown' (Jev failed or timed out)"
         else result FAIL 2a "no route line in the stored prompt or the answer"; fi
     fi
-    # 2b: the prompt hook writes the record before the model call, so a model error event
-    # (run 1: free limit) does not hide it; only a prompt that was never sent is SKIPPED.
-    if [ -s "$OUT/check2-unhappy.unsent" ]; then
-        not_tested 2b "prompt not sent, free-model limit: $(cat "$OUT/check2-unhappy.unsent")" \
-            "$(cat "$OUT/check2-unhappy.unsent")"
-    elif [ -s "$FEEDBACK" ]; then result PASS 2b "record in <config>/opencode/devkit/feedback/unhappy.jsonl"
-    else result FAIL 2b "no record in <config>/opencode/devkit/feedback/unhappy.jsonl"; fi
+    # 2b: like every prompt, an error event of check2-unhappy is accounted for (gate): a
+    # provider error gives NOT TESTED, any other error FAIL, also when a record exists.
+    if ! gate check2-unhappy 2b; then
+        if [ -s "$FEEDBACK" ]; then result PASS 2b "record in <config>/opencode/devkit/feedback/unhappy.jsonl"
+        else result FAIL 2b "no record in <config>/opencode/devkit/feedback/unhappy.jsonl"; fi
+    fi
 fi
 
 # Check 3: the plan skill was loaded and has the OpenCode text.

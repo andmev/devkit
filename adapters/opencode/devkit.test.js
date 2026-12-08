@@ -1437,6 +1437,52 @@ describe("project rules: a linked git worktree outside the project root", () => 
     assert.equal(await outcome(h, "shell", { command: "echo hi" }), false)
   })
 
+  test("a broken worktree link (stale gitdir) blocks while rules exist; no rules: no effect", async () => {
+    const { main, wt } = repoWithWorktree()
+    rmSync(join(main, ".git", "worktrees", "wt"), { recursive: true, force: true })
+    for (const directory of [wt, join(wt, "sub")]) {
+      const h = await setup({ directory, rules: rulesFor(main) })
+      assert.match(await outcome(h, "shell", { command: "echo hi" }), /git cannot read the worktree/, directory)
+      const read = { sessionID: "s1", action: "read", resources: [join(wt, "a.txt")], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](read)
+      assert.equal(read.effect, "deny", directory)
+    }
+    const other = await setup({ directory: tempDir(), rules: rulesFor(main) })
+    assert.match(await outcome(other, "read", { path: join(wt, ".env") }), /git cannot read the worktree/)
+    const none = await setup({ directory: wt, rules: { version: 1, projects: {}, guards: [] } })
+    assert.equal(await outcome(none, "shell", { command: "echo hi" }), false)
+  })
+
+  test("a .git file and git says 'not a git repository' (older git, stale link): blocked", async () => {
+    const { main, wt } = repoWithWorktree()
+    const fake = join(tempDir(), "git")
+    writeFileSync(fake, `#!/bin/sh\necho "fatal: not a git repository: ${join(main, ".git", "worktrees", "wt")}" >&2\nexit 128\n`)
+    chmodSync(fake, 0o755)
+    const h = await setup({ directory: wt, rules: rulesFor(main), git: fake })
+    assert.match(await outcome(h, "shell", { command: "echo hi" }), /git cannot read the worktree/)
+    // A .git folder that git does not accept is not a worktree link: no project rules.
+    const plain = tempDir()
+    mkdirSync(join(plain, ".git"))
+    const p = await setup({ directory: plain, rules: rulesFor(main), git: fake })
+    assert.equal(await outcome(p, "shell", { command: "echo SMOKEDENY1" }), false)
+  })
+
+  test("a symlink in an outside worktree that links outside it meets the worktree's rules", async () => {
+    const { main, wt } = repoWithWorktree()
+    const secret = join(tempDir(), "secret.txt")
+    writeFileSync(secret, "SECRET=1\n")
+    symlinkSync(secret, join(wt, ".env"))
+    for (const directory of [main, tempDir()]) {
+      const h = await setup({ directory, rules: rulesFor(main) })
+      const env = join(wt, ".env")
+      assert.match(await outcome(h, "read", { path: env }), /denies read .env$/, directory)
+      assert.match(await outcome(h, "edit", { path: env, oldString: "a", newString: "b" }), /denies edit .env$/, directory)
+      const read = { sessionID: "s1", action: "read", resources: [env], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](read)
+      assert.equal(read.effect, "deny", directory)
+    }
+  })
+
   test("a key for the worktree root with no permissions does not hide the main checkout's rules", async () => {
     const { main, wt } = repoWithWorktree()
     const rules = { version: 1, projects: { [main]: { permissions: PERMS }, [wt]: { permissions: [] } }, guards: [] }
