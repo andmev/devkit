@@ -21,9 +21,9 @@
 #                     (default github-copilot/claude-haiku-5.5).
 #   SMOKE_COPILOT=1   the same as --copilot. Use it when the free models hit their limit
 #                     (provider.free-limit). The run uses your Copilot subscription. The script
-#                     copies only the github-copilot entry of the real OpenCode auth.json into a
-#                     0600 auth.json in the scratch folder (removed after the run); the token is
-#                     never in the env, in a command line or in a log.
+#                     copies only the active github-copilot row of the credential table of the
+#                     real opencode.db (read-only) into the scratch opencode.db (removed after
+#                     the run); the token is never in the env, in a command line or in a log.
 #   SMOKE_PYTHON      python for install.py and rules.py (default: python3).
 #   SMOKE_TYPESAFE=1  the same as --send-typesafe-key.
 #   TYPESAFE_API_KEY  a personal secret, used only with --send-typesafe-key (check 2, the Jev
@@ -186,22 +186,28 @@ MARKS="$WORK/marks"
 OUT="$WORK/out"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" \
     "$DEVKIT_HOME/rules/guards" "$PROJ" "$MARKS" "$OUT"
-# --copilot: copy only the github-copilot login into the scratch data folder (0600).
+# --copilot: OpenCode keeps logins in the credential table of opencode.db (auth.json is an old
+# format). A cheap command creates the scratch database; then only the active github-copilot
+# row is copied from the real database (opened read-only). The token is never printed.
 if [ "$COPILOT" = 1 ] && [ "$DRY" != 1 ]; then
-    mkdir -p "$XDG_DATA_HOME/opencode"
-    (umask 077 && "$PY" - "$REAL_OC_DATA/auth.json" "$XDG_DATA_HOME/opencode/auth.json" <<'PYEOF'
-import json, sys
-try:
-    with open(sys.argv[1]) as f:
-        entry = json.load(f).get("github-copilot")
-except (OSError, ValueError):
-    entry = None
-if not isinstance(entry, dict):
-    sys.exit("no github-copilot login in " + sys.argv[1] + " (run: opencode auth login)")
-with open(sys.argv[2], "w") as f:
-    json.dump({"github-copilot": entry}, f)
+    (cd "$WORK" && "$OC" session list --standalone < /dev/null > /dev/null 2>&1) \
+        || die "--copilot: opencode session list failed in the scratch folder"
+    "$PY" - "$REAL_OC_DATA/opencode.db" "$XDG_DATA_HOME/opencode/opencode.db" <<'PYEOF' \
+        || die "--copilot: cannot copy the Copilot login"
+import os, sqlite3, sys
+from urllib.parse import quote
+real, scratch = sys.argv[1], sys.argv[2]
+if not os.path.isfile(real) or not os.path.isfile(scratch):
+    sys.exit("no OpenCode database (" + (real if not os.path.isfile(real) else scratch) + ")")
+db = sqlite3.connect("file:" + quote(scratch), uri=True)
+db.execute("ATTACH DATABASE ? AS real", ("file:" + quote(real) + "?mode=ro",))
+n = db.execute("INSERT INTO credential SELECT * FROM real.credential "
+               "WHERE integration_id = 'github-copilot' AND active = 1").rowcount
+db.commit()
+db.close()
+if n < 1:
+    sys.exit("no active github-copilot login in " + real + " (run: opencode auth login github-copilot)")
 PYEOF
-    ) || die "--copilot: cannot copy the Copilot login"
 fi
 touch "$WORK/stamp"
 CODE="smoke$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"

@@ -19,6 +19,17 @@ SMOKE = os.path.join(REPO, "tools", "smoke", "opencode.sh")
 FAKE = r'''
 import json, os, re, sys
 
+if sys.argv[1:3] == ["session", "list"]:   # --copilot: create the scratch database
+    import sqlite3
+    d = os.path.join(os.environ["XDG_DATA_HOME"], "opencode")
+    os.makedirs(d, exist_ok=True)
+    db = sqlite3.connect(os.path.join(d, "opencode.db"))
+    db.execute("CREATE TABLE IF NOT EXISTS credential (id text PRIMARY KEY, integration_id text,"
+               " label text NOT NULL, value text NOT NULL, connector_id text, method_id text,"
+               " active integer, time_created integer NOT NULL, time_updated integer NOT NULL)")
+    db.commit()
+    sys.exit(0)
+
 prompt = sys.argv[-1]
 home = os.environ["HOME"]
 work = os.path.dirname(home)
@@ -132,24 +143,32 @@ class SmokeVerdictTest(unittest.TestCase):
         self.check(0, key=True)
 
     def fake_login(self, entry=True):
+        import sqlite3
         data = os.path.join(self.tmp, "real-data")
         os.makedirs(os.path.join(data, "opencode"))
-        auth = {"github-copilot": {"type": "oauth", "access": "fake", "refresh": "fake",
-                                   "expires": 0}} if entry else {"other": {}}
-        with open(os.path.join(data, "opencode", "auth.json"), "w") as f:
-            json.dump(auth, f)
+        db = sqlite3.connect(os.path.join(data, "opencode", "opencode.db"))
+        db.execute("CREATE TABLE credential (id text PRIMARY KEY, integration_id text, label text"
+                   " NOT NULL, value text NOT NULL, connector_id text, method_id text, active"
+                   " integer, time_created integer NOT NULL, time_updated integer NOT NULL)")
+        db.execute("INSERT INTO credential VALUES ('c1', 'github-copilot', 'GitHub Copilot',"
+                   " 'fake-token-not-printed', NULL, NULL, ?, 1, 1)", (1 if entry else 0,))
+        db.execute("INSERT INTO credential VALUES ('c2', 'openai', 'OpenAI', 'fake-openai', NULL,"
+                   " NULL, 1, 1, 1)")
+        db.commit()
+        db.close()
         return {"XDG_DATA_HOME": data}
 
     def test_copilot_with_login_passes(self):
         code, out = self.run_smoke(extra=self.fake_login(), args=("--copilot",))
         self.assertEqual(code, 0, out[-3000:])
         self.assertIn("all checks passed", out)
-        self.assertNotIn("fake-key", out)
+        self.assertNotIn("fake-token", out)
+        self.assertNotIn("fake-openai", out)
 
     def test_copilot_without_login_stops(self):
         code, out = self.run_smoke(extra=self.fake_login(entry=False), args=("--copilot",))
         self.assertEqual(code, 2, out[-3000:])
-        self.assertIn("no github-copilot login", out)
+        self.assertIn("no active github-copilot login", out)
 
     def test_paid_model_without_copilot_flag_stops(self):
         code, out = self.run_smoke(extra={"SMOKE_MODEL": "github-copilot/claude-haiku-5.5"})
