@@ -4,7 +4,8 @@
 Usage: python3 tools/install.py --harness kiro|opencode [--dev] [--uninstall]
                                 [--model TIER=PROVIDER/MODEL ...]   (opencode only)
 
-OpenCode (OC = $OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode):
+OpenCode (OC = $OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode;
+ an OPENCODE_CONFIG_DIR that is set but empty stops the install):
 - opencode/skills/devkit-*      -> OC/skills/devkit-*
 - opencode/agents/devkit-*.md   -> OC/agents/
 - opencode/plugins/devkit       -> OC/plugins/devkit (a directory plugin)
@@ -62,6 +63,8 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "core", "hooks"))
+import devkitlib  # noqa: E402  (opencode_config_dir: one rule for install.py and rules.py)
 HARNESSES = ("kiro", "opencode")
 MANIFEST = "devkit/install-manifest.json"
 LOCK = ".install.lock"
@@ -94,13 +97,12 @@ def devkit_home() -> str:
 
 
 def opencode_home() -> str:
-    """Same rule as core/hooks/rules.py opencode_home(): an empty variable counts as not set."""
-    configured = os.environ.get("OPENCODE_CONFIG_DIR")
-    if configured:
-        return os.path.abspath(configured)
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    return os.path.abspath(os.path.join(xdg if xdg else os.path.join(
-        os.path.expanduser("~"), ".config"), "opencode"))
+    """Same rule as core/hooks/rules.py opencode_home(): OPENCODE_CONFIG_DIR set but empty
+    stops the install (InstallError)."""
+    folder, error = devkitlib.opencode_config_dir()
+    if error:
+        raise InstallError(error)
+    return os.path.abspath(folder)
 
 
 def opencode_targets(src: str) -> list:
@@ -561,7 +563,12 @@ def main(argv=None) -> int:
                          % (args.harness, ", ".join(HARNESSES)))
         return 2
     SPEC = SPECS[args.harness]
-    name, root = SPEC.name, SPEC.home()
+    name = SPEC.name
+    try:
+        root = SPEC.home()
+    except InstallError as e:
+        sys.stderr.write("install.py: %s\n" % e)
+        return 1
     if args.model and name != "opencode":
         sys.stderr.write("install.py: --model is for --harness opencode only\n")
         return 2

@@ -19,6 +19,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from _util import HOOKS, activate, make_repo, use_store, write
+import devkitlib
 import rules
 
 SCRIPT = os.path.join(HOOKS, "rules.py")
@@ -2162,6 +2163,23 @@ class OpenCodeGlobalTest(OpenCodeBase):
             self.assertEqual(rules.opencode_home(), "/x/oc")
         self.assertEqual(rules.opencode_manifest(),
                          os.path.join(self.oc, "devkit", "install-manifest.json"))
+
+    def test_empty_config_dir_is_an_error(self):
+        # OpenCode reads OPENCODE_CONFIG_DIR with ?? (S/util/src/global.ts:79): an empty value is
+        # set, and an empty path is the current folder. devkit does not follow it: rules.py
+        # stops with a clear error and exits 1 before it writes anything.
+        with mock.patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": ""}):
+            self.assertEqual(devkitlib.opencode_config_dir(),
+                             ("", devkitlib.OPENCODE_EMPTY_CONFIG_DIR))
+            with self.assertRaises(rules.RulesError) as cm:
+                rules.opencode_home()
+            self.assertIn("OPENCODE_CONFIG_DIR is set but empty", str(cm.exception))
+            rules.add_global({"kind": "deny", "match": "Bash(git push --force *)"})
+            code, out, err = self.run_cli("apply", "--harness", "opencode", "--scope", "global")
+            self.assertEqual(code, 1, out)
+            self.assertIn("OPENCODE_CONFIG_DIR is set but empty", err)
+            self.assertFalse(os.path.exists(self.oc))
+        self.assertEqual(devkitlib.opencode_config_dir(), (self.oc, ""))
 
     def test_new_config_file(self):
         rules.add_global({"kind": "deny", "match": "Bash(git push --force *)"})

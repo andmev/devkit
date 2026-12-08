@@ -1150,7 +1150,34 @@ describe("plugin shape and paths", () => {
     assert.equal(devkitRoot({ OPENCODE_CONFIG_DIR: "/c", XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/c/devkit")
     assert.equal(devkitRoot({ XDG_CONFIG_HOME: "/x", HOME: "/h" }), "/x/opencode/devkit")
     assert.equal(devkitRoot({ HOME: "/h" }), "/h/.config/opencode/devkit")
-    assert.equal(devkitRoot({ OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "", HOME: "/h" }), "/h/.config/opencode/devkit")
+    assert.equal(devkitRoot({ XDG_CONFIG_HOME: "", HOME: "/h" }), "/h/.config/opencode/devkit")
+    // Set but empty: OpenCode uses it (?? in S/util/src/global.ts:79); devkit cannot follow it.
+    assert.throws(() => devkitRoot({ OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "/x", HOME: "/h" }), /OPENCODE_CONFIG_DIR is set but empty/)
+  })
+
+  test("empty OPENCODE_CONFIG_DIR: one warning, no guide or route, every tool call blocked", async () => {
+    const runner = fakeRunner(() => ({ stdout: "TEXT" }))
+    const warnings = []
+    const ctx = fakeCtx(tempDir())
+    const env = { OPENCODE_CONFIG_DIR: "", HOME: tempDir() }
+    await createPlugin({ env, run: runner.run, warn: (m) => warnings.push(m) }).setup(ctx)
+    assert.equal(warnings.length, 1)
+    assert.match(warnings[0], /OPENCODE_CONFIG_DIR is set but empty/)
+    // No guide and no route line: the session hooks are not registered.
+    assert.equal(ctx.hooks["session.context"], undefined)
+    assert.equal(ctx.hooks["session.prompt"], undefined)
+    for (const tool of ["shell", "read", "websearch", "subagent"]) {
+      await assert.rejects(
+        ctx.hooks["tool.execute.before"]({ sessionID: "s1", tool, input: { command: "ls", path: "a" } }),
+        /OPENCODE_CONFIG_DIR is set but empty/,
+      )
+    }
+    const ev = { action: "shell", effect: "allow", resources: ["ls"] }
+    ctx.hooks["permission.evaluate"](ev)
+    assert.equal(ev.effect, "deny")
+    assert.match(ev.message, /OPENCODE_CONFIG_DIR is set but empty/)
+    assert.equal(runner.calls.length, 0)
+    assert.equal(warnings.length, 1)
   })
 
   test("runCommand never rejects", async () => {

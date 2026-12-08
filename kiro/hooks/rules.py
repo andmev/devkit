@@ -1681,13 +1681,12 @@ _OC_HOST = re.compile(r"^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
 
 def opencode_home() -> str:
     """The OpenCode global config dir: OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode,
-    else ~/.config/opencode (S/util/src/global.ts:79, S/util/src/global-roots.ts:7). An empty
-    variable counts as not set."""
-    configured = os.environ.get("OPENCODE_CONFIG_DIR")
-    if configured:
-        return configured
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    return os.path.join(xdg if xdg else os.path.join(home(), ".config"), "opencode")
+    else ~/.config/opencode (S/util/src/global.ts:79, S/util/src/global-roots.ts:7).
+    OPENCODE_CONFIG_DIR set but empty: RulesError (devkitlib.opencode_config_dir)."""
+    folder, error = devkitlib.opencode_config_dir(home())
+    if error:
+        raise RulesError(error)
+    return folder
 
 
 def opencode_manifest() -> str:

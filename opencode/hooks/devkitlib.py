@@ -126,6 +126,29 @@ def devkit_home() -> str:
     return os.path.realpath(os.environ.get("DEVKIT_HOME") or os.path.expanduser("~/.devkit"))
 
 
+# Keep the text in sync with OPENCODE_EMPTY_CONFIG_DIR in adapters/opencode/devkit.js.
+OPENCODE_EMPTY_CONFIG_DIR = (
+    "OPENCODE_CONFIG_DIR is set but empty. OpenCode uses an empty value as its config folder "
+    "(an empty path is the current folder); devkit cannot follow that safely. Unset "
+    "OPENCODE_CONFIG_DIR or set it to a folder.")
+
+
+def opencode_config_dir(home: str = "") -> tuple:
+    """The OpenCode global config folder: (folder, "") or ("", error). OPENCODE_CONFIG_DIR,
+    else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (S = github.com/sst/opencode v2.4.5,
+    S/util/src/global.ts:79). OpenCode reads the variable with ??, so an empty value is set
+    and means the current folder: devkit returns an error for it, it does not follow it. An
+    empty XDG_CONFIG_HOME counts as not set."""
+    configured = os.environ.get("OPENCODE_CONFIG_DIR")
+    if configured == "":
+        return "", OPENCODE_EMPTY_CONFIG_DIR
+    if configured:
+        return configured, ""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return os.path.join(xdg if xdg else os.path.join(home or os.path.expanduser("~"), ".config"),
+                        "opencode"), ""
+
+
 def projects_root() -> str:
     return os.path.join(devkit_home(), "projects")
 

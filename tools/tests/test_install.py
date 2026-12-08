@@ -623,6 +623,23 @@ class OpenCodeInstallTest(unittest.TestCase):
                                                     "index.js")))
         self.assertFalse(os.path.exists(self.oc))
 
+    def test_empty_opencode_config_dir_stops(self):
+        # OpenCode uses an empty OPENCODE_CONFIG_DIR as set (S/util/src/global.ts:79): an empty
+        # path is the current folder. install.py stops with a clear error and changes nothing.
+        cwd = os.path.join(self.tmp, "cwd")
+        os.makedirs(cwd)
+        env = dict(self.env, OPENCODE_CONFIG_DIR="")
+        for args in ((), ("--uninstall",)):
+            with self.subTest(args=args):
+                r = subprocess.run([sys.executable, INSTALL, "--harness", "opencode"] + list(args),
+                                   env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   universal_newlines=True, timeout=60)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("OPENCODE_CONFIG_DIR is set but empty", r.stderr)
+                self.assertEqual(os.listdir(cwd), [])
+                self.assertFalse(os.path.exists(self.oc))
+
     def test_default_folder_is_home_dot_config_opencode(self):
         env = dict(self.env)
         env.pop("XDG_CONFIG_HOME")
