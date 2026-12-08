@@ -39,7 +39,7 @@
 // an empty path is the current folder), so devkit cannot know its root. The plugin warns once,
 // skips the guide and the route line (fail open) and blocks every tool call, because its rules
 // and guards cannot be read (fail toward blocking). install.py and rules.py stop on it too.
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
@@ -277,6 +277,52 @@ function gitRoot(dir, stop) {
     if (dir === stop || parent === dir || !inside(parent, stop)) return undefined
     dir = parent
   }
+}
+
+const GIT_TIMEOUT_MS = 5000
+
+/** The roots of the git worktree that holds `dir`: {top, main} (realpaths; main is the main
+ * checkout, the parent of --git-common-dir, as devkitlib.main_worktree_root), or undefined when
+ * `dir` is not in a git worktree. Throws when git cannot answer. */
+export function gitWorktreeRoots(dir, git = "git") {
+  if (!gitRoot(dir, sep)) return undefined // no .git entry at or above: not in git
+  const r = spawnSync(git, ["-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
+    encoding: "utf8",
+    timeout: GIT_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  if (r.status === 128 && /not a git repository/i.test(r.stderr ?? "")) return undefined
+  if (r.error || r.status !== 0) throw new Error(String(r.error ?? (r.stderr || `exit ${r.status}`).trim()))
+  const [top, common] = r.stdout.split("\n").map((l) => l.trim())
+  if (!top || !common) throw new Error(`unexpected git output: ${JSON.stringify(r.stdout)}`)
+  return { top: realish(top), main: realish(dirname(common)) }
+}
+
+/** The project rules with the keys of linked git worktrees outside their main checkout. A
+ * folder in `dirs` that no key contains is mapped to its main checkout (roots(dir): {top, main}
+ * or undefined); when that checkout is a key, its rules also apply under the worktree root, so
+ * rule paths are relative to the worktree root (as project_rules_hook.py does for Kiro). A
+ * git error throws only while some key has rules (fail toward blocking). */
+export function worktreeProjects(projects, dirs, roots) {
+  const keys = Object.keys(projects ?? {}).filter((k) => projects[k]?.permissions?.length)
+  if (!keys.length) return projects
+  let out = projects
+  for (const dir of dirs) {
+    const realDir = realish(dir)
+    if (keys.some((k) => inside(realDir, k))) continue
+    let found
+    try {
+      found = roots(realDir)
+    } catch (error) {
+      throw new Error(
+        `devkit: git cannot read the worktree of ${realDir} (${error?.message ?? error}); project rules may apply there, so the tool call is blocked`,
+      )
+    }
+    if (!found || found.top === found.main || !projects[found.main]?.permissions?.length) continue
+    if (out === projects) out = { ...projects }
+    out[found.top] ??= projects[found.main]
+  }
+  return out
 }
 
 // Patch headers that name a file (S/util/src/patch.ts parse): the parser trims each line
@@ -1257,7 +1303,7 @@ function loadModels(path) {
 
 /**
  * options (for tests): root, python, run(cmd, args, input, {timeoutMs, cwd}), warn(message),
- * directory (default ctx.location.directory), env.
+ * directory (default ctx.location.directory), env, git (the git program).
  */
 export function createPlugin(options = {}) {
   return {
@@ -1278,6 +1324,20 @@ export function createPlugin(options = {}) {
       const directory = localDirectory(options.directory ?? ctx?.location?.directory ?? process.cwd())
       const rulesPath = join(root, "rules.json")
       const hook = (script) => [join(root, "hooks", script), "--harness", "opencode"]
+      const gitProgram = options.git ?? "git"
+
+      // The worktree roots of each folder, cached per folder (a git call blocks the event loop
+      // briefly; a failed call is not cached and is tried again).
+      const worktreeRoots = new Map()
+      const rootsOf = (dir) => {
+        if (!worktreeRoots.has(dir)) {
+          worktreeRoots.set(dir, gitWorktreeRoots(dir, gitProgram))
+          while (worktreeRoots.size > SESSION_CACHE_MAX) worktreeRoots.delete(worktreeRoots.keys().next().value)
+        }
+        return worktreeRoots.get(dir)
+      }
+      /** The project rules for these folders, with linked worktrees outside the root mapped. */
+      const projectsFor = (rules, dirs) => worktreeProjects(rules.projects, dirs, rootsOf)
 
       /** Run a devkit hook script. Returns the trimmed stdout, or undefined when it failed. */
       const callScript = async (script, event) => {
@@ -1390,12 +1450,13 @@ export function createPlugin(options = {}) {
         if (!COVERED_TOOLS.has(e.tool)) return
         const places = toolPlaces(e)
         const dirs = [directory, ...places.dirs.filter((d) => d !== directory)]
+        const projects = projectsFor(rules, dirs)
         let decision
         let scope = "project"
-        if (places.machine) decision = machineShellDecision(rules.projects, rules.global, places.machine, directory)
+        if (places.machine) decision = machineShellDecision(projects, rules.global, places.machine, directory)
         for (const dir of dirs) {
           if (decision) break
-          decision = projectDecision(rules.projects, e.tool, e.input, dir)
+          decision = projectDecision(projects, e.tool, e.input, dir)
         }
         for (const dir of dirs) {
           if (decision) break
@@ -1482,13 +1543,14 @@ export function createPlugin(options = {}) {
       const readEvaluation = (e) => {
         try {
           const rules = loadRules(rulesPath)
+          const projects = projectsFor(rules, [directory])
           let ask
           for (const resource of e.resources ?? []) {
             const text = String(resource)
             if (text.startsWith("skill://")) continue // a skill file, not a path (S/core/src/skill.ts)
             const levels = [
               ["global", () => globalDecision(rules.global, "read", { path: text }, directory)],
-              ["project", () => projectDecision(rules.projects, "read", { path: text }, directory)],
+              ["project", () => projectDecision(projects, "read", { path: text }, directory)],
             ]
             for (const [scope, decide] of levels) {
               const decision = decide()
@@ -1540,8 +1602,10 @@ export function createPlugin(options = {}) {
             // The project keys come from the call's workdir too, not from the session folder
             // alone (a call from /q may run in /p).
             let decision
-            for (const dir of eventDirs(e)) {
-              decision ??= shellEvaluation(rules.projects, e.resources, e.metadata?.reason, dir)
+            const dirs = eventDirs(e)
+            const projects = projectsFor(rules, dirs)
+            for (const dir of dirs) {
+              decision ??= shellEvaluation(projects, e.resources, e.metadata?.reason, dir)
             }
             if (!decision && rules.global.length) {
               // The global denies also win over an agent's own allow, which OpenCode

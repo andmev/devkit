@@ -13,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
+import { execFileSync } from "node:child_process"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, describe, test } from "node:test"
@@ -73,7 +74,7 @@ function fakeRunner(script) {
   return { run, calls }
 }
 
-async function setup({ script = () => ({}), rules, models, directory } = {}) {
+async function setup({ script = () => ({}), rules, models, directory, git } = {}) {
   const root = tempDir()
   directory ??= tempDir()
   if (rules !== undefined) writeFileSync(join(root, "rules.json"), typeof rules === "string" ? rules : JSON.stringify(rules))
@@ -81,7 +82,7 @@ async function setup({ script = () => ({}), rules, models, directory } = {}) {
   const runner = fakeRunner(script)
   const warnings = []
   const ctx = fakeCtx(directory)
-  await createPlugin({ root, run: runner.run, warn: (m) => warnings.push(m) }).setup(ctx)
+  await createPlugin({ root, run: runner.run, warn: (m) => warnings.push(m), git }).setup(ctx)
   return { ctx, root, directory, warnings, ...runner }
 }
 
@@ -1271,5 +1272,80 @@ describe("devkit's own OpenCode skills pass the shell rules", () => {
       }
     }
     assert.ok(count >= 5, `only ${count} fenced shell commands found`)
+  })
+})
+
+describe("project rules: a linked git worktree outside the project root", () => {
+  const git = (cwd, ...args) =>
+    execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: ["ignore", "pipe", "pipe"] })
+  /** A main checkout with one commit and a linked worktree in another temp folder. */
+  const repoWithWorktree = () => {
+    const main = tempDir()
+    git(main, "init", "-q")
+    git(main, "commit", "-q", "--allow-empty", "-m", "init")
+    const wt = join(tempDir(), "wt")
+    git(main, "worktree", "add", "-q", "-b", "wt", wt)
+    mkdirSync(join(wt, "sub"))
+    return { main, wt }
+  }
+  const PERMS = [
+    { action: "shell", resource: "echo SMOKEDENY*", effect: "deny" },
+    { action: "read", resource: ".env*", effect: "deny" },
+    { action: "edit", resource: ".env*", effect: "deny" },
+  ]
+  const rulesFor = (key, permissions = PERMS) => ({ version: 1, projects: { [key]: { permissions } }, guards: [] })
+  const outcome = (h, tool, input) =>
+    before(h, tool, input).then(
+      () => false,
+      (error) => error.message,
+    )
+
+  test("the main checkout's rules apply in the worktree root and a subfolder of it", async () => {
+    const { main, wt } = repoWithWorktree()
+    for (const directory of [wt, join(wt, "sub")]) {
+      const h = await setup({ directory, rules: rulesFor(main) })
+      assert.match(await outcome(h, "shell", { command: "echo SMOKEDENY1" }), /project rule denies shell echo SMOKEDENY1/, directory)
+      assert.equal(await outcome(h, "shell", { command: "echo hi" }), false, directory)
+      // Rule paths are relative to the worktree root.
+      assert.match(await outcome(h, "read", { path: join(wt, ".env") }), /denies read .env$/, directory)
+      assert.match(await outcome(h, "write", { path: join(wt, ".env.local"), content: "x" }), /denies edit .env.local$/, directory)
+      assert.match(await outcome(h, "edit", { path: join(wt, ".env"), oldString: "a", newString: "b" }), /denies edit .env$/, directory)
+      assert.equal(await outcome(h, "read", { path: join(wt, "a.txt") }), false, directory)
+      // The native permission events see the same rules.
+      const shell = { sessionID: "s1", action: "shell", resources: ["echo SMOKEDENY2"], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](shell)
+      assert.equal(shell.effect, "deny", directory)
+      const read = { sessionID: "s1", action: "read", resources: [join(wt, ".env")], effect: "allow" }
+      await h.ctx.hooks["permission.evaluate"](read)
+      assert.equal(read.effect, "deny", directory)
+    }
+    const sub = await setup({ directory: join(wt, "sub"), rules: rulesFor(main) })
+    assert.match(await outcome(sub, "read", { path: "../.env" }), /denies read .env$/)
+  })
+
+  test("a shell workdir in the outside worktree uses the main checkout's rules", async () => {
+    const { main, wt } = repoWithWorktree()
+    const h = await setup({ rules: rulesFor(main) })
+    assert.match(await outcome(h, "shell", { command: "echo SMOKEDENY1", workdir: wt }), /denies shell echo SMOKEDENY1/)
+  })
+
+  test("a git worktree of another project, or a folder outside git: no project rules", async () => {
+    const { wt } = repoWithWorktree()
+    const other = tempDir()
+    for (const directory of [wt, tempDir()]) {
+      const h = await setup({ directory, rules: rulesFor(other) })
+      assert.equal(await outcome(h, "shell", { command: "echo SMOKEDENY1" }), false, directory)
+      assert.equal(await outcome(h, "read", { path: ".env" }), false, directory)
+    }
+  })
+
+  test("git fails: blocked inside a git folder while rules exist, else no effect", async () => {
+    const { main, wt } = repoWithWorktree()
+    const h = await setup({ directory: wt, rules: rulesFor(main), git: "/nonexistent/git" })
+    assert.match(await outcome(h, "shell", { command: "echo hi" }), /git cannot read the worktree/)
+    const plain = await setup({ directory: tempDir(), rules: rulesFor(main), git: "/nonexistent/git" })
+    assert.equal(await outcome(plain, "shell", { command: "echo SMOKEDENY1" }), false)
+    const none = await setup({ directory: wt, rules: { version: 1, projects: {}, guards: [] }, git: "/nonexistent/git" })
+    assert.equal(await outcome(none, "shell", { command: "echo hi" }), false)
   })
 })
