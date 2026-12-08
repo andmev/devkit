@@ -140,7 +140,9 @@ class KiroReader(Base):
         """A Kiro 3.9.0 session in the record shape of runs/kiro-recheck-4.log: turn_start,
         usage_summary {promptTurnSummaries, turnId, executionId} only at the turn end; one
         sub-execution with no usage_summary (Kiro writes `usage: null` for it).
-        turns: [(turn id, credits or None for the current turn)]."""
+        turns: [(turn id, credits or None for the current turn[, creditSplit values])]. A
+        creditSplit value is (main, delegated): a session_metadata record in the real shape of
+        notes/20261208-harness-fixtures/kiro/v3-messages.sample.jsonl (`executionId` "")."""
         sess = os.path.join(self.tmp, "kiro-live", "sess_live")
         os.makedirs(os.path.join(sess, "sub-executions"))
 
@@ -148,10 +150,16 @@ class KiroReader(Base):
             return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:%02dZ" % len(rows),
                                "payload": payload}) + "\n"
         rows = []
-        for tid, credits in turns:
+        for turn in turns:
+            tid, credits, splits = (tuple(turn) + ((),))[:3]
             rows.append(line(tid + "-turn-start", {"type": "turn_start", "executionId": tid,
                                                    "turnId": tid}))
             rows.append(line(tid + "-u", {"type": "user", "content": "prompt " + tid}))
+            for n, (main, delegated) in enumerate(splits):
+                rows.append(line("%s-split-%d" % (tid, n), {
+                    "type": "session_metadata", "key": "creditSplit",
+                    "value": {"main": main, "delegated": delegated, "auxiliary": 0.005},
+                    "executionId": ""}))
             rows.append(line(tid + "-c", {"type": "tool_call", "toolCallId": "call-" + tid,
                                           "toolName": "invoke_sub_agent",
                                           "args": {"name": "devkit-worker", "prompt": "brief",
@@ -186,6 +194,34 @@ class KiroReader(Base):
         u = sessions.read_session("kiro", self.kiro_live([("t1", None)]))["usage"]
         self.assertEqual(u, {"credits": 0.0, "unit": "credit", "completed_turns": 0,
                              "pending": "credits: pending (Kiro writes usage at turn end)"})
+
+    def test_kiro_current_turn_credits_from_a_per_turn_credit_split(self):
+        """creditSplit starts again at 0 in the new turn (a reset): the last value counts."""
+        path = self.kiro_live([("t1", 3.22, [(1.0, 0), (3.22, 0)]),
+                               ("t2", None, [(0, 0), (0.4, 0), (0.4, 0.6)])])
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u, {"credits": 3.22, "unit": "credit", "completed_turns": 1,
+                             "current_turn_credits": 1.0, "current_turn_source": "creditSplit"})
+
+    def test_kiro_current_turn_credits_from_a_session_cumulative_credit_split(self):
+        """creditSplit keeps growing over turns: the value at the turn start is subtracted."""
+        path = self.kiro_live([("t1", 3.22, [(1.0, 0), (3.22, 0)]),
+                               ("t2", None, [(3.22, 0), (3.62, 0.6)])])
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u["current_turn_credits"], 1.0)
+        self.assertNotIn("pending", u)
+
+    def test_kiro_current_turn_split_without_completed_turns(self):
+        u = sessions.read_session("kiro", self.kiro_live(
+            [("t1", None, [(0, 0), (0.2, 0.05)])]))["usage"]
+        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "completed_turns": 0,
+                             "current_turn_credits": 0.25, "current_turn_source": "creditSplit"})
+
+    def test_kiro_split_only_in_a_completed_turn_keeps_pending(self):
+        path = self.kiro_live([("t1", 3.22, [(3.22, 0)]), ("t2", None)])
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u["pending"], "credits: pending (Kiro writes usage at turn end)")
+        self.assertNotIn("current_turn_credits", u)
 
     def test_kiro_all_turns_complete_has_no_pending_note(self):
         u = sessions.read_session("kiro", self.kiro_live([("t1", 1.5), ("t2", 0.25)]))["usage"]

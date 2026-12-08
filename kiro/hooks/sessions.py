@@ -15,7 +15,9 @@ Logs that it reads (read only; it never writes):
   Usage: credits from `usage_summary` (Kiro has no token counts). Kiro 3.9.0 writes a turn's
   `usage_summary` only at the turn end: when the last `turn_start` of a main log has no
   `usage_summary` yet (the run is live), usage is the credits of the completed turns plus
-  `completed_turns` and `pending` (KIRO_PENDING). A sub-execution log has no usage_summary
+  `completed_turns` and `pending` (KIRO_PENDING). When that turn already has `creditSplit`
+  records (`session_metadata`, live), it gets `current_turn_credits` (main + delegated, see
+  _kiro_split) and `current_turn_source: "creditSplit"` in place of `pending`. A sub-execution log has no usage_summary
   (`usage: null`) and never gets `pending`. A subagent log is matched
   to its spawn in the session log - a `sub_agent_start` record (`subSessionId` = the log name,
   `subAgentName`, `explanation`) or an `invoke_sub_agent` tool call (`toolCallId`,
@@ -41,7 +43,8 @@ Common record (a harness or a log without usage data gives `"usage": null`, not 
               | {"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                  "output_tokens", "total_tokens"}          (claude)
               | {"credits", "unit": "credit"}               (kiro; a live turn adds
-                 "completed_turns", "pending")
+                 "completed_turns" and "pending", or "current_turn_credits" and
+                 "current_turn_source")
               | {"input_tokens", "output_tokens", "reasoning_tokens",
                  "cache_read_input_tokens", "cache_creation_input_tokens", "total_tokens",
                  "cost" (USD, when OpenCode stored it)}      (opencode)}
@@ -274,12 +277,33 @@ def _kiro_turn(payload):
     return None
 
 
+def _kiro_split(payload):
+    """main + delegated credits of a `creditSplit` record, else None. Real shape (kiro-cli
+    3.9.0, notes/20261208-harness-fixtures/kiro/v3-messages.sample.jsonl): `{"type":
+    "session_metadata", "key": "creditSplit", "value": {"main", "delegated", "auxiliary"},
+    "executionId": ""}`, written after each model call. The values are CUMULATIVE, not per
+    message: in that log `main` only grows (0, 0.036, ..., 0.1853) and its last value equals
+    the turn's usage_summary credits (0.1853); VulcanBench saw the same (docs/DECISIONS.md:
+    usage_summary equals the main share of creditSplit). `auxiliary` (session titles) is not
+    in usage_summary, so it is left out; `delegated` is sub-agent work, so it counts.
+    Whether the sum restarts per turn or runs over the session is not proven (one-turn
+    log): _read_kiro handles both."""
+    if payload.get("key") != "creditSplit" or not isinstance(payload.get("value"), dict):
+        return None
+    parts = [payload["value"].get(k) for k in ("main", "delegated")]
+    nums = [v for v in parts if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return float(sum(nums)) if nums else None
+
+
 def _read_kiro(path, max_chars, session_id=None):
     """session_id is given for a sub-execution log (no pending note for it)."""
     rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
     credits, has_usage = 0.0, False
     completed = 0
     open_turn = None          # the last turn_start without its usage_summary (True: no ID)
+    split_last = None         # the last creditSplit sum of the log
+    split_base = None         # creditSplit sum at the start of the open turn
+    turn_splits = []          # creditSplit sums inside the open turn
     tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
@@ -308,6 +332,13 @@ def _read_kiro(path, max_chars, session_id=None):
                 "text": _cut_marked(_block_text(payload.get("content")))})
         elif kind == "turn_start":
             open_turn = _kiro_turn(payload) or True
+            split_base, turn_splits = split_last, []
+        elif kind == "session_metadata":
+            value = _kiro_split(payload)
+            if value is not None:
+                split_last = value
+                if open_turn is not None:
+                    turn_splits.append(value)
         elif kind == "usage_summary":
             for turn in payload.get("promptTurnSummaries") or []:
                 value = turn.get("usage") if isinstance(turn, dict) else None
@@ -319,7 +350,17 @@ def _read_kiro(path, max_chars, session_id=None):
             if open_turn is True or ident is None or ident == open_turn:
                 open_turn = None
     if open_turn is not None and session_id is None:
-        rec["usage"] = dict(_kiro_usage(credits), completed_turns=completed, pending=KIRO_PENDING)
+        rec["usage"] = dict(_kiro_usage(credits), completed_turns=completed)
+        if turn_splits:
+            # Session-cumulative: subtract the sum at the turn start. A value below that start
+            # means the sum restarted in this turn (per-turn): then the last value is the turn.
+            base = split_base or 0.0
+            now = turn_splits[-1]
+            current = now if any(v < base for v in turn_splits) else now - base
+            rec["usage"].update(current_turn_credits=round(current, 6),
+                                current_turn_source="creditSplit")
+        else:
+            rec["usage"]["pending"] = KIRO_PENDING
     elif has_usage:
         rec["usage"] = _kiro_usage(credits)
     return rec

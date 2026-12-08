@@ -53,7 +53,7 @@ For each subagent record:
 - `usage` is the sum for that subagent. For OpenCode it has `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `total_tokens` and `cost`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
 {{end}}
 {{if:kiro}}
-- Kiro CLI credits: a sub-execution record has `usage: null` (Kiro logs no per-agent usage), so write "n/a (Kiro logs no per-agent usage)" for its credits. The main log `usage` has the session credits. Kiro writes a turn's credits only at the turn end, and this run's turn is still live: then `usage` has `credits` (the sum of the completed turns), `completed_turns` and `pending`. Report `credits` when `completed_turns` is more than 0, and always add the `pending` text, for example "**Credits:** 1.2 (completed turns) + credits: pending (Kiro writes usage at turn end)". When `completed_turns` is 0, write only the `pending` text. When `usage` is `null`, write "n/a (no usage_summary in the session log)". Never write a bare "n/a" for credits: always give the reason.
+- Kiro CLI credits: a sub-execution record has `usage: null` (Kiro logs no per-agent usage), so write "n/a (Kiro logs no per-agent usage)" for its credits. The main log `usage` has the session credits. Kiro writes a turn's credits only at the turn end, and this run's turn is still live: then `usage` has `credits` (the sum of the completed turns), `completed_turns`, and either `current_turn_credits` (live credits of this turn from Kiro's `creditSplit` records) or `pending`. Report `credits` when `completed_turns` is more than 0. Add `current_turn_credits` when it is there, for example "**Credits:** 1.2 (completed turns) + 0.8 (current turn, live)"; else add the `pending` text, for example "**Credits:** 1.2 (completed turns) + credits: pending (Kiro writes usage at turn end)". When `completed_turns` is 0, leave out the completed part. When `usage` is `null`, write "n/a (no usage_summary in the session log)". Never write a bare "n/a" for credits: always give the reason.
 {{end}}
 - `tool_uses` is the number of tool calls.
 
@@ -108,7 +108,7 @@ Emit ONLY this markdown report — no preamble, no commentary:
 **Wall-clock:** <Xm Ys>   **Tokens:** <N>   **Agents:** <N>   **Tool uses:** <N>
 {{end}}
 {{if:kiro}}
-**Wall-clock:** <Xm Ys>   **Credits:** <N (completed turns) + pending note, see above>   **Agents:** <N>   **Tool uses:** <N>
+**Wall-clock:** <Xm Ys>   **Credits:** <N (completed turns) + current turn (live) or pending note, see above>   **Agents:** <N>   **Tool uses:** <N>
 {{end}}
 
 ### Per-phase
