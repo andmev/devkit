@@ -51,10 +51,10 @@ Codex does NOT auto-load Claude Code's memory files — it only reads `AGENTS.md
 
 Build a focused prompt. Do NOT dump entire files — codex has full project access and can read them itself. Provide file paths and line references so codex knows where to look.
 
-**Prepend a memory-load preamble.** Codex auto-loads only `AGENTS.md`; it does NOT read Claude Code's memory files (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`, `~/.claude/CLAUDE.md`), so the project conventions Claude follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
+**Prepend a memory-load preamble.** Codex auto-loads only `AGENTS.md`; it does NOT read Kiro CLI's steering files (`.kiro/steering/*.md` in the project, `~/.kiro/steering/*.md` for the user; `$KIRO_HOME/steering/` when `KIRO_HOME` is set), so the project conventions Kiro follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
-First read these project guidance files if present: <ABS_HOME>/.claude/CLAUDE.md, CLAUDE.md, CLAUDE.local.md, .claude/rules/
+First read these project guidance files if present: <ABS_HOME>/.kiro/steering/, .kiro/steering/
 ```
 
 - Resolve `<ABS_HOME>` to the **absolute** home path (run `echo $HOME`, e.g. `/home/<user>`) and write the literal path — do NOT leave the string `$HOME` in the prompt. Whether `$HOME` expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.

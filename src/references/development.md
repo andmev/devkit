@@ -80,7 +80,12 @@ suites.
 - The commit message holds the evidence (the command run and its result).
 - End clean: the tree is committed, the build or type check passes, and the Verify command
   passes.
+{{if:claude}}
 - Push and production access follow the devkit project permissions (store `permissions.md`, `.claude/settings.local.json`).
+{{end}}
+{{if:kiro}}
+- Push and production access follow the devkit project permissions (store `permissions.md`, `~/.kiro/workspace-roots/<sha256(project path)[:16]>/permissions.yaml`).
+{{end}}
 - Write the reply in at most 15 lines: status, commit, files, tests with results, deviations,
   open points.
 

@@ -76,6 +76,7 @@ After design is validated, select the plan mode:
 
 Then use {{ask_tool}}:
 
+{{if:claude}}
 ```json
 {
   "questions": [{
@@ -89,6 +90,15 @@ Then use {{ask_tool}}:
   }]
 }
 ```
+{{end}}
+{{if:kiro}}
+```text
+Design looks complete. What's next?
+1. Write plan - Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via {{skill:plan}} (full or short mode)
+2. Quick plan - The design is small: write a one-task plan via {{skill:plan}} quick and run {{skill:exec}}
+Reply with the number.
+```
+{{end}}
 
 - **Write plan**: invoke `{{skill:plan}} full <task>` (or `{{skill:plan}} short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a `risky` route, the session guide also runs `ask-codex` on the plan before approval
 - **Quick plan**: invoke `{{skill:plan}} quick <task>`. Code changes always go through `{{skill:exec}}` (task subagent, review, Codex loop, PR), even when the design is simple.

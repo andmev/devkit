@@ -3,7 +3,7 @@ name: worker
 description: "General task worker for {{skill:exec}}. Runs one task, one review, one fix or one stats job from a brief, with no human present. Do not use it for planning."
 model: sonnet
 ---
-<!-- Source: devkit, written for the Kiro and OpenCode builds. {{skill:exec}} sends its tasks to the native general-purpose agent in Claude Code, so Claude does not get this file. -->
+<!-- Source: devkit, written for the Kiro and OpenCode builds. Claude Code has a native worker agent for {{skill:exec}}, so the Claude build skips this file. -->
 
 You are a worker. A lead agent sends you one brief. Do exactly the work that the brief names.
 

@@ -158,7 +158,12 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
+{{if:claude}}
 **Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Copy the project's permission rules here too: `main_tree=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")`; if `$main_tree/.claude/settings.local.json` exists and `.claude/settings.local.json` of this worktree is missing or older (`[ "$main_tree/.claude/settings.local.json" -nt .claude/settings.local.json ]`), run `mkdir -p .claude` and `cp "$main_tree/.claude/settings.local.json" .claude/`. This only reads the main checkout. Go to Step 3.
+{{end}}
+{{if:kiro}}
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (Kiro CLI keeps project rules per workspace path, in `~/.kiro/workspace-roots/`): `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+{{end}}
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
@@ -167,10 +172,18 @@ First check where the session is:
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
+{{if:claude}}
    Then copy the project's permission rules into the new worktree, so they apply there too:
    if `$main_tree/.claude/settings.local.json` exists, `mkdir -p "<worktree>/.claude"` and
    `cp "$main_tree/.claude/settings.local.json" "<worktree>/.claude/"` (the user's global
    gitignore keeps it out of git).
+{{end}}
+{{if:kiro}}
+   Kiro CLI keeps project rules per workspace path. This session keeps its workspace, so its
+   rules stay active. Also apply them to the new worktree path, for a later Kiro CLI session
+   that starts there:
+   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<worktree>"`.
+{{end}}
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. {{worktree_step}}
 6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.
@@ -305,7 +318,12 @@ When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` 
 
 Spawn one {{agent_tool}} call with `{{subagent_param}}: "{{worker}}"`, `{{subagent_label}}: "Stats"`, and the prompt from `prompts/stats.md`. Replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH` in the resolved content.
 
+{{if:claude}}
 The stats agent reads this session's main log + subagent logs from `~/.claude/projects/<cwd-encoded>/`, aggregates per-phase token/duration/tool-use counts, runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
+{{end}}
+{{if:kiro}}
+The stats agent reads this session's main log + sub-agent logs through the session reader (`sessions.py --harness kiro`; Kiro CLI keeps them in `~/.kiro/sessions/`), aggregates per-phase credit/duration/tool-use counts (Kiro logs have credits, no tokens), runs `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for branch churn, and returns a compact markdown report.
+{{end}}
 
 Show the stats agent's full markdown output to the user verbatim. Do NOT summarize it further — the agent already produces a tight summary.
 

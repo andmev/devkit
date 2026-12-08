@@ -1,22 +1,45 @@
 ---
 name: setup
+{{if:claude}}
 description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to the project's .claude/settings.local.json. Writes nothing else into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
+{{end}}
+{{if:kiro}}
+description: Per-project setup. Asks one question (personal or work project), applies the permissions preset, finds the base branch and test commands, and writes project.md and permissions.md into the devkit store folder ~/.devkit/projects/<key>/. Deny and ask rules go only to Kiro CLI's per-workspace permissions file ~/.kiro/workspace-roots/<hash>/permissions.yaml, outside the repository. Writes nothing into the repository, never commits and never pushes. project.md turns devkit on for this project. Use when the user says "setup" or "{{skill:setup}}", or on the first devkit run in a project that has no devkit store folder.
+{{end}}
 ---
 
 # Setup: one question, a preset, a store folder outside the repository
 
 Ask one question, apply the preset, record it. Speak the user's language; write files in
+{{if:claude}}
 English. Deny rules block in every permission mode
 (https://code.claude.com/docs/en/permission-modes). Bash rules match only the command form that
 they name (https://code.claude.com/docs/en/permissions#bash-rule-limits).
+{{end}}
+{{if:kiro}}
+English. A deny rule wins over ask and allow rules (https://kiro.dev/docs/permissions.md). A
+shell rule matches only the command text that its glob names: another command form can go
+around it.
+{{end}}
 
 ## Rules for this skill
 
+{{if:claude}}
 - devkit puts NOTHING into the project repository. All devkit data goes into the store folder
   `~/.devkit/projects/<key>/`. The only file in the checkout that this skill writes is
   `.claude/settings.local.json` (Claude Code reads it; the user's global gitignore ignores it).
 - Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json`,
   `.claude/rules/*`, `.gitignore` or `.git/info/exclude`. Read them only.
+{{end}}
+{{if:kiro}}
+- devkit puts NOTHING into the project repository. All devkit data goes into the store folder
+  `~/.devkit/projects/<key>/`. The project rules go to Kiro CLI's per-workspace file
+  `~/.kiro/workspace-roots/<sha256(checkout path)[:16]>/permissions.yaml`, outside the
+  repository (`~/.kiro` means `$KIRO_HOME` when it is set). This skill writes no file in the
+  checkout.
+- Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.kiro/` files, `.gitignore` or
+  `.git/info/exclude`. Read them only.
+{{end}}
 - Never commit, never push, never open a PR. Do not make a branch or a worktree.
 - In a work project or a project of another person, the project's own rules come first. If a
   project rule conflicts with a preset item, keep the stricter value and tell the user.
@@ -66,8 +89,14 @@ project-dir --create`. It prints the folder.
    nox), `Cargo.toml`, `go.mod` and an existing `.claude/rules/testing.md` (read only). Find the
    targeted command (one file or one test) and the full-suite command(s). Do not run the full
    suites.
+{{if:claude}}
 5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/settings.json` and
    `.claude/settings.local.json`, if they exist. Note the project rules that touch a preset item
+{{end}}
+{{if:kiro}}
+5. Read `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and `.kiro/steering/*.md`, if they
+   exist. Note the project rules that touch a preset item
+{{end}}
    (for example "never push to main", "ask before deploy"). Do not change these files.
 
 Do not ask about CI or a dev site: exec asks when it first needs them.
@@ -117,15 +146,30 @@ Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow
 
 "Project commands only": write a rule only for a command that you found in step 2.3. Do not
 guess. If you found none, keep only the permissions.md line and name the item in the report.
+{{if:claude}}
 Items 6, 12 and 13 never give settings rules.
+{{end}}
+{{if:kiro}}
+Items 6, 12 and 13 never give rules.
+{{end}}
 
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
+{{if:claude}}
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
 the project root (https://code.claude.com/docs/en/permissions#how-path-patterns-match).
 Always add the self-protect deny rule `Edit(/.claude/settings.local.json)`. An `Edit` rule
 covers every built-in tool that edits files, Write included; a `Write(...)` rule never matches
 (https://code.claude.com/docs/en/permissions). On a rerun, remove an old `Write(...)` rule.
+{{end}}
+{{if:kiro}}
+report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
+the project root. The rules use the devkit rule syntax `Tool(pattern)`; the renderer makes Kiro
+CLI rules from them: `Bash(...)` -> capability `shell`, `Read(...)` -> `fs_read`, `Edit(...)`
+-> `fs_write`, and `/x` -> the workspace glob `x`. Add no self-protect rule: the agent's file
+tools cannot write `~/.kiro/workspace-roots/` (https://kiro.dev/docs/permissions.md, "Default
+behavior").
+{{end}}
 
 ## 5. Write the files
 
@@ -167,6 +211,7 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    - ...
    ```
 
+{{if:claude}}
 4. `<checkout>/.claude/settings.local.json`. Before you write, run
    `git check-ignore -q .claude/settings.local.json`. If git does not ignore it, do not write
    any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
@@ -192,11 +237,41 @@ removes only the old setup rules that the new line does not have, and an old
 If the command is blocked, do not try other write paths: run it again with `--dry-run`, show the
 full new JSON and tell the user to paste it.
 
+{{end}}
+{{if:kiro}}
+4. Kiro CLI project rules. Let the devkit rules renderer write them from the `setup rules` line
+   of project.md:
+
+   ```bash
+   python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<checkout>"
+   ```
+
+   It writes `~/.kiro/workspace-roots/<sha256(checkout path)[:16]>/permissions.yaml` (outside
+   the repository; Kiro CLI reads it for this workspace). It adds the deny and ask rules, keeps
+   every other rule, adds no duplicates and never makes a rule weaker. It prints each rule that
+   Kiro CLI cannot express ("no Kiro form"); name these in the report. It writes atomically and
+   puts a backup of the old file into `<store>/backups/`. Exit 1: the file has a form that the
+   renderer does not understand; nothing changed. Show the error and stop.
+
+Rerun. The Kiro CLI rules are add-only: the renderer never removes a rule (it ignores
+`--previous-setup-rules`). If the user made an item less strict, name the old rules in the
+report and tell the user to remove them by hand from the permissions.yaml file above. If the
+command is blocked, do not try other write paths: run it again with `--dry-run`, show the full
+new file and tell the user to paste it.
+
+{{end}}
 ## 6. Activation
 
+{{if:claude}}
 devkit is enabled globally, but its hooks do nothing in a project until `<store>/project.md`
 exists. The file that you wrote in step 5 turns devkit on for this project. Do not change
 plugin scopes.
+{{end}}
+{{if:kiro}}
+The devkit hooks are installed globally (`~/.kiro/hooks/devkit.json`), but they do nothing in a
+project until `<store>/project.md` exists. The file that you wrote in step 5 turns devkit on for
+this project. Do not change the installed hooks.
+{{end}}
 
 ## 7. Report
 
@@ -204,8 +279,18 @@ plugin scopes.
    base branch; test commands.
 2. Work project: tell the user to turn on branch protection for <base> (and `main`) in the
    repository settings (another command form can bypass a Bash deny rule). Do not change them.
+{{if:claude}}
 3. Say that nothing in the repository changed except `.claude/settings.local.json`, and that
    nothing was committed or pushed.
 4. The rules live in this checkout only. Another checkout or worktree of the same project gets
    them when setup runs there, or when the project's `.worktreeinclude` copies the file.
 5. Tell the user to run `/permissions` to see the active rules.
+{{end}}
+{{if:kiro}}
+3. Say that nothing in the repository changed, and that nothing was committed or pushed.
+4. Kiro CLI keeps the rules per workspace path. Another checkout or worktree of the same project
+   gets them when setup runs there, or with
+   `python3 "{{devkit_root}}/hooks/rules.py" apply --harness kiro --scope project --project "<path>"`.
+5. Tell the user where the active rules are: `~/.kiro/settings/permissions.yaml` (global) and
+   the workspace file from step 5.4 (this project).
+{{end}}

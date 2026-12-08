@@ -1,6 +1,11 @@
 ---
 name: learn
+{{if:claude}}
 description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/unhappy.jsonl) into stricter rules - a deny rule or hook, a dated rule line (global ~/.claude/CLAUDE.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a memory note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md or CLAUDE.local.md in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update claude.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
+{{end}}
+{{if:kiro}}
+description: Two jobs. (1) Turn recorded user frustration (~/.kiro/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard hook, a dated rule line (Kiro CLI global steering ~/.kiro/steering/devkit-rules.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md or .kiro/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update steering", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
+{{end}}
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 ---
 <!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md @ 4dda38e477f32c5fbb42de71e36e3431668157b4, MIT; andmev/dev-kit plugins/kit/skills/learn/SKILL.md part B @ main (export 2026-12-07), own code. Changed: description and tools; removed the commit-skill reference; added "Two jobs" and the section "Rules from the user's frustration" (decision D25: strength-based fixes, add or make stricter only, handled.jsonl); the knowledge part no longer claims that the skill never writes ~/.claude/CLAUDE.md; v0.3 (2026-12-08): project lessons and knowledge go to <store>/rules.md, project deny rules to .claude/settings.local.json, nothing into the repository. -->
@@ -9,7 +14,12 @@ allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 
 ## Two jobs
 
+{{if:claude}}
 1. **Rules from the user's frustration.** Do this first when `~/.claude/feedback/unhappy.jsonl` has
+{{end}}
+{{if:kiro}}
+1. **Rules from the user's frustration.** Do this first when `~/.kiro/feedback/unhappy.jsonl` has
+{{end}}
    unhandled records. See [Rules from the user's frustration](#rules-from-the-users-frustration).
    This job does not ask the user. It acts and reports.
 2. **Project knowledge.** All sections from "Analysis Process" to "Important Guidelines" below.
@@ -34,7 +44,12 @@ no `rules.md`. Then write no project rule: report the lesson and offer `{{skill:
 `rules.md` format: a `# Project rules` heading, then one dated line per lesson, newest last:
 `- <what to do>. (YYYY-MM-DD: <cause>.)`
 
+{{if:claude}}
 Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.claude/rules/*` in a project. In a
+{{end}}
+{{if:kiro}}
+Never write `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` or `.kiro/` files in a project. In a
+{{end}}
 work project or a project of another person, the project's own rules come first: if a lesson
 conflicts with a project rule, do not write it; report the conflict.
 
@@ -69,7 +84,12 @@ Review the current conversation history and identify strategic, reusable project
 
 The project-knowledge job writes to one file: **`<store>/rules.md`** (see [The devkit store](#the-devkit-store)). It is outside the repository, so it is never committed and it does not reach the team. Use it for architecture, conventions, integration patterns, operational knowledge and per-checkout facts of this project.
 
+{{if:claude}}
 The project-knowledge job never writes to the user's global `~/.claude/CLAUDE.md` (user memory) — only reads it to avoid duplicating cross-project knowledge. Only the frustration job writes there.
+{{end}}
+{{if:kiro}}
+The project-knowledge job never writes to the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) — only reads them to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (`~/.kiro/steering/devkit-rules.md`).
+{{end}}
 
 If the project has no store folder (exit 3), write nothing: show the discoveries and offer `{{skill:setup}}`.
 
@@ -113,10 +133,20 @@ Ask yourself for each discovery:
 ## Workflow
 
 ### 1. Check for Existing Memory-Placement Guidance
+{{if:claude}}
 Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, any `.claude/rules/*.md` files, the user's global `~/.claude/CLAUDE.md`, and any `~/.claude/rules/*.md` files for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
+{{end}}
+{{if:kiro}}
+Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, any `.kiro/steering/*.md` files, and the user's global Kiro CLI steering files `~/.kiro/steering/*.md` (`$KIRO_HOME/steering/` when `KIRO_HOME` is set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
+{{end}}
 
 ### 2. Check Existing Memory Content
+{{if:claude}}
 Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global `~/.claude/CLAUDE.md` to avoid duplication — including cross-project entries already captured in user memory.
+{{end}}
+{{if:kiro}}
+Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) to avoid duplication — including cross-project entries already captured there.
+{{end}}
 
 ### 3. Early Exit if Nothing Found
 If no new strategic knowledge was discovered during this session:
@@ -135,7 +165,12 @@ Present discovered knowledge formatted for the chosen destination, tagging each 
 - Discovery 2
 ```
 
+{{if:claude}}
 ### 6. User Confirmation with {{ask}} Tool
+{{end}}
+{{if:kiro}}
+### 6. User Confirmation with Numbered Options
+{{end}}
 
 **CRITICAL**: Use {{ask_tool}} for granular selection of what to save.
 
@@ -143,8 +178,14 @@ Build options dynamically based on discoveries:
 - First option: "All knowledge" - save everything to its inferred destination
 - Last option before custom: "None" - skip saving entirely
 - Middle options: Individual knowledge items (up to 2-3 most significant), each labelled with its inferred destination
+{{if:claude}}
 - User can always type custom selection via "Other"
+{{end}}
+{{if:kiro}}
+- The user can always reply with free text instead of a number
+{{end}}
 
+{{if:claude}}
 Example with 3 discoveries:
 ```yaml
 question: "Which knowledge should I save?"
@@ -168,35 +209,86 @@ options:
   - label: "No"
     description: "Skip saving"
 ```
+{{end}}
+{{if:kiro}}
+Example with 3 discoveries:
+```text
+Which knowledge should I save?
+1. All (3 items) - Save all discovered patterns to their inferred destinations
+2. Service discovery pattern → rules.md - Project-wide convention for how modules find each other
+3. Local toolchain variant → rules.md - Per-checkout build runner override (only relevant on this machine)
+4. None - Skip saving, nothing worth keeping
+Reply with the numbers, or name the items in your own words.
+```
+
+Example with 1 discovery:
+```text
+Save this knowledge?
+1. Yes → rules.md - Save: [brief description of the discovery]
+2. No - Skip saving
+Reply with the number.
+```
+{{end}}
 
 After user selection:
 - "All" -> save everything to its inferred destination
 - "None" -> end without saving
 - Specific item -> save only that item, to the inferred destination shown in the label
+{{if:claude}}
 - "Other" -> user types custom selection of **which discoveries** to save (comma-separated item names). Destinations follow the labels shown — `"Other"` does NOT redirect a destination to an arbitrary path. To override a routing decision, the user should decline the auto-classification, edit the destination file manually, or re-invoke the skill with explicit instructions.
+{{end}}
+{{if:kiro}}
+- Free text -> the user names **which discoveries** to save (item numbers or names). Destinations follow the labels shown — free text does NOT redirect a destination to an arbitrary path. To override a routing decision, the user should decline the auto-classification, edit the destination file manually, or re-invoke the skill with explicit instructions.
+{{end}}
 
 ## Important Guidelines
 - Only capture genuinely new discoveries from this session
+{{if:claude}}
 - Don't duplicate existing `rules.md`, project AGENTS.md / CLAUDE.md / `CLAUDE.local.md`, or user CLAUDE.md content
+{{end}}
+{{if:kiro}}
+- Don't duplicate existing `rules.md`, project AGENTS.md / CLAUDE.md / `CLAUDE.local.md`, or user steering content
+{{end}}
 - Never write a file in the project repository
 - Focus on patterns observed, not specific code written
 - Keep descriptions concise and actionable
+{{if:claude}}
 - MUST use {{ask_tool}} for confirmation (not plain text questions)
+{{end}}
+{{if:kiro}}
+- MUST ask with numbered options for confirmation (not an open question)
+{{end}}
 - If no knowledge found, exit early without asking
 - **Defer to project- or user-level memory-placement guidance discovered in step 1** — do not override existing conventions with this skill's defaults
 
 ## Rules from the user's frustration
 
+{{if:claude}}
 Decision D25. A hook writes a record to `~/.claude/feedback/unhappy.jsonl` when a user prompt shows
+{{end}}
+{{if:kiro}}
+Decision D25. A hook writes a record to `~/.kiro/feedback/unhappy.jsonl` when a user prompt shows
+{{end}}
 that the user is unhappy with the agent. This job finds what the agent did wrong and makes a rule so
 that it does not happen again.
 
 ### Input
 
+{{if:claude}}
 - `~/.claude/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
+{{end}}
+{{if:kiro}}
+- `~/.kiro` in this section means `$KIRO_HOME` when `KIRO_HOME` is set.
+- `~/.kiro/feedback/unhappy.jsonl`: one JSON object per line. Fields: `ts` (local time,
+{{end}}
   `YYYY-MM-DDTHH:MM:SS`), `cwd` (project folder), `p` (probability), `prompt` (redacted text),
   `strength` (`mild` | `medium` | `strong`). A record without `strength` is `medium`.
+{{if:claude}}
 - `~/.claude/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
+{{end}}
+{{if:kiro}}
+- `~/.kiro/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
+{{end}}
 - The current conversation, and the session transcripts of the project. Read them only through
   the session reader (it knows where the harness keeps its logs): `S` is
   `python3 "{{devkit_root}}/hooks/sessions.py"`; `S list --harness {{harness_id}} --cwd <cwd>` lists the sessions
@@ -209,7 +301,12 @@ records with their id and strength:
 ```bash
 python3 -I - <<'EOF'
 import hashlib, json, os
+{{if:claude}}
 d = os.path.expanduser("~/.claude/feedback")
+{{end}}
+{{if:kiro}}
+d = os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"), "feedback")
+{{end}}
 def rid(r): return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
 done = set()
 if os.path.exists(os.path.join(d, "handled.jsonl")):
@@ -247,10 +344,18 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
    | Strength | Fix | Where |
    |---|---|---|
+{{if:claude}}
    | `strong` | A hard guard. A `permissions.deny` pattern, for example `Bash(git push --force *)`. If the action is a shell command, also a Codex rule. If no permission pattern can express it, a PreToolUse hook command. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: `~/.claude/settings.json` if the behaviour is wrong in all projects; `<cwd>/.claude/settings.local.json` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; hook script in `~/.claude/hooks/` |
    | `medium` | One dated rule line. | `~/.claude/CLAUDE.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A memory note (`type: feedback`) and one index line in `MEMORY.md`. | `~/.claude/projects/<project>/memory/` |
+{{end}}
+{{if:kiro}}
+   | `strong` | A hard guard. A deny rule, for example `Bash(git push --force *)` (devkit rule syntax; the renderer makes a Kiro CLI `shell` deny rule from it). If the action is a shell command, also a Codex rule. If no deny rule can express it, a guard script that a Kiro CLI PreToolUse hook runs. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: `~/.kiro/settings/permissions.yaml` if the behaviour is wrong in all projects; `~/.kiro/workspace-roots/<sha256(cwd)[:16]>/permissions.yaml` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; guard script in `~/.kiro/devkit/guards/` |
+   | `medium` | One dated rule line. | Global steering `~/.kiro/steering/devkit-rules.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
+   | `mild` | A note: one dated line (Kiro CLI has no auto-memory). | `<store>/notes/feedback.md` of the project in `cwd` |
+{{end}}
 
+{{if:claude}}
    - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
      guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
      to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
@@ -278,6 +383,36 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      (an `Edit` rule covers Write too). Never write a `Write(...)`, `Glob(...)` or `Grep(...)`
      rule: they never match. If the apply command is blocked, do not go around it with another
      write path: use the last item of **Limits**.
+{{end}}
+{{if:kiro}}
+   - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
+     guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
+     to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
+     Kiro CLI files. Use only these commands (`R` is `python3 "{{devkit_root}}/hooks/rules.py"`;
+     put each text in single quotes):
+
+     ```bash
+     R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
+     R add --scope project --project "<cwd>" --kind deny --match '<rule>'
+     R apply --harness kiro --scope global                       # or:
+     R apply --harness kiro --scope project --project "<cwd>"
+     ```
+
+     Write `<rule>` in the devkit rule syntax `Tool(pattern)`: `Bash(<command glob>)`,
+     `Read(<path>)` or `Edit(<path>)`; a path that starts with one `/` is the project root. The
+     renderer makes a Kiro CLI rule `{capability, match, effect}` from it: `Bash` -> `shell`,
+     `Read` -> `fs_read`, `Edit` -> `fs_write`. It prints each rule that Kiro CLI cannot express
+     ("no Kiro form"); report these. `apply` adds or makes stricter only, keeps every other rule,
+     writes atomically, makes a backup (`<file>.bak-<YYYYMMDD>`; project: in `<store>/backups/`)
+     and stops with exit 1 and no change if a file has a form that it does not understand.
+   - **Deny rule.** Global (`~/.kiro/settings/permissions.yaml`): `add --scope global --kind
+     deny`, then `apply --scope global`. Project (`~/.kiro/workspace-roots/<sha256(cwd)[:16]>/permissions.yaml`;
+     outside the repository; Kiro CLI reads it for the workspace `cwd`): `add --scope project`,
+     then `apply --scope project`. A deny rule wins over ask and allow rules. Syntax:
+     https://kiro.dev/docs/permissions.md. The agent's file tools cannot write these files (same
+     page, "Default behavior"), so no self-protect rule is necessary. If the apply command is
+     blocked, do not go around it with another write path: use the last item of **Limits**.
+{{end}}
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
      ```starlark
@@ -292,6 +427,7 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
      Prove it: `codex execpolicy check --rules ~/.codex/rules/devkit.rules <command tokens>` must
      show `forbidden`. Syntax: https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md
+{{if:claude}}
    - **Hook.** Write a small script `~/.devkit/rules/guards/devkit-guard-<slug>.sh` that reads
      the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
      to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
@@ -313,8 +449,42 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      worktree, branch or commit is necessary.
    - **Memory note.** Use the format of the notes that are in the folder: front matter `name`,
      `description`, `metadata.type: feedback`; body with the date, **Why:** and **How to apply:**.
+{{end}}
+{{if:kiro}}
+   - **Hook.** Write a small script `~/.devkit/rules/guards/devkit-guard-<slug>.sh` that reads
+     the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
+     to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
+     '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
+     apply --harness kiro --scope global`. `<tool name>` is the devkit name (`Bash`, `Write`,
+     `Edit`, `Read`); the renderer maps it to the Kiro CLI tool ID (`execute_bash`, `fs_write`,
+     `str_replace`, `read_file`). The renderer copies the script to `~/.kiro/devkit/guards/` and
+     adds a PreToolUse hook with that `matcher` to `~/.kiro/hooks/devkit-guards.json`. Prove it:
+     send one sample input (`{"tool_name": "execute_bash", "tool_input": {"command": "..."}}`)
+     to `~/.kiro/devkit/guards/devkit-guard-<slug>.sh` that must be blocked (exit 2) and one that
+     must pass (exit 0). Docs: https://kiro.dev/docs/hooks.md
+   - **Rule line.** Keep it to one line where possible: what to do, then the incident date and the
+     cause in brackets. Example:
+     `**Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
+     For a global rule, run `R add --scope global --kind line --match '<line>'` and `R apply
+     --harness kiro --scope global`: the renderer adds the line as a bullet to the devkit block of
+     the global steering file `~/.kiro/steering/devkit-rules.md` (front matter `inclusion:
+     always`: every Kiro CLI session loads it). To merge into an existing global line, edit the
+     line in `~/.devkit/rules/global.md` and in the devkit block of
+     `~/.kiro/steering/devkit-rules.md` to the same text.
+     For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
+     worktree, branch or commit is necessary.
+   - **Note.** Kiro CLI has no auto-memory. Append one line to `<store>/notes/feedback.md` (create
+     it with the heading `# Feedback notes`): `- YYYY-MM-DD: <what to watch>. Why: <cause>.` If
+     the user is unhappy again for the same cause, the next fix is a medium rule line.
+{{end}}
+{{if:claude}}
 5. **Mark as handled.** For each record, append to `~/.claude/feedback/handled.jsonl`:
    `{"id": "<id>", "handled": "<YYYY-MM-DD>", "strength": "<strength>", "action": "deny|codex-rule|hook|rule|memory|merged|none", "file": "<path>", "cause": "<one sentence>"}`.
+{{end}}
+{{if:kiro}}
+5. **Mark as handled.** For each record, append to `~/.kiro/feedback/handled.jsonl`:
+   `{"id": "<id>", "handled": "<YYYY-MM-DD>", "strength": "<strength>", "action": "deny|codex-rule|hook|rule|note|merged|none", "file": "<path>", "cause": "<one sentence>"}`.
+{{end}}
    Write this line only after the fix is in place and proved.
 6. **Report.** One line per change: `<file>: <rule>`. One line per record with action `none`.
 
@@ -327,7 +497,13 @@ If it prints nothing, report "no new unhappy records" and stop this job.
   rule. Do not explain the rule at length.
 - **No prompt text in rules.** Write the cause in your own words. Never copy the prompt, secrets or
   personal data into a rule, a note or `handled.jsonl`.
+{{if:claude}}
 - **No guess.** If you cannot find what the agent did wrong, do not invent a cause. Use a memory note
   that says what is unknown, and report it.
+{{end}}
+{{if:kiro}}
+- **No guess.** If you cannot find what the agent did wrong, do not invent a cause. Use a note
+  (see **Note**) that says what is unknown, and report it.
+{{end}}
 - If a guard file cannot be written (for example, a permission rule protects it), add the medium rule
   line instead and report the guard that the user must add.

@@ -4,6 +4,8 @@
 Sources: src/skills, src/agents, src/references, core/hooks (without core/hooks/tests),
 plus harness-only files from adapters/<harness>/ (see ADAPTERS).
 Placeholders {{name}} or {{name:arg}} are replaced with the text from harness/<h>.toml.
+Harness blocks: a line {{if:kiro}} (or {{if:claude,kiro}}) up to a line {{end}} goes only into
+the named harnesses; the two marker lines go into no output. No nesting.
 Needs Python 3.11+ (tomllib). Standard library only.
 """
 import argparse
@@ -41,6 +43,9 @@ ADAPTERS = {
 # Dev-only source folders that never go into an output
 EXCLUDED = ("core/hooks/tests",)
 PLACEHOLDER = re.compile(r"\{\{([a-z_]+)(?::([a-z0-9-]+))?\}\}")
+BLOCK_OPEN = re.compile(r"^[ \t]*\{\{if:([a-z]+(?:,[a-z]+)*)\}\}[ \t]*$")
+BLOCK_END = re.compile(r"^[ \t]*\{\{end\}\}[ \t]*$")
+BLOCK_ANY = re.compile(r"\{\{(if:[a-z,]*|end)\}\}")
 IGNORED = {"__pycache__", ".DS_Store"}
 # Source files that never go into an output: dot-folders and dot-files (.pytest_cache,
 # .swp), editor backups.
@@ -172,6 +177,35 @@ def agent_json(text, cfg, label):
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def select_blocks(text, harness, label):
+    """Keep the lines of {{if:...}} blocks that name this harness; drop the marker lines."""
+    if not BLOCK_ANY.search(text):
+        return text
+    out, open_line, keep = [], None, True
+    for number, line in enumerate(text.split("\n"), 1):
+        where = f"{label}:{number}"
+        start, end = BLOCK_OPEN.match(line), BLOCK_END.match(line)
+        if start:
+            if open_line is not None:
+                raise BuildError(f"{where}: nested {{{{if:...}}}} (block opened at line {open_line})")
+            names = start.group(1).split(",")
+            unknown = [n for n in names if n not in HARNESSES]
+            if unknown:
+                raise BuildError(f"{where}: unknown harness {', '.join(unknown)} in {line.strip()}")
+            open_line, keep = number, harness in names
+        elif end:
+            if open_line is None:
+                raise BuildError(f"{where}: {{{{end}}}} without {{{{if:...}}}}")
+            open_line, keep = None, True
+        elif BLOCK_ANY.search(line):
+            raise BuildError(f"{where}: a block marker must be on its own line")
+        elif keep:
+            out.append(line)
+    if open_line is not None:
+        raise BuildError(f"{label}:{open_line}: block {{{{if:...}}}} is not closed")
+    return "\n".join(out)
+
+
 def expand(text, table, label):
     """Replace placeholders. Fail with file:line for an unknown one."""
 
@@ -266,15 +300,18 @@ def render(root, harness):
             continue
         is_skill_md = skill is not None and rel.endswith("/SKILL.md") and (prefix or cfg.get("drop_frontmatter"))
         is_agent = cfg.get("agent_format") == "kiro-json" and rel.startswith("agents/") and rel.endswith(".md")
-        if PLACEHOLDER.search(text) or is_skill_md or is_agent:
-            text = expand(text, table, label)
+        # Harness blocks alone change no wording, so they add no GENERATED header.
+        has_placeholder = bool(PLACEHOLDER.search(BLOCK_ANY.sub("", text)))
+        if has_placeholder or is_skill_md or is_agent or BLOCK_ANY.search(text):
+            text = expand(select_blocks(text, harness, label), table, label)
             if is_agent:
                 result[f"agents/{cfg.get('agent_prefix', '')}{Path(rel).stem}.json"] = (
                     agent_json(text, cfg, label), False)
                 continue
             if is_skill_md:
                 text = transform_skill_md(text, cfg, skill)
-            text = add_header(text, rel, label)
+            if has_placeholder or is_skill_md:
+                text = add_header(text, rel, label)
             raw = text.encode("utf-8")
         result[rel] = (raw, os.access(path, os.X_OK))
     return result

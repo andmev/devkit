@@ -76,18 +76,11 @@ After design is validated, select the plan mode:
 
 Then use plain-text question with numbered options (stop and wait for the answer):
 
-```json
-{
-  "questions": [{
-    "question": "Design looks complete. What's next?",
-    "header": "Next step",
-    "options": [
-      {"label": "Write plan", "description": "Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via /devkit-plan (full or short mode)"},
-      {"label": "Quick plan", "description": "The design is small: write a one-task plan via /devkit-plan quick and run /devkit-exec"}
-    ],
-    "multiSelect": false
-  }]
-}
+```text
+Design looks complete. What's next?
+1. Write plan - Create the plan in the devkit store (~/.devkit/projects/<key>/plans/) via /devkit-plan (full or short mode)
+2. Quick plan - The design is small: write a one-task plan via /devkit-plan quick and run /devkit-exec
+Reply with the number.
 ```
 
 - **Write plan**: invoke `/devkit-plan full <task>` (or `/devkit-plan short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a `risky` route, the session guide also runs `ask-codex` on the plan before approval

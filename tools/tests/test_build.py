@@ -76,6 +76,64 @@ class PlaceholderTests(BuildCase):
         self.assertIn("opencode.toml", str(cm.exception))
 
 
+class HarnessBlockTests(BuildCase):
+    """{{if:<harness>[,<harness>]}} ... {{end}} on their own lines: the lines between them go
+    only into the named harnesses. The marker lines never go into an output."""
+
+    def write(self, text):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\ndescription: Demo skill\n---\n" + text)
+        return p
+
+    def body(self, harness):
+        build.build(self.root, [harness])
+        text = self.read("skills/demo/SKILL.md", harness).split("\n---\n", 1)[1]
+        return text.split("-->\n", 1)[1] if text.startswith("<!-- GENERATED") else text
+
+    def test_block_kept_only_for_its_harness(self):
+        self.write("a\n{{if:claude}}\nclaude {{ask}}\n{{end}}\n{{if:kiro}}\nkiro {{ask}}\n{{end}}\nz\n")
+        self.assertEqual(self.body("claude"), "a\nclaude AskUserQuestion\nz\n")
+        self.assertEqual(self.body("kiro"),
+                         "a\nkiro ask in plain text with numbered options, then stop and wait for the reply\nz\n")
+
+    def test_block_with_harness_list_and_indented_markers(self):
+        self.write("- item\n  {{if:claude,kiro}}\n  both\n  {{end}}\nz\n")
+        self.assertEqual(self.body("claude"), "- item\n  both\nz\n")
+        self.assertEqual(self.body("kiro"), "- item\n  both\nz\n")
+
+    def test_block_in_frontmatter(self):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\n{{if:claude}}\ndescription: C\n{{end}}\n{{if:kiro}}\n"
+                     "description: K\n{{end}}\n---\nbody\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertTrue(self.read("skills/demo/SKILL.md").startswith("---\nname: demo\ndescription: C\n---\n"))
+        self.assertIn("description: K\n", self.read("skills/demo/SKILL.md", "kiro"))
+
+    def test_blocks_alone_add_no_header(self):
+        p = self.root / "src/references/note.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("a\n{{if:kiro}}\nk\n{{end}}\nz\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertEqual(self.read("references/note.md"), "a\nz\n")
+        self.assertEqual(self.read("references/note.md", "kiro"), "a\nk\nz\n")
+
+    def test_errors_name_file_and_line(self):
+        cases = {
+            "x\n{{if:claude}}\na\n": ("SKILL.md:6", "not closed"),
+            "x\n{{end}}\n": ("SKILL.md:6", "without"),
+            "{{if:claude}}\n{{if:kiro}}\n{{end}}\n": ("SKILL.md:6", "nested"),
+            "{{if:claud}}\n{{end}}\n": ("SKILL.md:5", "unknown harness"),
+            "text {{if:claude}} more\n": ("SKILL.md:5", "own line"),
+        }
+        for text, (where, words) in cases.items():
+            with self.subTest(text=text):
+                self.write(text)
+                with self.assertRaises(build.BuildError) as cm:
+                    build.build(self.root, ["claude"])
+                self.assertIn(where, str(cm.exception))
+                self.assertIn(words, str(cm.exception))
+
+
 class HeaderTests(BuildCase):
     def test_markdown_frontmatter_header_after_frontmatter(self):
         build.build(self.root, ["claude"])

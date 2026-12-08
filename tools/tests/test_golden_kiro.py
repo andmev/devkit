@@ -19,7 +19,32 @@ import build  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "kiro"
 BANNED = ("AskUserQuestion", "CLAUDE_PLUGIN_ROOT")
-ROOT_REF = re.compile(r"\$\{KIRO_HOME:-\$HOME/\.kiro\}/(devkit/)?([A-Za-z0-9_./*-]+)")
+# Claude paths and Claude tool shapes that must not be in Kiro text (the user wants the exact
+# native text per harness). Kiro has no ask tool (numbered options in plain text), no todo tool,
+# no worktree tool; its sub-agent call is invoke_sub_agent; skills are called as /devkit-<name>.
+KIRO_BANNED = tuple(re.compile(p) for p in (
+    r"(~|\$HOME|<ABS_HOME>)/\.claude\b",
+    r"\.claude/settings",
+    r'"questions"\s*:',
+    r"multiSelect",
+    r"\bTaskCreate\b",
+    r"\bTaskUpdate\b",
+    r"\bEnterWorktree\b",
+    r"\bsubagent_type\b",
+    r"\bgeneral-purpose\b",
+    r"/devkit:",
+))
+# (file, line up to the first " @ ") that may keep a banned text. Only the copied-source
+# attribution lines: the project rule keeps them as they are (Source line, cut, not rewrite).
+BAN_ALLOWED = {
+    ("skills/devkit-backlog/SKILL.md",
+     "<!-- Source: umputun/cc-thingz plugins/workflow/skills/backlog/SKILL.md"),
+    ("skills/devkit-plan/SKILL.md",
+     "<!-- Source: umputun/cc-thingz plugins/planning/commands/make.md"),
+    ("skills/devkit-learn/SKILL.md",
+     "<!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md"),
+}
+ROOT_REF =re.compile(r"\$\{KIRO_HOME:-\$HOME/\.kiro\}/(devkit/)?([A-Za-z0-9_./*-]+)")
 
 
 def build_kiro(test):
@@ -97,6 +122,51 @@ class KiroGoldenTest(unittest.TestCase):
                 for word in BANNED:
                     with self.subTest(file=str(path.relative_to(REPO)), word=word):
                         self.assertNotIn(word, text)
+
+    def kiro_text_files(self, root):
+        """Text that the Kiro model reads: skills, agents, references and the hooks JSON.
+        kiro/hooks/*.py is shared Python code with a branch per harness, so it is not text."""
+        for path in sorted(root.rglob("*")):
+            rel = path.relative_to(root).as_posix()
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
+            if rel.startswith("hooks/") and not rel.endswith(".json"):
+                continue
+            yield rel, path.read_text()
+
+    def assert_no_claude_mechanisms(self, root):
+        for rel, text in self.kiro_text_files(root):
+            for number, line in enumerate(text.split("\n"), 1):
+                if (rel, line.split(" @ ")[0]) in BAN_ALLOWED:
+                    continue
+                for pattern in KIRO_BANNED:
+                    with self.subTest(file=rel, line=number, pattern=pattern.pattern):
+                        self.assertIsNone(pattern.search(line), line[:200])
+
+    def test_no_claude_paths_or_tool_shapes(self):
+        self.assert_no_claude_mechanisms(self.out)
+
+    def test_no_claude_paths_or_tool_shapes_in_committed_kiro_folder(self):
+        self.assert_no_claude_mechanisms(REPO / "kiro")
+
+    def test_ban_patterns_catch_examples(self):
+        for sample in ("read ~/.claude/feedback/x", "cp .claude/settings.local.json x",
+                       '  "questions": [{', '"multiSelect": false', "TaskCreate(subject=",
+                       "TaskUpdate(", "call EnterWorktree", "subagent_type=x", "general-purpose",
+                       "run /devkit:plan", "<ABS_HOME>/.claude/CLAUDE.md", "$HOME/.claude/x"):
+            with self.subTest(sample=sample):
+                self.assertTrue(any(p.search(sample) for p in KIRO_BANNED))
+        for sample in ("run /devkit-plan", "~/.kiro/steering/devkit-rules.md",
+                       "$main_tree/.claude/worktrees/x", ".claude/rules/testing.md"):
+            with self.subTest(sample=sample):
+                self.assertFalse(any(p.search(sample) for p in KIRO_BANNED))
+
+    def test_ask_examples_are_numbered_text(self):
+        for skill in ("devkit-plan", "devkit-brainstorm"):
+            with self.subTest(skill=skill):
+                text = self.text(f"skills/{skill}/SKILL.md")
+                self.assertRegex(text, r"(?m)^ *1\. .+\n *2\. ")
+                self.assertNotIn("```json\n{\n  \"questions\"", text)
 
     def test_ask_and_todo_use_exact_kiro_text(self):
         text = self.text("skills/devkit-plan/SKILL.md")

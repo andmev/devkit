@@ -332,6 +332,7 @@ after creating the file, tell user: "created plan: `<store>/plans/yyyymmdd-<task
 **short mode:** show a short summary of the plan (at most 8 lines: goal, tasks by title, the
 validation commands). Then use {{ask}}:
 
+{{if:claude}}
 ```json
 {
   "questions": [{
@@ -345,12 +346,22 @@ validation commands). Then use {{ask}}:
   }]
 }
 ```
+{{end}}
+{{if:kiro}}
+```text
+Approve the plan, or change it?
+1. Approve - Run {{skill:exec}} on this plan
+2. Change - Tell me what to change; I update the plan and ask again
+Reply with the number.
+```
+{{end}}
 
 - **Approve**: invoke `{{skill:exec}} <plan-file-path>` (absolute path).
 - **Change**: apply the changes to the plan file, show the summary again and ask again.
 
 **full mode:** use {{ask}}:
 
+{{if:claude}}
 ```json
 {
   "questions": [{
@@ -366,9 +377,21 @@ validation commands). Then use {{ask}}:
   }]
 }
 ```
+{{end}}
+{{if:kiro}}
+```text
+Plan created. What's next?
+1. Interactive review - Edit the plan file in your editor, then say 'done'
+2. Auto review - Automated analysis by the plan-review agent or the codex CLI
+3. Implement - Start implementing
+4. Done - Keep the plan file, no further action
+Reply with the number.
+```
+{{end}}
 
 - **Interactive review**: tell the user to edit the plan file in any editor (give the absolute path) and to say 'done'. Before the user edits, run `mkdir -p <store>/runs` and copy the plan to `<store>/runs/plan-before-<plan-name>.md`. Then run `diff -u <store>/runs/plan-before-<plan-name>.md <plan-file>` (exit 1 means that the files differ; the diff shows only the user's edits). Apply each change or question in the diff to the plan, and ask again with the remaining options. Do not use git for this: the plan is not in the repository.
 - **Auto review**: ask which reviewer to use:
+{{if:claude}}
   ```json
   {
     "questions": [{
@@ -382,11 +405,25 @@ validation commands). Then use {{ask}}:
     }]
   }
   ```
+{{end}}
+{{if:kiro}}
+  ```text
+  Which reviewer?
+  1. Plan-review agent - The devkit-plan-review agent checks problem definition, over-engineering, testing and conventions
+  2. External reviewer - Send the plan to the codex CLI
+  Reply with the number.
+  ```
+{{end}}
   - **Plan-review agent**: launch plan-review agent ({{subagent:plan-review}}), passing the absolute plan file path.
   - **External reviewer**: first run `python3 "{{devkit_root}}/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). On `deny`, do not send the plan: tell the user and offer the plan-review agent instead. On `ask`, ask the user once. Then launch the external-plan-review agent ({{subagent:external-plan-review}}), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
     - skipped or failed: show the status line to the user.
     - no issues found: tell the user.
+{{if:claude}}
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with {{ask}}, `multiSelect: true`: each question offers at most 3 findings plus a "None of these" option. With more findings, ask several questions in one call, and further calls past 4 questions. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
+{{end}}
+{{if:kiro}}
+    - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply in a plain-text question: one numbered option per finding, plus a last option "None of these"; the user may reply with several numbers (for example `1, 3`). Then stop and wait for the answer. Every finding is offered, none dropped to fit. Revise the plan file for the selected findings.
+{{end}}
 
   After review completes, ask again with the same options (minus "Auto review"). When the external review was skipped or failed, keep "Auto review": no review happened, and the plan-review agent needs no external tool.
 - **Implement**: invoke `{{skill:exec}} <plan-file-path>` (absolute path) at once. Code changes always go through exec (task subagents, review, Codex loop, PR); there is no in-session implementation path.
