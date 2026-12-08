@@ -95,6 +95,13 @@ class KiroGoldenTest(unittest.TestCase):
         self.assertEqual(self.text("skills/devkit-plan/SKILL.md"),
                          (GOLDEN / "skills/devkit-plan/SKILL.md").read_text())
 
+    def test_skills_have_no_forced_exec_rule(self):
+        for rel in ("skills/devkit-plan/SKILL.md", "skills/devkit-brainstorm/SKILL.md"):
+            with self.subTest(skill=rel):
+                t = self.text(rel)
+                self.assertNotIn("no in-session implementation path", t)
+                self.assertNotIn("Code changes always go through", t)
+
     def test_golden_agents(self):
         for name in ("devkit-plan-review.json", "devkit-worker.json"):
             with self.subTest(agent=name):

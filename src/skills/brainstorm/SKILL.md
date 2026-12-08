@@ -3,7 +3,7 @@ name: brainstorm
 description: Use before any creative work or significant changes. Activates on "brainstorm", "let's brainstorm", "deep analysis", "analyze this feature", "think through", "help me design", "explore options for", or when user asks for thorough analysis of changes, features, or architectural decisions. Guides collaborative dialogue to turn ideas into designs through one-at-a-time questions, approach exploration, and incremental validation.
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, Skill, {{ask}}, EnterPlanMode
 ---
-<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading; design notes go to the devkit store, never to the repository. -->
+<!-- Source: umputun/cc-thingz plugins/brainstorm/skills/brainstorm/SKILL.md @ 4dda38e, MIT. Changed: removed custom rules loading; design notes go to the devkit store, never to the repository; the quick plan option no longer says that code changes always go through exec. -->
 
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
@@ -101,7 +101,7 @@ Reply with the number.
 {{end}}
 
 - **Write plan**: invoke `{{skill:plan}} full <task>` (or `{{skill:plan}} short <task>` for a small task, see above) to create the plan file. Pass brainstorm context (discovered files, selected approach, design decisions) as arguments so the plan skill has full context without re-asking questions. For a `risky` route, the session guide also runs `ask-codex` on the plan before approval
-- **Quick plan**: invoke `{{skill:plan}} quick <task>`. Code changes always go through `{{skill:exec}}` (task subagent, review, Codex loop, PR), even when the design is simple.
+- **Quick plan**: invoke `{{skill:plan}} quick <task>`. Quick plan runs `{{skill:exec}}` after the plan. For a small change (the size threshold in the routing guide), the session can do the change itself instead; no plan is needed.
 
 ## Key Principles
 
