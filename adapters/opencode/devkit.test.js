@@ -1,4 +1,4 @@
-// Tests of the devkit OpenCode plugin. Run: node --test adapters/opencode/
+// Tests of the devkit OpenCode plugin. Run: node --test adapters/opencode/devkit.test.js
 // The Python calls are faked, except in the last group, which runs the real harness_io.py.
 import assert from "node:assert/strict"
 import {

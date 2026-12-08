@@ -42,7 +42,7 @@ jobs:
           package-manager-cache: false
 
       - name: OpenCode plugin tests (node --test)
-        run: node --test adapters/opencode/
+        run: node --test adapters/opencode/devkit.test.js
 
       - name: Hook tests (Python 3.12)
         run: python3 -m unittest discover -s core/hooks/tests -v
