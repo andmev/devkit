@@ -194,6 +194,7 @@ def build(root, harnesses):
         expected = render(root, harness)
         for rel in existing_files(out_root) - set(expected):
             (out_root / rel).unlink()
+        prune_empty_dirs(out_root)
         for rel, (raw, exe) in expected.items():
             target = out_root / rel
             target.parent.mkdir(parents=True, exist_ok=True)

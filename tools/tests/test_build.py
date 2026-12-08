@@ -149,6 +149,26 @@ class CheckTests(BuildCase):
         build.build(self.root, ["claude"])
         self.assertFalse(orphan.exists())
 
+    def test_build_replaces_output_dir_with_file(self):
+        build.build(self.root, ["claude"])
+        target = self.out() / "skills/demo/plain.txt"
+        target.unlink()
+        target.mkdir()
+        (target / "inner.txt").write_text("x\n")
+        build.build(self.root, ["claude"])
+        self.assertTrue(target.is_file())
+        self.assertEqual(build.check(self.root, ["claude"]), [])
+
+    def test_build_replaces_output_file_with_dir(self):
+        build.build(self.root, ["claude"])
+        stale = self.out() / "skills/demo/sub"
+        stale.write_text("x\n")
+        src = self.root / "src/skills/demo/sub"
+        src.mkdir()
+        (src / "n.txt").write_text("n\n")
+        build.build(self.root, ["claude"])
+        self.assertTrue((stale / "n.txt").is_file())
+
     def test_harness_claude_ignores_other_outputs(self):
         build.build(self.root, ["claude"])
         stray = self.root / build.OUTPUTS["kiro"] / "junk.txt"
