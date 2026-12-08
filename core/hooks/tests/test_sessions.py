@@ -23,6 +23,7 @@ import sessions
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sessions")
 CWD = "/work/proj"
+PENDING = "current turn: credits: pending (Kiro writes usage at turn end)"
 SCRIPT = os.path.join(HOOKS, "sessions.py")
 
 
@@ -128,7 +129,8 @@ class KiroReader(Base):
 
     def test_usage_in_credits(self):
         u = sessions.read_session("kiro", self.kpath)["usage"]
-        self.assertEqual(u, {"credits": 0.75, "unit": "credit"})
+        self.assertEqual(u, {"credits": 0.75, "unit": "credit", "lines": [
+            "turn 1: usage_summary 0.25 (Kiro)", "turn 2: usage_summary 0.5 (Kiro)"]})
 
     def test_no_usage_summary_gives_null_usage_not_error(self):
         p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
@@ -184,48 +186,83 @@ class KiroReader(Base):
     def test_kiro_credits_of_completed_turns_and_pending_current_turn(self):
         path = self.kiro_live([("t1", 3.22), ("t2", None)])
         u = sessions.read_session("kiro", path)["usage"]
-        self.assertEqual(u, {"credits": 3.22, "unit": "credit", "completed_turns": 1,
-                             "pending": "credits: pending (Kiro writes usage at turn end)"})
+        self.assertEqual(u, {"credits": 3.22, "unit": "credit", "lines": [
+            "turn 1: usage_summary 3.22 (Kiro)", PENDING]})
         subs = sessions.read_subagents("kiro", path)
         self.assertEqual(len(subs), 1)
         self.assertIsNone(subs[0]["usage"])           # a sub-execution never gets "pending"
 
     def test_kiro_only_the_current_turn_is_pending(self):
         u = sessions.read_session("kiro", self.kiro_live([("t1", None)]))["usage"]
-        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "completed_turns": 0,
-                             "pending": "credits: pending (Kiro writes usage at turn end)"})
+        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "lines": [PENDING]})
 
-    def test_kiro_current_turn_credits_from_a_per_turn_credit_split(self):
-        """creditSplit starts again at 0 in the new turn (a reset): the last value counts."""
-        path = self.kiro_live([("t1", 3.22, [(1.0, 0), (3.22, 0)]),
-                               ("t2", None, [(0, 0), (0.4, 0), (0.4, 0.6)])])
+    def test_kiro_completed_turn_shows_its_last_credit_split_as_written(self):
+        """No sums across turns and no reset detection: each value is copied as Kiro wrote it."""
+        path = self.kiro_live([("t1", 0.1, [(0.05, 0), (0.1, 2.0)]),
+                               ("t2", None, [(0.5, 0), (1.0, 0)])])
         u = sessions.read_session("kiro", path)["usage"]
-        self.assertEqual(u, {"credits": 3.22, "unit": "credit", "completed_turns": 1,
-                             "current_turn_credits": 1.0, "current_turn_source": "creditSplit"})
-
-    def test_kiro_current_turn_credits_from_a_session_cumulative_credit_split(self):
-        """creditSplit keeps growing over turns: the value at the turn start is subtracted."""
-        path = self.kiro_live([("t1", 3.22, [(1.0, 0), (3.22, 0)]),
-                               ("t2", None, [(3.22, 0), (3.62, 0.6)])])
-        u = sessions.read_session("kiro", path)["usage"]
-        self.assertEqual(u["current_turn_credits"], 1.0)
-        self.assertNotIn("pending", u)
+        self.assertEqual(u["lines"], [
+            "turn 1: usage_summary 0.1 (Kiro); creditSplit main 0.1, delegated 2 (Kiro)",
+            "current turn: creditSplit main 1, delegated 0 (Kiro, live)"])
+        self.assertNotIn("current_turn_credits", u)
 
     def test_kiro_current_turn_split_without_completed_turns(self):
         u = sessions.read_session("kiro", self.kiro_live(
             [("t1", None, [(0, 0), (0.2, 0.05)])]))["usage"]
-        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "completed_turns": 0,
-                             "current_turn_credits": 0.25, "current_turn_source": "creditSplit"})
+        self.assertEqual(u, {"credits": 0.0, "unit": "credit", "lines": [
+            "current turn: creditSplit main 0.2, delegated 0.05 (Kiro, live)"]})
 
     def test_kiro_split_only_in_a_completed_turn_keeps_pending(self):
         path = self.kiro_live([("t1", 3.22, [(3.22, 0)]), ("t2", None)])
         u = sessions.read_session("kiro", path)["usage"]
-        self.assertEqual(u["pending"], "credits: pending (Kiro writes usage at turn end)")
-        self.assertNotIn("current_turn_credits", u)
+        self.assertEqual(u["lines"], [
+            "turn 1: usage_summary 3.22 (Kiro); creditSplit main 3.22, delegated 0 (Kiro)",
+            PENDING])
 
     def test_kiro_all_turns_complete_has_no_pending_note(self):
         u = sessions.read_session("kiro", self.kiro_live([("t1", 1.5), ("t2", 0.25)]))["usage"]
-        self.assertEqual(u, {"credits": 1.75, "unit": "credit"})
+        self.assertEqual(u, {"credits": 1.75, "unit": "credit", "lines": [
+            "turn 1: usage_summary 1.5 (Kiro)", "turn 2: usage_summary 0.25 (Kiro)"]})
+
+    def real_kiro(self, keep=None, name="sess_v3_real"):
+        """fixtures/sessions/kiro/sess_v3_real: a kiro-cli 3.9.0 log (one turn, cut of hook
+        records and signatures). keep: the number of lines to keep (a turn still running)."""
+        with open(os.path.join(FIX, "kiro", "sess_v3_real", "messages.jsonl")) as f:
+            rows = f.readlines()
+        d = os.path.join(self.tmp, "kiro-real", name)
+        os.makedirs(d)
+        with open(os.path.join(d, "messages.jsonl"), "w") as f:
+            f.writelines(rows if keep is None else rows[:keep])
+        return os.path.join(d, "messages.jsonl"), rows
+
+    def test_kiro_real_v3_record_shape(self):
+        """Pins the real shape: creditSplit records have executionId "", come after
+        turn_start, the first has main 0 with auxiliary set, and the last main value equals
+        the usage_summary value."""
+        path, rows = self.real_kiro()
+        payloads = [json.loads(r)["payload"] for r in rows]
+        kinds = [p["type"] for p in payloads]
+        splits = [p for p in payloads if p.get("key") == "creditSplit"]
+        self.assertTrue(splits)
+        self.assertTrue(all(p["executionId"] == "" for p in splits))
+        self.assertLess(kinds.index("turn_start"), payloads.index(splits[0]))
+        self.assertEqual(splits[0]["value"]["main"], 0)
+        self.assertGreater(splits[0]["value"]["auxiliary"], 0)
+        summary = next(p for p in payloads if p["type"] == "usage_summary")
+        self.assertEqual(splits[-1]["value"]["main"],
+                         summary["promptTurnSummaries"][0]["usage"])
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u["lines"], ["turn 1: usage_summary 0.185302 (Kiro); "
+                                      "creditSplit main 0.185302, delegated 0 (Kiro)"])
+
+    def test_kiro_real_v3_turn_still_running(self):
+        """The same log cut before its usage_summary: the last creditSplit is the live line."""
+        _, rows = self.real_kiro()
+        cut = next(i for i, r in enumerate(rows) if '"usage_summary"' in r)
+        path, _ = self.real_kiro(keep=cut, name="sess_v3_live")
+        u = sessions.read_session("kiro", path)["usage"]
+        self.assertEqual(u["lines"], [
+            "current turn: creditSplit main 0.185302, delegated 0 (Kiro, live)"])
 
     def test_find_by_cwd_newest_first(self):
         found = sessions.find_sessions("kiro", CWD)
@@ -268,7 +305,8 @@ class KiroReader(Base):
         subs = sessions.read_subagents("kiro", self.kpath)
         self.assertEqual(len(subs), 1)
         self.assertEqual(subs[0]["session_id"], "x1")
-        self.assertEqual(subs[0]["usage"], {"credits": 0.1, "unit": "credit"})
+        self.assertEqual(subs[0]["usage"], {"credits": 0.1, "unit": "credit",
+                                            "lines": ["turn 1: usage_summary 0.1 (Kiro)"]})
         self.assertEqual(subs[0]["tool_uses"], 1)
 
     def test_subagent_identity_from_the_tool_call(self):

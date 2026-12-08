@@ -1620,8 +1620,7 @@ class CodeOperationTest(unittest.TestCase):
                 self.assertEqual(self.names({"operation": op, "file_path": "a.py"}),
                                  ["Read", "code"])
         for op in ("search_symbols", "lookup_symbols", "get_document_symbols",
-                   "pattern_search", "pattern_rewrite", "generate_codebase_overview",
-                   "search_codebase_map", "find_references", "goto_definition",
+                   "pattern_search", "pattern_rewrite", "find_references", "goto_definition",
                    "get_diagnostics", "get_hover", "get_completions"):
             self.assertIn(op, rules.KIRO_CODE_READ_OPS)
 
@@ -1634,19 +1633,30 @@ class CodeOperationTest(unittest.TestCase):
             with self.subTest(tool_input=tool_input):
                 self.assertEqual(self.names(tool_input), full)
         self.assertEqual(self.ns["candidates"]("code"), full)
-        for op in ("rename_symbol", "format_code", "format"):
+        # generate_codebase_overview, search_codebase_map: only a third-party cheat sheet
+        # names them, so they are not proven reads
+        for op in ("rename_symbol", "format_code", "format", "generate_codebase_overview",
+                   "search_codebase_map"):
             self.assertNotIn(op, rules.KIRO_CODE_READ_OPS)
+            self.assertEqual(self.names({"operation": op}), full)
 
     def test_pattern_rewrite_apply_flag_is_a_write(self):
         full = ["Edit", "Write", "MultiEdit", "Read", "code"]
         for flags in ({"apply": True}, {"write": True}, {"dry_run": False},
-                      {"preview": False}):
+                      {"preview": False}, {"apply": "true"}, {"apply": "TRUE"},
+                      {"write": "1"}, {"dry_run": "false"}, {"dry_run": "False"},
+                      {"preview": "0"}, {"apply": "yes"}, {"apply": 1}):
             with self.subTest(flags=flags):
                 tool_input = dict({"operation": "pattern_rewrite", "pattern": "a",
                                    "replacement": "b"}, **flags)
                 self.assertEqual(self.names(tool_input), full)
         self.assertEqual(self.names({"operation": "pattern_rewrite", "dry_run": True,
                                      "apply": False}), ["Read", "code"])
+        for flags in ({"apply": "false"}, {"apply": "0"}, {"dry_run": "TRUE"},
+                      {"preview": "1"}, {"write": " False "}, {"apply": None}):
+            with self.subTest(flags=flags):
+                tool_input = dict({"operation": "pattern_rewrite"}, **flags)
+                self.assertEqual(self.names(tool_input), ["Read", "code"])
 
     def test_guard_runner_uses_the_operation(self):
         d = tempfile.mkdtemp(prefix="devkit-runner-")

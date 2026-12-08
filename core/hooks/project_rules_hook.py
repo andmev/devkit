@@ -40,7 +40,8 @@ What it does, for each PreToolUse event (all tools; adapters/kiro/hooks.json):
    The `code` tool is a read for its read-only operations (rules.KIRO_CODE_READ_OPS;
    pattern_rewrite only previews in kiro-cli 3.9.0) and a write for every other operation
    (rename_symbol, format_code, an unknown or a missing one): a rename or format can change
-   files beyond its file_path, so every Edit/Write path rule matches it (fail toward blocking). WebFetch(domain:x), bare tool
+   files beyond its file_path, so every Edit/Write path rule and every path Read deny matches
+   it (fail toward blocking). WebFetch(domain:x), bare tool
    names and mcp__ names are supported; other forms are skipped, as the Kiro renderer reports
    them.
 5. A deny match: exit 2. An ask match: Kiro hooks cannot ask, so exit 2 with a message that
@@ -333,6 +334,10 @@ def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str
             return False
         if arg is None:
             return True
+        if code_wide_write(names) and (tool in _WRITE_NAMES or rec["kind"] == "deny"):
+            # a rename or format can touch any file: every Edit/Write path rule and every path
+            # Read deny (it blocks writes too) matches (fail toward blocking)
+            return True
         if tool == "Read" and covered & _READ_NAMES & set(names):
             # a read-class tool: every path input; none at all = devkit cannot see the reads
             targets = read_targets(names, tool_input, cwd)
@@ -340,8 +345,6 @@ def rule_matches(rec: dict, names: list, tool_input: dict, roots: list, cwd: str
                 return True
             return any(glob_overlaps(arg, t, roots) if is_glob else path_matches(arg, t, roots)
                        for t, is_glob in targets)
-        if tool in _WRITE_NAMES and code_wide_write(names):
-            return True                      # any write path rule: fail toward blocking
         path = tool_input.get("file_path")
         return isinstance(path, str) and os.path.isabs(path) and path_matches(arg, path, roots)
     if tool == "WebFetch":
@@ -408,22 +411,29 @@ def decide(event: dict, cwd: str) -> str:
     why = opaque_reason(command) if "Bash" in names and isinstance(command, str) else ""
     if why:
         note = " (%s, so devkit cannot see the program)" % why
-    elif code_wide_write(names):
-        op = tool_input.get("operation")
-        note = (" (the code operation %s can change files beyond its file_path, so every "
-                "Edit/Write path rule of the project applies; use fs_write or str_replace "
-                "for a file outside the rule)" % (
-                    op if isinstance(op, str) and op else "(none)"))
+    wide = not why and code_wide_write(names)
+    op = tool_input.get("operation")
+
+    def note_for(rec):
+        if not wide:
+            return note
+        m = rules._TOOL_RULE.match(rec["match"].strip())
+        kind = ("path Read deny rule (a Read deny also blocks writes)"
+                if m and m.group(1) == "Read" else "Edit/Write path rule")
+        return (" (the code operation %s can change files beyond its file_path, so every %s "
+                "of the project applies; use fs_write or str_replace for a file outside the "
+                "rule)" % (op if isinstance(op, str) and op else "(none)", kind))
     for rec in hits:
         if rec["kind"] == "deny":
             return PREFIX + "the rule `%s` (deny) blocks this %s call%s. Source: %s" % (
-                rec["match"], tool, note, source)
+                rec["match"], tool, note_for(rec), source)
     for rec in hits:
-        if note or not native_asks(cwd, rec):    # Kiro cannot see a run-time name either
+        if wide or note or not native_asks(cwd, rec):    # Kiro cannot see a run-time name either
             return PREFIX + ("the rule `%s` (ask) needs your approval%s, and a Kiro hook cannot "
                              "ask. Start Kiro in the project root %s (Kiro asks there), or "
                              "run it yourself. Source: %s" % (
-                                 rec["match"], note, main_root or (roots[0] if roots else cwd),
+                                 rec["match"], note_for(rec),
+                                 main_root or (roots[0] if roots else cwd),
                                  source))
     return ""
 

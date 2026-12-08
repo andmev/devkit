@@ -46,14 +46,14 @@ Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/
 For each subagent record:
 
 - `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
-{{if:claude,kiro}}
-- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+{{if:claude}}
+- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
 {{end}}
 {{if:opencode}}
 - `usage` is the sum for that subagent. For OpenCode it has `input_tokens`, `output_tokens`, `reasoning_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `total_tokens` and `cost`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a".
 {{end}}
 {{if:kiro}}
-- Kiro CLI credits: a sub-execution record has `usage: null` (Kiro logs no per-agent usage), so write "n/a (Kiro logs no per-agent usage)" for its credits. The main log `usage` has the session credits. Kiro writes a turn's credits only at the turn end, and this run's turn is still live: then `usage` has `credits` (the sum of the completed turns), `completed_turns`, and either `current_turn_credits` (live credits of this turn from Kiro's `creditSplit` records) or `pending`. Report `credits` when `completed_turns` is more than 0. Add `current_turn_credits` when it is there, for example "**Credits:** 1.2 (completed turns) + 0.8 (current turn, live)"; else add the `pending` text, for example "**Credits:** 1.2 (completed turns) + credits: pending (Kiro writes usage at turn end)". When `completed_turns` is 0, leave out the completed part. When `usage` is `null`, write "n/a (no usage_summary in the session log)". Never write a bare "n/a" for credits: always give the reason.
+- Kiro CLI credits: report only what Kiro wrote. A `usage` that is not `null` has `lines`: labelled values from the log, one per turn ("turn N: usage_summary X (Kiro)", with "; creditSplit main X, delegated Y (Kiro)" when that turn has creditSplit records), and for this run's live turn "current turn: creditSplit main X, delegated Y (Kiro, live)" or "current turn: credits: pending (Kiro writes usage at turn end)". Print every line verbatim, for every main log and every sub-execution record that has them; do not add, subtract or combine values. Add this sentence once: "Kiro does not document what creditSplit values mean across turns." When `usage` is `null`, write "n/a (<reason>)": "n/a (Kiro logs no per-agent usage)" for a sub-execution record, "n/a (no usage_summary in the session log)" for the main log. Every "n/a" for credits gives its reason.
 {{end}}
 - `tool_uses` is the number of tool calls.
 
@@ -108,7 +108,9 @@ Emit ONLY this markdown report — no preamble, no commentary:
 **Wall-clock:** <Xm Ys>   **Tokens:** <N>   **Agents:** <N>   **Tool uses:** <N>
 {{end}}
 {{if:kiro}}
-**Wall-clock:** <Xm Ys>   **Credits:** <N (completed turns) + current turn (live) or pending note, see above>   **Agents:** <N>   **Tool uses:** <N>
+**Wall-clock:** <Xm Ys>   **Agents:** <N>   **Tool uses:** <N>
+**Credits** (Kiro does not document what creditSplit values mean across turns):
+<each line of the main log `usage.lines`, verbatim, or n/a (reason)>
 {{end}}
 
 ### Per-phase

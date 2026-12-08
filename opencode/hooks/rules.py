@@ -858,20 +858,21 @@ KIRO_INPUT_KEYS = (
 # The Kiro `code` tool: its read-only operations. kiro.dev does not publish the operation
 # names; these come from kirodotdev/Kiro issue #9402 (search_symbols, lookup_symbols,
 # get_document_symbols, pattern_search, pattern_rewrite, get_diagnostics, find_references,
-# goto_definition, get_hover, get_completions), the Kiro CLI cheat sheet
-# (manojaiconf26.github.io/documents/kiro-cli-cheatsheet: generate_codebase_overview,
-# search_codebase_map) and live kiro-cli 3.9.0 hook payloads (get_document_symbols,
-# pattern_rewrite). pattern_rewrite "Always previews - use write tools to apply" in the 3.9.0
-# schema, so it is a read; an apply flag (KIRO_CODE_APPLY_FLAGS) makes it a write. Every other
+# goto_definition, get_hover, get_completions) and live kiro-cli 3.9.0 hook payloads
+# (get_document_symbols, pattern_rewrite). generate_codebase_overview and search_codebase_map
+# appear only in a third-party cheat sheet: not proven, so they stay writes. pattern_rewrite
+# "Always previews - use write tools to apply" in the 3.9.0 schema, so it is a read; an apply flag (KIRO_CODE_APPLY_FLAGS) makes it a write. Every other
 # operation (rename_symbol, format_code, format, an unknown or a missing one) is a write that
 # can change files beyond its file_path (https://kiro.dev/docs/tools/code-intelligence/,
 # Permissions): it keeps all names of KIRO_TOOLS (fail toward blocking).
 KIRO_CODE_READ_OPS = (
     "search_symbols", "lookup_symbols", "get_document_symbols", "pattern_search",
-    "pattern_rewrite", "generate_codebase_overview", "search_codebase_map",
-    "find_references", "goto_definition", "get_diagnostics", "get_hover", "get_completions",
+    "pattern_rewrite", "find_references", "goto_definition", "get_diagnostics", "get_hover",
+    "get_completions",
 )
-# key -> the value that asks pattern_rewrite to write (not in the 3.9.0 schema; a guard).
+# key -> the value that asks pattern_rewrite to write (not in the 3.9.0 schema; a guard). A
+# value counts as a bool or as a string "true"/"1"/"false"/"0" (any case); any other value
+# that is not null is a write (fail toward blocking).
 KIRO_CODE_APPLY_FLAGS = (("apply", True), ("write", True), ("dry_run", False),
                          ("preview", False))
 KIRO_CODE_READ_NAMES = ("Read",)
@@ -1094,8 +1095,25 @@ def code_reads_only(tool_input):
     op = tool_input.get("operation")
     if not isinstance(op, str) or op not in CODE_READ_OPS:
         return False
-    return not any(key in tool_input and tool_input[key] == value
-                   for key, value in CODE_APPLY_FLAGS)
+    for key, value in CODE_APPLY_FLAGS:
+        raw = tool_input.get(key)
+        flag = flag_value(raw)
+        if flag is value or (flag is None and raw is not None):
+            return False
+    return True
+
+
+def flag_value(value):
+    """A bool, or a string "true"/"1" or "false"/"0" (any case), as a bool; else None."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1"):
+            return True
+        if text in ("false", "0"):
+            return False
+    return None
 
 
 def candidates(kiro_name, tool_input=None):

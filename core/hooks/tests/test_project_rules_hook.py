@@ -148,6 +148,7 @@ class DenyTest(Base):
         # kiro-code-tool-permission-capability). A rename or format can change files beyond
         # file_path (https://kiro.dev/docs/tools/code-intelligence/, Permissions), so any
         # Edit/Write path deny of the project blocks it.
+        self.set_rules(RULES.replace("`Read(/.env*)` (deny), ", ""))
         for op in ("rename_symbol", "format_code", "format", "nobody_knows"):
             with self.subTest(op=op):
                 self.assertBlocked(self.repo, "code", {"operation": op,
@@ -162,6 +163,39 @@ class DenyTest(Base):
                                                "file_path": "src/app.py", "pattern": "a",
                                                "replacement": "b", "apply": True},
                            "Edit(/secret/**)")
+
+    def set_rules(self, line):
+        path = os.path.join(self.folder, "project.md")
+        with open(path) as f:
+            text = f.read().replace(RULES, line)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_code_write_meets_any_path_read_deny(self):
+        # a Read deny also blocks writes, and a rename can touch any file: every path Read
+        # deny of the project blocks a code write (fail toward blocking)
+        self.set_rules("- setup rules: `Read(/src/secrets/**)` (deny)\n")
+        for op in ("rename_symbol", "format_code", "nobody_knows"):
+            with self.subTest(op=op):
+                err = self.assertBlocked(self.repo, "code", {"operation": op,
+                                                             "file_path": "src/app.py"},
+                                         "Read(/src/secrets/**)", "(deny)",
+                                         "path Read deny rule")
+                self.assertNotIn("Edit/Write path rule", err)
+        self.assertAllowed(self.repo, "code", {"operation": "search_symbols",
+                                               "file_path": "src/app.py"})
+
+    def test_code_write_message_names_an_edit_rule(self):
+        self.set_rules("- setup rules: `Edit(/secret/**)` (deny)\n")
+        err = self.assertBlocked(self.repo, "code", {"operation": "rename_symbol",
+                                                     "file_path": "src/app.py"},
+                                 "Edit(/secret/**)", "Edit/Write path rule")
+        self.assertNotIn("Read deny", err)
+
+    def test_code_write_ignores_a_read_ask_rule_elsewhere(self):
+        self.set_rules("- setup rules: `Read(/docs/**)` (ask)\n")
+        self.assertAllowed(self.repo, "code", {"operation": "rename_symbol",
+                                               "file_path": "src/app.py"})
 
     def test_code_read_operations_are_reads(self):
         # pattern_rewrite "Always previews - use write tools to apply" (kiro-cli 3.9.0)
@@ -190,7 +224,8 @@ class DenyTest(Base):
             f.write("- learn rules: `Write(/docs/**)` (ask)\n")
         path = os.path.join(self.folder, "project.md")
         with open(path) as f:
-            text = f.read().replace("`Edit(/secret/**)` (deny), ", "")
+            text = f.read().replace("`Edit(/secret/**)` (deny), ", "").replace(
+                "`Read(/.env*)` (deny), ", "")
         with open(path, "w") as f:
             f.write(text)
         self.assertBlocked(self.repo, "code", {"operation": "rename_symbol",

@@ -266,8 +266,9 @@ def _find_claude(cwd):
 KIRO_PENDING = "credits: pending (Kiro writes usage at turn end)"
 
 
-def _kiro_usage(credits):
-    return {"credits": round(credits, 6), "unit": "credit"}
+def _kiro_num(value):
+    text = "%.6f" % round(float(value), 6)
+    return text.rstrip("0").rstrip(".") or "0"
 
 
 def _kiro_turn(payload):
@@ -278,32 +279,34 @@ def _kiro_turn(payload):
 
 
 def _kiro_split(payload):
-    """main + delegated credits of a `creditSplit` record, else None. Real shape (kiro-cli
-    3.9.0, notes/20261208-harness-fixtures/kiro/v3-messages.sample.jsonl): `{"type":
-    "session_metadata", "key": "creditSplit", "value": {"main", "delegated", "auxiliary"},
-    "executionId": ""}`, written after each model call. The values are CUMULATIVE, not per
-    message: in that log `main` only grows (0, 0.036, ..., 0.1853) and its last value equals
-    the turn's usage_summary credits (0.1853); VulcanBench saw the same (docs/DECISIONS.md:
-    usage_summary equals the main share of creditSplit). `auxiliary` (session titles) is not
-    in usage_summary, so it is left out; `delegated` is sub-agent work, so it counts.
-    Whether the sum restarts per turn or runs over the session is not proven (one-turn
-    log): _read_kiro handles both."""
+    """(main, delegated) of a `creditSplit` record as Kiro wrote them, else None. Real shape
+    (kiro-cli 3.9.0, fixtures/sessions/kiro/sess_v3_real): `{"type": "session_metadata",
+    "key": "creditSplit", "value": {"main", "delegated", "auxiliary"}, "executionId": ""}`,
+    written after each model call. Kiro does not document what the values mean across turns
+    (per turn or a running total), so the reader only copies the last record of a turn and
+    never adds, subtracts or compares values."""
     if payload.get("key") != "creditSplit" or not isinstance(payload.get("value"), dict):
         return None
     parts = [payload["value"].get(k) for k in ("main", "delegated")]
-    nums = [v for v in parts if isinstance(v, (int, float)) and not isinstance(v, bool)]
-    return float(sum(nums)) if nums else None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in parts):
+        return None
+    return tuple(parts)
+
+
+def _kiro_split_text(split):
+    return "creditSplit main %s, delegated %s" % (_kiro_num(split[0]), _kiro_num(split[1]))
 
 
 def _read_kiro(path, max_chars, session_id=None):
-    """session_id is given for a sub-execution log (no pending note for it)."""
+    """session_id is given for a sub-execution log (no live or pending line for it).
+    usage: {credits (the sum of the usage_summary values), unit, lines}. `lines` are labelled
+    values that Kiro wrote, one per turn, for the stats report to print verbatim."""
     rec = _record("kiro", path, session_id or os.path.basename(os.path.dirname(path)))
     credits, has_usage = 0.0, False
-    completed = 0
+    lines = []
+    turns = 0
     open_turn = None          # the last turn_start without its usage_summary (True: no ID)
-    split_last = None         # the last creditSplit sum of the log
-    split_base = None         # creditSplit sum at the start of the open turn
-    turn_splits = []          # creditSplit sums inside the open turn
+    turn_split = None         # the last creditSplit (main, delegated) of the open turn
     tool_names = {}
     for obj in _lines(path):
         _stamp(rec, obj.get("timestamp"))
@@ -332,37 +335,37 @@ def _read_kiro(path, max_chars, session_id=None):
                 "text": _cut_marked(_block_text(payload.get("content")))})
         elif kind == "turn_start":
             open_turn = _kiro_turn(payload) or True
-            split_base, turn_splits = split_last, []
+            turn_split = None
         elif kind == "session_metadata":
-            value = _kiro_split(payload)
-            if value is not None:
-                split_last = value
-                if open_turn is not None:
-                    turn_splits.append(value)
+            split = _kiro_split(payload)
+            if split is not None and open_turn is not None:
+                turn_split = split
         elif kind == "usage_summary":
+            values = []
             for turn in payload.get("promptTurnSummaries") or []:
                 value = turn.get("usage") if isinstance(turn, dict) else None
-                if isinstance(value, (int, float)):
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
                     credits += value
                     has_usage = True
-            completed += 1
+                    values.append(_kiro_num(value))
             ident = _kiro_turn(payload)
-            if open_turn is True or ident is None or ident == open_turn:
-                open_turn = None
+            closes = open_turn is True or ident is None or ident == open_turn
+            turns += 1
+            line = "turn %d: usage_summary %s (Kiro)" % (
+                turns, " + ".join(values) if values else "none")
+            if closes and turn_split is not None:
+                line += "; %s (Kiro)" % _kiro_split_text(turn_split)
+            lines.append(line)
+            if closes:
+                open_turn, turn_split = None, None
     if open_turn is not None and session_id is None:
-        rec["usage"] = dict(_kiro_usage(credits), completed_turns=completed)
-        if turn_splits:
-            # Session-cumulative: subtract the sum at the turn start. A value below that start
-            # means the sum restarted in this turn (per-turn): then the last value is the turn.
-            base = split_base or 0.0
-            now = turn_splits[-1]
-            current = now if any(v < base for v in turn_splits) else now - base
-            rec["usage"].update(current_turn_credits=round(current, 6),
-                                current_turn_source="creditSplit")
+        if turn_split is not None:
+            lines.append("current turn: %s (Kiro, live)" % _kiro_split_text(turn_split))
         else:
-            rec["usage"]["pending"] = KIRO_PENDING
+            lines.append("current turn: " + KIRO_PENDING)
+        rec["usage"] = {"credits": round(credits, 6), "unit": "credit", "lines": lines}
     elif has_usage:
-        rec["usage"] = _kiro_usage(credits)
+        rec["usage"] = {"credits": round(credits, 6), "unit": "credit", "lines": lines}
     return rec
 
 

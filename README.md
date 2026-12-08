@@ -69,10 +69,11 @@ only previews) count as reads. `rename_symbol`, `format_code`, `format` and ever
 count as writes: a project Edit/Write deny or ask rule blocks them, because a rename can change
 other files than `file_path`.
 
-Kiro exec stats show credits of completed turns. Kiro writes usage at turn end, so for the current
-turn the stats show live credits from `creditSplit` (main plus delegated) when Kiro has written
-it, else the note "credits: pending (Kiro writes usage at turn end)". The lead pastes the stats
-block verbatim into the final report.
+Kiro exec stats show only the credit values that Kiro wrote, with labels: per completed turn the
+`usage_summary` value and the last `creditSplit` (main, delegated) of that turn; for the current
+turn the last `creditSplit` (live), else the note "credits: pending (Kiro writes usage at turn
+end)". Kiro does not document what `creditSplit` values mean across turns, so the stats add no
+values. The lead pastes the stats block verbatim into the final report.
 
 ### OpenCode (v2.4.5)
 
