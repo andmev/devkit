@@ -54,7 +54,7 @@ STEP 2 - VALIDATE:
 STEP 3 - COMPLETE (after validation passes):
 - Edit PLAN_FILE_PATH (absolute path, outside the repository) and change [ ] to [x] for each checkbox you implemented in the current Task section
 - If Task sections are complete but Success criteria, Overview, or Context has [ ] items that the implementation satisfies, mark them [x] too
-- Commit all changes using the script: bash {{devkit_root}}/skills/exec/scripts/stage-and-commit.sh "<message>" file1 file2 ...
+- Commit all changes using the script: bash {{skill_dir:exec}}/scripts/stage-and-commit.sh "<message>" file1 file2 ...
   List all changed repository files explicitly (source files, test files). Do NOT list the plan file: it is not in the repository.
   Commit style: COMMIT_STYLE. If it is "none", use "feat: <brief task description>".
   Do not put devkit notes in the message (no plan or store paths, no task numbers, no word "devkit").
@@ -62,7 +62,7 @@ STEP 3 - COMPLETE (after validation passes):
 
 STEP 4 - LOG PROGRESS (after commit):
 Write the log text with the Write tool to the file PROGRESS_FILE_PATH.task-N.txt (overwrite it), then append that file:
-bash {{devkit_root}}/skills/exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
+bash {{skill_dir:exec}}/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
 The file holds these lines:
 task N: <title>
 - modified: <files>

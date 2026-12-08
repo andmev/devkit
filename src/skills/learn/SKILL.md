@@ -121,7 +121,7 @@ Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.
 ### 3. Early Exit if Nothing Found
 If no new strategic knowledge was discovered during this session:
 - Report "no new strategic knowledge to capture"
-- Do NOT use {{ask}} tool
+- Do NOT use {{ask_tool}}
 - End the skill execution
 
 ### 4. Classify Each Discovery
@@ -137,7 +137,7 @@ Present discovered knowledge formatted for the chosen destination, tagging each 
 
 ### 6. User Confirmation with {{ask}} Tool
 
-**CRITICAL**: Use {{ask}} tool for granular selection of what to save.
+**CRITICAL**: Use {{ask_tool}} for granular selection of what to save.
 
 Build options dynamically based on discoveries:
 - First option: "All knowledge" - save everything to its inferred destination
@@ -181,7 +181,7 @@ After user selection:
 - Never write a file in the project repository
 - Focus on patterns observed, not specific code written
 - Keep descriptions concise and actionable
-- MUST use {{ask}} tool for confirmation (not plain text questions)
+- MUST use {{ask_tool}} for confirmation (not plain text questions)
 - If no knowledge found, exit early without asking
 - **Defer to project- or user-level memory-placement guidance discovered in step 1** — do not override existing conventions with this skill's defaults
 

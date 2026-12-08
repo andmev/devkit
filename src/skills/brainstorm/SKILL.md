@@ -74,7 +74,7 @@ After design is validated, select the plan mode:
 - `full` — the default. Use it for a complex or risky task.
 - `short` — use it when the brainstorm showed that the task is small (few files, one clear approach, no risky area). Tell the user: "The brainstorm shows that this task is small, so I use the plan skill in short mode."
 
-Then use {{ask}} tool:
+Then use {{ask_tool}}:
 
 ```json
 {

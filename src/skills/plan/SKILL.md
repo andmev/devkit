@@ -112,7 +112,7 @@ before asking questions, understand what the user is working on:
 
 (full mode. short mode: at most 3 questions, see "Modes". quick mode: skip this step.)
 
-show the discovered context, then ask questions **one at a time** using the {{ask}} tool:
+show the discovered context, then ask questions **one at a time** using the {{ask_tool}}:
 
 "based on your request, i found: [context summary]"
 
@@ -167,7 +167,7 @@ i see three options:
 which direction appeals to you?
 ```
 
-use {{ask}} tool to let user select preferred approach before creating the plan.
+use {{ask_tool}} to let user select preferred approach before creating the plan.
 
 **skip this step** if:
 - the implementation approach is obvious (single clear path)

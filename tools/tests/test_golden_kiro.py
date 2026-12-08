@@ -1,0 +1,183 @@
+"""Kiro CLI output: golden files, naming rules, layout and the Claude-name ban.
+
+The golden files in tools/tests/golden/kiro/ are the expected build output for one skill
+(devkit-plan), two agents (plan-review and worker), the hooks file and the routing guide.
+To refresh them after an intended change: build kiro, review the diff, copy the files.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _claude_build import REPO, SOURCE_DIRS  # noqa: E402
+import build  # noqa: E402
+
+GOLDEN = Path(__file__).resolve().parent / "golden" / "kiro"
+BANNED = ("AskUserQuestion", "CLAUDE_PLUGIN_ROOT")
+ROOT_REF = re.compile(r"\$\{KIRO_HOME:-\$HOME/\.kiro\}/(devkit/)?([A-Za-z0-9_./*-]+)")
+
+
+def build_kiro(test):
+    tmp = Path(tempfile.mkdtemp(prefix="devkit-build-kiro-"))
+    test.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+    for name in SOURCE_DIRS:
+        if (REPO / name).is_dir():
+            shutil.copytree(REPO / name, tmp / name,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    build.build(tmp, ["kiro"])
+    return tmp / build.OUTPUTS["kiro"]
+
+
+class KiroGoldenTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._case = cls("test_committed_output_is_current")
+        cls.out = build_kiro(cls._case)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._case.doCleanups()
+
+    def files(self):
+        return sorted(p for p in self.out.rglob("*") if p.is_file())
+
+    def text(self, rel):
+        return (self.out / rel).read_text()
+
+    def test_committed_output_is_current(self):
+        self.assertEqual(build.check(REPO, ["kiro"]), [])
+
+    def test_golden_skill(self):
+        self.assertEqual(self.text("skills/devkit-plan/SKILL.md"),
+                         (GOLDEN / "skills/devkit-plan/SKILL.md").read_text())
+
+    def test_golden_agents(self):
+        for name in ("devkit-plan-review.json", "devkit-worker.json"):
+            with self.subTest(agent=name):
+                self.assertEqual(self.text(f"agents/{name}"),
+                                 (GOLDEN / "agents" / name).read_text())
+
+    def test_golden_hooks_file_and_guide(self):
+        self.assertEqual(self.text("hooks/devkit.json"), (GOLDEN / "hooks/devkit.json").read_text())
+        self.assertEqual(self.text("references/routing.md"), (GOLDEN / "routing.md").read_text())
+
+    def test_skill_folder_equals_name_equals_prefix(self):
+        skills = sorted(p for p in (self.out / "skills").iterdir() if p.is_dir())
+        self.assertEqual(len(skills), 7)
+        for folder in skills:
+            with self.subTest(skill=folder.name):
+                head = (folder / "SKILL.md").read_text().split("\n---\n", 1)[0]
+                name = re.search(r"^name: (.+)$", head, re.M).group(1)
+                self.assertEqual(name, folder.name)
+                self.assertTrue(re.fullmatch(r"devkit-[a-z0-9-]{1,56}", name))
+                desc = re.search(r"^description: (.+)$", head, re.M).group(1)
+                self.assertLessEqual(len(desc), 1024 + 2)   # Kiro limit, quotes included
+                for key in ("allowed-tools", "argument-hint"):
+                    self.assertNotRegex(head, rf"(?m)^{key}:")
+
+    def test_no_claude_names_anywhere(self):
+        for path in self.files():
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            for word in BANNED:
+                with self.subTest(file=str(path.relative_to(self.out)), word=word):
+                    self.assertNotIn(word, text)
+
+    def test_no_claude_names_in_committed_kiro_folder(self):
+        for path in sorted((REPO / "kiro").rglob("*")):
+            if path.is_file() and path.suffix != ".pyc" and "__pycache__" not in path.parts:
+                text = path.read_text()
+                for word in BANNED:
+                    with self.subTest(file=str(path.relative_to(REPO)), word=word):
+                        self.assertNotIn(word, text)
+
+    def test_ask_and_todo_use_exact_kiro_text(self):
+        text = self.text("skills/devkit-plan/SKILL.md")
+        self.assertIn("a plain-text question with numbered options, then stop and wait for the answer",
+                      text)
+        exec_text = self.text("skills/devkit-exec/SKILL.md")
+        self.assertIn("- [ ] Review - one fresh review agent + fixer", exec_text)
+        self.assertIn("invoke_sub_agent tool", exec_text)
+        self.assertIn('`name: "devkit-worker"`', exec_text)
+        self.assertIn("/devkit-exec", text)
+        self.assertIn("/devkit-...", self.text("references/routing.md"))
+        self.assertNotIn("EnterWorktree", exec_text)
+        self.assertNotIn("TaskCreate", exec_text)
+
+    def test_agents_are_valid_json_with_static_model_and_skills(self):
+        agents = sorted((self.out / "agents").glob("*.json"))
+        self.assertEqual([a.name for a in agents],
+                         ["devkit-external-plan-review.json", "devkit-plan-review.json",
+                          "devkit-worker.json"])
+        for path in agents:
+            with self.subTest(agent=path.name):
+                data = json.loads(path.read_text())
+                self.assertEqual(path.stem, data["name"])
+                self.assertIn("skill://~/.kiro/skills/devkit-*/SKILL.md", data["resources"])
+                self.assertTrue(data["prompt"].strip())
+        worker = json.loads((self.out / "agents/devkit-worker.json").read_text())
+        self.assertEqual(worker["model"], "claude-sonnet-5.5")
+        self.assertEqual(worker["tools"], ["*"])
+        review = json.loads((self.out / "agents/devkit-plan-review.json").read_text())
+        self.assertEqual(review["tools"], ["read", "shell"])
+        self.assertEqual(review["model"], "claude-opus-5.5")
+
+    def test_hooks_file_commands_exist(self):
+        data = json.loads(self.text("hooks/devkit.json"))
+        self.assertEqual(data["version"], "v1")
+        triggers = {h["trigger"] for h in data["hooks"]}
+        self.assertEqual(triggers, {"SessionStart", "UserPromptSubmit"})
+        for hook in data["hooks"]:
+            command = hook["action"]["command"]
+            self.assertIn("--harness kiro", command)
+            self.assertTrue(command.startswith('python3 "${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/'))
+            for devkit, rel in ROOT_REF.findall(command):
+                with self.subTest(hook=hook["name"], ref=rel):
+                    self.assertTrue((self.out / rel.split('"')[0]).is_file())
+
+    def test_layout_every_referenced_path_exists(self):
+        """Each ${KIRO_HOME:-$HOME/.kiro}/devkit/... or .../skills/devkit-x/... path in a
+        skill, agent or reference points to a file of the output (installed layout)."""
+        count = 0
+        for path in self.files():
+            try:
+                text = path.read_text()
+            except UnicodeDecodeError:
+                continue
+            for devkit, rel in ROOT_REF.findall(text):
+                rel = rel.rstrip(".,:;)`'\"")
+                if rel == "devkit":                      # the install root itself
+                    continue
+                if "*" in rel or rel.endswith("/"):
+                    folder = rel.split("*")[0].rstrip("/")
+                    target = self.out / folder
+                    ok = target.exists()
+                else:
+                    ok = (self.out / rel).exists()
+                count += 1
+                with self.subTest(file=str(path.relative_to(self.out)), ref=rel):
+                    self.assertTrue(ok)
+        self.assertGreater(count, 20)
+
+    def test_session_guide_assets_exist(self):
+        self.assertTrue((self.out / "references/routing.md").is_file())
+        for script in ("session_guide.py", "jev_prompt.py", "jev_router.py", "rules.py",
+                       "sessions.py", "harness_io.py", "devkitlib.py"):
+            self.assertTrue((self.out / "hooks" / script).is_file(), script)
+        self.assertFalse((self.out / "hooks/tests").exists())
+
+    def test_worker_is_only_in_kiro(self):
+        self.assertTrue((self.out / "agents/devkit-worker.json").is_file())
+        claude = REPO / "plugins/devkit/agents"
+        self.assertFalse((claude / "worker.md").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

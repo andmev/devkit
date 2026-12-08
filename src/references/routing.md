@@ -39,4 +39,4 @@ Rules for all classes:
   task subagent, review, Codex loop, PR. Never edit code outside `exec`.
 - At each stage, say in one line where we are and what comes next, for example
   "Stage 2/4: plan. Next: your approval."
-- A slash command (`/devkit:...`) is a manual override. Do what it says.
+- A slash command (`{{skill_any}}`) is a manual override. Do what it says.

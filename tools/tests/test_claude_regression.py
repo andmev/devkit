@@ -17,7 +17,9 @@ BASE = "c985257"
 PREFIX = "plugins/devkit/"
 EXCLUDED = ("hooks/tests/",)  # dev-only files, moved to core/hooks/tests
 # Hook scripts: behaviour tests, not bytes. harness_io.py is new.
-SCRIPTS = ("hooks/session_guide.py", "hooks/jev_prompt.py", "hooks/jev_router.py")
+# devkitlib.py: only its docstring changed (no Claude name in the Kiro output, Task 8).
+SCRIPTS = ("hooks/session_guide.py", "hooks/jev_prompt.py", "hooks/jev_router.py",
+           "hooks/devkitlib.py")
 NEW = ("hooks/harness_io.py", "hooks/rules.py", "hooks/sessions.py")
 # Skill text that changed on purpose: setup and learn write rules through hooks/rules.py
 # (Task 6, one rule set). rules.py tests check that the written Claude files are the same.

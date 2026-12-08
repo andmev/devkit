@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "devkit-session-guide",
+      "trigger": "SessionStart",
+      "action": { "type": "command", "command": "python3 \"${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/session_guide.py\" --harness kiro" },
+      "timeout": 5
+    },
+    {
+      "name": "devkit-prompt",
+      "trigger": "UserPromptSubmit",
+      "action": { "type": "command", "command": "python3 \"${KIRO_HOME:-$HOME/.kiro}/devkit/hooks/jev_prompt.py\" --harness kiro" },
+      "timeout": 5
+    }
+  ]
+}

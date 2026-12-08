@@ -15,7 +15,7 @@ You are an expert plan reviewer specializing in validating implementation plans 
 
 ## Plan Structure Reference
 
-The plan template is defined in `{{devkit_root}}/skills/plan/SKILL.md` (referred to as "plan template" below).
+The plan template is defined in `{{skill_dir:plan}}/SKILL.md` (referred to as "plan template" below).
 
 The plan template defines:
 - Required plan sections (Overview, Context, Development Approach, Implementation Steps, etc.)

@@ -1,7 +1,7 @@
-"""Tests for rules.py: one canonical rule set and the Claude renderer.
+"""Tests for rules.py: one canonical rule set, the Claude renderer and the Kiro renderer.
 
 Every test uses a temporary HOME and a temporary DEVKIT_HOME. No test reads or writes the
-real ~/.claude, ~/.devkit or a real project.
+real ~/.claude, ~/.kiro, ~/.devkit or a real project (Kiro tests use a temporary KIRO_HOME).
 """
 import io
 import json
@@ -513,6 +513,384 @@ class CliTest(Base):
                            env=env, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(repo, ".claude", "settings.local.json")))
+
+
+# ---- Kiro renderer -----------------------------------------------------------------
+
+class KiroBase(Base):
+    """Kiro files go below a temporary KIRO_HOME. HOME is temporary too."""
+
+    def setUp(self):
+        super().setUp()
+        self.kiro = os.path.join(self.home, "kiro-home")
+        patch = mock.patch.dict(os.environ, {"KIRO_HOME": self.kiro})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ws_file(self, repo):
+        return os.path.join(self.kiro, "workspace-roots", rules.kiro_workspace_hash(repo),
+                            "permissions.yaml")
+
+    def user_file(self):
+        return os.path.join(self.kiro, "settings", "permissions.yaml")
+
+    def items(self, path):
+        """[(capability, match list or None, effect)] of a permissions.yaml."""
+        return [(i["capability"], i["match"], i["effect"])
+                for i in rules._yaml_rules(read(path), path)["items"]]
+
+
+class KiroTranslateTest(unittest.TestCase):
+    def test_translations(self):
+        t = rules.kiro_permission
+        self.assertEqual(t("Bash(git push * develop*)"), ("shell", ["git push * develop*"]))
+        self.assertEqual(t("Bash(npm run:*)"), ("shell", ["npm run*"]))
+        self.assertEqual(t("Bash"), ("shell", None))
+        self.assertEqual(t("Read(/.env*)"), ("fs_read", [".env*"]))
+        self.assertEqual(t("Read(/**/.env*)"), ("fs_read", ["**/.env*"]))
+        self.assertEqual(t("Read(.env)"), ("fs_read", ["**/.env"]))
+        self.assertEqual(t("Read(//etc/passwd)"), ("fs_read", ["/etc/passwd"]))
+        self.assertEqual(t("Read(~/.ssh/**)"), ("fs_read", ["~/.ssh/**"]))
+        self.assertEqual(t("Edit(/.claude/settings.local.json)"),
+                         ("fs_write", [".claude/settings.local.json"]))
+        self.assertEqual(t("Write(/src/**)"), ("fs_write", ["src/**"]))
+        self.assertEqual(t("MultiEdit"), ("fs_write", None))
+        self.assertEqual(t("WebFetch(domain:example.com)"), ("web_fetch", ["*example.com*"]))
+        self.assertEqual(t("mcp__srv__tool"), ("mcp", ["srv/tool"]))
+        self.assertEqual(t("mcp__srv"), ("mcp", ["srv/*"]))
+
+    def test_no_kiro_form(self):
+        for rule in ("Agent(Explore)", "Skill(plan)", "Bash(", "Foo(x)", "", "Read(a)(b)"):
+            with self.subTest(rule=rule):
+                self.assertIsNone(rules.kiro_permission(rule))
+
+    def test_guard_matcher(self):
+        m = rules.kiro_matcher
+        self.assertEqual(m("Bash"), "execute_bash")
+        self.assertEqual(m("Bash|Write|Edit"), "execute_bash|fs_write|str_replace")
+        self.assertEqual(m("Read"), "read_file")
+        self.assertEqual(m("Agent|Task"), "invoke_sub_agent")
+        self.assertEqual(m("mcp__x__y"), "mcp__x__y")
+
+
+class KiroYamlTest(unittest.TestCase):
+    def parse(self, text):
+        return rules._yaml_rules(text, "p.yaml")
+
+    def test_forms(self):
+        text = ("# user file\npolicies:\n  - approve-for-me\nrules:\n"
+                "  # comment\n"
+                "  - capability: shell\n    match: [\"git *\", 'npm *', npx *]\n    effect: allow\n"
+                "  - capability: fs_read\n    match:\n      - \"**/.env\"\n      - secrets/**\n"
+                "    effect: deny\n"
+                "  - capability: all\n    effect: ask  # trailing\n"
+                "  - capability: mcp\n    match: [\"a/*\"]\n    exclude: [\"a/x\"]\n    effect: allow\n")
+        got = self.parse(text)["items"]
+        self.assertEqual([(i["capability"], i["match"], i["effect"], i["exclude"]) for i in got], [
+            ("shell", ["git *", "npm *", "npx *"], "allow", False),
+            ("fs_read", ["**/.env", "secrets/**"], "deny", False),
+            ("all", None, "ask", False),
+            ("mcp", ["a/*"], "allow", True)])
+
+    def test_empty_and_missing_rules(self):
+        self.assertEqual(self.parse("")["items"], [])
+        self.assertEqual(self.parse("rules: []\n")["items"], [])
+        self.assertEqual(self.parse("policies:\n  - x\n")["items"], [])
+
+    def test_malformed(self):
+        for text in ("rules: [unclosed\n", "rules: 5\n", "rules:\n  - capability shell\n",
+                     "rules:\n  - capability: shell\n    effect: maybe\n",
+                     "rules:\n  - match: [\"a\"]\n    effect: deny\n",
+                     "rules:\n  - capability: shell\n    match: [\"a\n    effect: deny\n",
+                     "rules: []\nrules: []\n", "rules:\n  oops\n"):
+            with self.subTest(text=text):
+                with self.assertRaises(rules.RulesError):
+                    self.parse(text)
+
+    def test_append_keeps_text_and_places_after_last_item(self):
+        text = ("policies:\n  - approve-for-me\nrules:\n  # keep me\n"
+                "  - capability: shell\n    match: [\"git *\"]\n    effect: allow\n"
+                "# tail comment\n")
+        new = rules._yaml_with(text, [("fs_read", [".env*"], "deny")], "p.yaml")
+        self.assertTrue(new.startswith(text[:text.index("# tail comment")]))
+        self.assertIn('  - capability: fs_read\n    match: [".env*"]\n    effect: deny\n', new)
+        self.assertTrue(new.endswith("# tail comment\n"))
+        self.assertLess(new.index("capability: fs_read"), new.index("# tail comment"))
+
+    def test_append_to_empty_forms(self):
+        item = [("shell", ["rm *"], "deny")]
+        block = '  - capability: shell\n    match: ["rm *"]\n    effect: deny\n'
+        self.assertEqual(rules._yaml_with("", item, "p"), "rules:\n" + block)
+        self.assertEqual(rules._yaml_with("rules: []\n", item, "p"), "rules:\n" + block)
+        self.assertEqual(rules._yaml_with("policies:\n  - x", item, "p"),
+                         "policies:\n  - x\nrules:\n" + block)
+        self.assertEqual(rules._yaml_with("rules:\n", item, "p"), "rules:\n" + block)
+
+    def test_groups_by_capability_and_effect(self):
+        new = rules._yaml_with("", [("shell", ["a*"], "deny"), ("shell", ["b*"], "deny"),
+                                    ("shell", ["c*"], "ask")], "p")
+        self.assertEqual(new.count("capability: shell"), 2)
+        self.assertIn('match: ["a*", "b*"]', new)
+
+    def test_existing_indent_is_used(self):
+        text = "rules:\n- capability: shell\n  match: [\"a\"]\n  effect: allow\n"
+        new = rules._yaml_with(text, [("shell", ["b"], "deny")], "p")
+        self.assertIn('\n- capability: shell\n  match: ["b"]\n  effect: deny\n', new)
+
+
+class KiroProjectTest(KiroBase):
+    def test_fresh_workspace_file(self):
+        repo, folder = self.project()
+        changes = rules.apply("kiro", "project", project=repo)
+        self.assertEqual([c.path for c in changes], [self.ws_file(repo)])
+        self.assertTrue(self.ws_file(repo).startswith(os.path.join(self.kiro, "workspace-roots")))
+        self.assertEqual(read(self.ws_file(repo)), (
+            "rules:\n"
+            '  - capability: shell\n    match: ["git push * develop*", "git push * HEAD:develop*", '
+            '"gh pr merge*"]\n    effect: deny\n'
+            '  - capability: fs_read\n    match: [".env*", "**/.env*"]\n    effect: deny\n'
+            '  - capability: fs_write\n    match: [".claude/settings.local.json"]\n    effect: deny\n'
+            '  - capability: shell\n    match: ["git reset --hard*"]\n    effect: ask\n'))
+        self.assertFalse(os.path.exists(os.path.join(repo, ".kiro")))     # nothing in the repo
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude")))
+
+    def test_workspace_hash_is_sha256_of_the_path(self):
+        import hashlib
+        self.assertEqual(rules.kiro_workspace_hash("/a/b"),
+                         hashlib.sha256(b"/a/b").hexdigest()[:16])
+
+    def test_second_apply_changes_nothing(self):
+        repo, folder = self.project()
+        rules.apply("kiro", "project", project=repo)
+        before = read(self.ws_file(repo))
+        self.assertEqual(rules.apply("kiro", "project", project=repo), [])
+        self.assertEqual(read(self.ws_file(repo)), before)
+
+    def test_user_content_kept_and_backup_made(self):
+        repo, folder = self.project()
+        old = ("policies:\n  - approve-for-me\nrules:\n  # mine\n"
+               "  - capability: shell\n    match: [\"git *\", \"npm *\"]\n    effect: allow\n")
+        write(self.ws_file(repo), old)
+        rules.apply("kiro", "project", project=repo)
+        new = read(self.ws_file(repo))
+        self.assertTrue(new.startswith(old))
+        self.assertIn("gh pr merge*", new)
+        backups = os.listdir(os.path.join(folder, "backups"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(read(os.path.join(folder, "backups", backups[0])), old)
+
+    def test_covered_rule_is_not_added_but_weaker_one_is_made_stricter(self):
+        repo, folder = self.project(setup_line="- setup rules: `Bash(sudo *)` (ask), "
+                                    "`Bash(rm -rf*)` (deny)\n")
+        write(self.ws_file(repo), "rules:\n  - capability: shell\n    match: [\"sudo *\"]\n"
+              "    effect: deny\n  - capability: shell\n    match: [\"rm -rf*\"]\n"
+              "    effect: allow\n")
+        rules.apply("kiro", "project", project=repo)
+        items = self.items(self.ws_file(repo))
+        self.assertNotIn(("shell", ["sudo *"], "ask"), items)           # a deny already covers it
+        self.assertIn(("shell", ["rm -rf*"], "deny"), items)            # deny > allow: add deny
+        self.assertIn(("shell", ["rm -rf*"], "allow"), items)           # the user's rule stays
+
+    def test_allow_rules_are_not_rendered(self):
+        repo, folder = self.project(setup_line="- setup rules: `Bash(ls*)` (allow), "
+                                    "`Bash(sudo *)` (deny)\n")
+        rules.apply("kiro", "project", project=repo)
+        self.assertEqual(self.items(self.ws_file(repo)), [("shell", ["sudo *"], "deny")])
+
+    def test_rule_without_kiro_form_is_reported_not_dropped_silently(self):
+        repo, folder = self.project(setup_line="- setup rules: `Agent(Explore)` (deny), "
+                                    "`Bash(sudo *)` (deny)\n")
+        rules.apply("kiro", "project", project=repo)
+        self.assertEqual(rules.SKIPPED, [("project", "deny", "Agent(Explore)")])
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "project",
+                                      "--project", repo)
+        self.assertEqual(code, 0)
+        self.assertIn("no Kiro form", out)
+        self.assertIn("Agent(Explore)", out)
+
+    def test_malformed_yaml_changes_nothing(self):
+        repo, folder = self.project()
+        write(self.ws_file(repo), "rules:\n  - capability shell\n")
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "project", project=repo)
+        self.assertEqual(read(self.ws_file(repo)), "rules:\n  - capability shell\n")
+        self.assertFalse(os.path.exists(os.path.join(folder, "backups")))
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "project",
+                                      "--project", repo)
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was changed", err)
+
+    def test_previous_setup_rules_never_delete_in_kiro(self):
+        repo, folder = self.project()
+        rules.apply("kiro", "project", project=repo)
+        rules.apply("kiro", "project", project=repo, previous="`Bash(old *)` (deny)")
+        self.assertIn("gh pr merge*", read(self.ws_file(repo)))
+
+    def test_inactive_project_is_an_error(self):
+        repo = make_repo()
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "project", project=repo)
+
+    def test_home_is_temporary(self):
+        self.assertEqual(rules.kiro_home(), self.kiro)
+        self.assertTrue(self.kiro.startswith(self.home))
+
+    def test_kiro_home_defaults_to_dot_kiro(self):
+        with mock.patch.dict(os.environ, {"KIRO_HOME": ""}):
+            self.assertEqual(rules.kiro_home(), os.path.join(self.home, ".kiro"))
+
+
+class KiroGlobalTest(KiroBase):
+    steering = property(lambda self: os.path.join(self.kiro, "steering", "devkit-rules.md"))
+    hooks_file = property(lambda self: os.path.join(self.kiro, "hooks", "devkit-guards.json"))
+
+    def add_guard(self, name="devkit-guard-push.sh", body="#!/bin/sh\nexit 2\n", match="Bash"):
+        write(os.path.join(self.store, "rules", "guards", name), body)
+        rules.add_global({"kind": "guard", "match": match, "script": name})
+
+    def test_global_permissions_file(self):
+        rules.add_global({"kind": "deny", "match": "Bash(git push --force *)",
+                          "date": "2026-12-07", "cause": "agent force-pushed main"})
+        rules.add_global({"kind": "ask", "match": "Bash(npm publish*)"})
+        rules.apply("kiro", "global")
+        self.assertEqual(read(self.user_file()), (
+            "rules:\n"
+            '  - capability: shell\n    match: ["git push --force *"]\n    effect: deny\n'
+            '  - capability: shell\n    match: ["npm publish*"]\n    effect: ask\n'))
+        self.assertEqual(rules.apply("kiro", "global"), [])
+
+    def test_user_rules_kept_and_backup_next_to_file(self):
+        old = "rules:\n  - capability: all\n    effect: allow\n"
+        write(self.user_file(), old)
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.apply("kiro", "global")
+        self.assertTrue(read(self.user_file()).startswith(old))
+        names = [n for n in os.listdir(os.path.dirname(self.user_file())) if ".bak-" in n]
+        self.assertEqual(len(names), 1)
+
+    def test_malformed_user_file_changes_nothing(self):
+        write(self.user_file(), "rules: {oops\n")
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.add_global({"kind": "line", "match": "Never do x. (2026-12-08: cause.)"})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+        self.assertEqual(read(self.user_file()), "rules: {oops\n")
+        self.assertFalse(os.path.exists(self.steering))                 # no partial write
+
+    def test_steering_file_with_inclusion_always(self):
+        rules.add_global({"kind": "line", "match": "**Force push.** Never force-push. "
+                          "(2026-12-07: agent force-pushed main.)"})
+        rules.apply("kiro", "global")
+        text = read(self.steering)
+        self.assertTrue(text.startswith("---\ninclusion: always\n---\n"))
+        self.assertIn("- **Force push.** Never force-push. (2026-12-07: agent force-pushed main.)\n",
+                      text)
+        self.assertEqual(rules.apply("kiro", "global"), [])
+
+    def test_steering_later_line_added_user_text_kept(self):
+        rules.add_global({"kind": "line", "match": "First rule. (2026-12-07: a.)"})
+        rules.apply("kiro", "global")
+        text = read(self.steering) + "\nMy own note below the block.\n"
+        write(self.steering, text)
+        rules.add_global({"kind": "line", "match": "Second rule. (2026-12-08: b.)"})
+        rules.apply("kiro", "global")
+        new = read(self.steering)
+        self.assertIn("My own note below the block.", new)
+        self.assertLess(new.index("First rule"), new.index("Second rule"))
+        self.assertLess(new.index("Second rule"), new.index("My own note"))
+        self.assertEqual(new.count("First rule"), 1)
+
+    def test_steering_foreign_file_is_an_error(self):
+        write(self.steering, "---\ninclusion: always\n---\nMy file.\n")
+        rules.add_global({"kind": "line", "match": "A rule. (2026-12-08: b.)"})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+        self.assertEqual(read(self.steering), "---\ninclusion: always\n---\nMy file.\n")
+
+    def test_steering_without_inclusion_always_is_an_error(self):
+        rules.add_global({"kind": "line", "match": "A rule. (2026-12-08: b.)"})
+        rules.apply("kiro", "global")
+        write(self.steering, read(self.steering).replace("inclusion: always", "inclusion: manual"))
+        rules.add_global({"kind": "line", "match": "B rule. (2026-12-08: c.)"})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+
+    def test_guard_script_and_pretooluse_hook(self):
+        user = {"version": "v1", "hooks": [{"name": "mine", "trigger": "Stop",
+                                            "action": {"type": "command", "command": "true"}}]}
+        write(self.hooks_file, dump(user))
+        self.add_guard(match="Bash|Write")
+        rules.apply("kiro", "global")
+        script = os.path.join(self.kiro, "devkit", "guards", "devkit-guard-push.sh")
+        self.assertEqual(read(script), "#!/bin/sh\nexit 2\n")
+        self.assertTrue(os.stat(script).st_mode & stat.S_IXUSR)
+        data = read_json(self.hooks_file)
+        self.assertEqual(data["hooks"][0], user["hooks"][0])
+        self.assertEqual(data["hooks"][1], {
+            "name": "devkit-guard-devkit-guard-push.sh", "trigger": "PreToolUse",
+            "matcher": "execute_bash|fs_write",
+            "action": {"type": "command", "command": script}, "timeout": 10})
+        self.assertEqual(data["version"], "v1")
+        self.assertEqual(rules.apply("kiro", "global"), [])
+
+    def test_guard_fresh_hooks_file(self):
+        self.add_guard()
+        rules.apply("kiro", "global")
+        data = read_json(self.hooks_file)
+        self.assertEqual(data["version"], "v1")
+        self.assertEqual(len(data["hooks"]), 1)
+
+    def test_guard_script_never_overwritten(self):
+        self.add_guard()
+        write(os.path.join(self.kiro, "devkit", "guards", "devkit-guard-push.sh"), "#!/bin/sh\nexit 0\n")
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+        self.assertFalse(os.path.exists(self.hooks_file))
+
+    def test_guard_hooks_file_malformed_changes_nothing(self):
+        write(self.hooks_file, "{")
+        self.add_guard()
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+        self.assertFalse(os.path.exists(os.path.join(self.kiro, "devkit", "guards")))
+
+    def test_guard_existing_entry_with_other_command_is_an_error(self):
+        self.add_guard()
+        write(self.hooks_file, dump({"version": "v1", "hooks": [
+            {"name": "devkit-guard-devkit-guard-push.sh", "trigger": "PreToolUse",
+             "action": {"type": "command", "command": "/other.sh"}}]}))
+        with self.assertRaises(rules.RulesError):
+            rules.apply("kiro", "global")
+
+    def test_global_apply_does_not_touch_claude_or_project(self):
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        rules.apply("kiro", "global")
+        self.assertFalse(os.path.exists(self.claude))
+        self.assertFalse(os.path.exists(os.path.join(self.kiro, "workspace-roots")))
+
+    def test_migrate_for_kiro_imports_nothing(self):
+        self.assertEqual(rules.migrate("kiro"), [])
+
+    def test_cli_apply_and_dry_run(self):
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global",
+                                      "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("capability: shell", out)
+        self.assertFalse(os.path.exists(self.user_file()))
+        code, out, err = self.run_cli("apply", "--harness", "kiro", "--scope", "global")
+        self.assertEqual(code, 0, err)
+        self.assertIn("permissions.yaml", out)
+        self.assertTrue(os.path.isfile(self.user_file()))
+
+    def test_script_runs_with_temporary_kiro_home(self):
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
+        r = subprocess.run([sys.executable, SCRIPT, "apply", "--harness", "kiro", "--scope",
+                            "global"], capture_output=True, text=True, env=dict(os.environ),
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(self.user_file()))
 
 
 if __name__ == "__main__":
