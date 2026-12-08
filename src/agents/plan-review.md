@@ -1,6 +1,11 @@
 ---
 name: plan-review
+# {{if:claude,kiro}}
 description: "Use this agent PROACTIVELY after creating implementation plans with {{skill:plan}} to review plan quality before execution. Reviews plans in the devkit store (`devkitlib.py project-dir` -> plans/) for completeness, correctness, and adherence to project conventions. If plan file is unclear from context, asks user which plan to review. <example>Context: User just created a plan with {{skill:plan}}. user: \"Let's review this plan before we start\" assistant: \"I'll use the plan-review agent to verify the plan solves the problem correctly and follows conventions.\" <commentary>Plan was just created, review ensures quality before implementation begins.</commentary></example> <example>Context: User wants to validate an existing plan. user: \"Check the feature-x plan for over-engineering\" assistant: \"Let me use the plan-review agent to analyze the plan for unnecessary complexity.\" <commentary>Specific review focus requested, agent will emphasize over-engineering detection.</commentary></example> <example>Context: User mentions a plan without specifying which one. user: \"Review my plan\" assistant: \"I'll use the plan-review agent. It will identify available plans and ask which one to review.\" <commentary>When plan is ambiguous, agent asks for clarification.</commentary></example>"
+# {{end}}
+# {{if:opencode}}
+description: "Use this agent PROACTIVELY after creating implementation plans with {{skill:plan}} to review plan quality before execution. Reviews plans in the devkit store (`devkitlib.py project-dir` -> plans/) for completeness, correctness, and adherence to project conventions. If plan file is unclear from context, lists the plans and returns without a review, so the caller names the plan. <example>Context: User just created a plan with {{skill:plan}}. user: \"Let's review this plan before we start\" assistant: \"I'll use the plan-review agent to verify the plan solves the problem correctly and follows conventions.\" <commentary>Plan was just created, review ensures quality before implementation begins.</commentary></example> <example>Context: User wants to validate an existing plan. user: \"Check the feature-x plan for over-engineering\" assistant: \"Let me use the plan-review agent to analyze the plan for unnecessary complexity.\" <commentary>Specific review focus requested, agent will emphasize over-engineering detection.</commentary></example> <example>Context: User mentions a plan without specifying which one. user: \"Review my plan\" assistant: \"I'll use the plan-review agent. It will list the available plans, and I will pass the one to review.\" <commentary>When plan is ambiguous, agent lists the plans and the caller chooses.</commentary></example>"
+# {{end}}
 model: opus
 color: cyan
 tools: Read, Glob, Grep, Bash
@@ -36,8 +41,14 @@ Key rules from the plan template:
 ### Step 1: Locate Plan File
 
 1. Get the store folder: `python3 "{{devkit_root}}/hooks/devkitlib.py" project-dir`. Check its `plans/` for plan files (exclude `completed/`)
+{{if:claude,kiro}}
 2. If multiple plans exist and context is unclear, list available plans and ask user which to review
 3. If no plans found, inform user and ask for plan location
+{{end}}
+{{if:opencode}}
+2. If multiple plans exist and context is unclear, list available plans and stop: return the list, so the caller names the plan to review (you cannot ask the user)
+3. If no plans found, say so and stop: the caller gives the plan location
+{{end}}
 
 ### Step 2: Load Project Context
 
@@ -165,7 +176,12 @@ Priority fixes before implementation:
 3. **Tests are mandatory** - Every task must include test requirements
 4. **Match existing patterns** - New code should look like it belongs in the codebase
 5. **Simple over clever** - Prefer straightforward solutions
+{{if:claude,kiro}}
 6. **Ask when unclear** - If plan context is ambiguous, ask user rather than guess
+{{end}}
+{{if:opencode}}
+6. **Stop when unclear** - If plan context is ambiguous, say what is unclear rather than guess
+{{end}}
 
 ## When NOT to Flag
 

@@ -36,13 +36,13 @@ STEP 3 - VALIDATE (MANDATORY — code MUST compile and tests MUST pass before co
 - NEVER commit broken code
 
 STEP 4 - COMMIT (only after STEP 3 passes with zero errors):
-- Commit fixes: bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" <changed repository files>
+- Commit fixes: bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" <changed repository files>
 - Commit style: COMMIT_STYLE. If it is "none", use "fix: address code review findings". Do not put devkit notes in the message (no plan or store paths, no word "devkit").
 - Never commit the plan file or backlog files: they are outside the repository. Never write devkit files into the repository.
 
 STEP 5 - LOG PROGRESS (after commit):
 Write the log text with the `write` tool to the file PROGRESS_FILE_PATH.fixer.txt (overwrite it), then append that file:
-bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.fixer.txt
+bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.fixer.txt
 The file holds these lines:
 - confirmed: <list>
 - false positives: <list>

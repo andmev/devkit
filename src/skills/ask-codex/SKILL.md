@@ -74,10 +74,10 @@ First read these project guidance files if present: <ABS_KIRO_HOME>/steering/, .
 ```
 {{end}}
 {{if:opencode}}
-**Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction file (`~/.config/opencode/AGENTS.md`; `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
+**Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction files (`~/.config/opencode/AGENTS.md`, else the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`; below `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, when set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
-First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, CLAUDE.md
+First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, <ABS_OPENCODE_CONFIG>/devkit/global-rules.md, CLAUDE.md
 ```
 {{end}}
 

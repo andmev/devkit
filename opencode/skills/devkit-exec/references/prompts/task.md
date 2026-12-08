@@ -2,7 +2,7 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/task.md @ 4dda38e, MIT. Changed: custom rules removed; finalize removed; pointer to devkit reference rules; the plan lives in the devkit store and is not committed; commit style from the project. -->
 # Task prompt for subagent
 
-Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `DEV_SITE`, `COMMIT_STYLE`, and `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit` with actual values):
+Use this prompt when spawning each task subagent (replace `PLAN_FILE_PATH`, `PROGRESS_FILE_PATH`, `RULES_FILE`, `PERMISSIONS_FILE`, `DEV_SITE`, `COMMIT_STYLE`, and `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit` with actual values):
 
 ```
 First read RULES_FILE and PERMISSIONS_FILE (if they exist). They are the project rules and permissions of the user. Obey them. The project's own AGENTS.md and CLAUDE.md also apply; when two rules conflict, the stricter one wins.
@@ -35,7 +35,7 @@ Record every non-obvious decision you made this way, and every deviation from th
 
 STEP 1 - IMPLEMENT:
 - Read the plan's Overview and Context sections to understand the work
-- Reference rules (not loaded by default): when the task needs them, read the matching file in ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/references/ — planning.md, development.md, quality.md, security.md, performance.md, idempotency.md (for example performance testing -> performance.md; auth or secrets -> security.md; retries or webhooks -> idempotency.md)
+- Reference rules (not loaded by default): when the task needs them, read the matching file in ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/references/ — planning.md, development.md, quality.md, security.md, performance.md, idempotency.md (for example performance testing -> performance.md; auth or secrets -> security.md; retries or webhooks -> idempotency.md)
 - Research: use Context7 and Exa actively. Do not answer or write code from memory when a source
   can check it.
   - Context7 (`resolve-library-id`, then `query-docs`): before you write, review or explain code
@@ -55,7 +55,7 @@ STEP 2 - VALIDATE:
 STEP 3 - COMPLETE (after validation passes):
 - Edit PLAN_FILE_PATH (absolute path, outside the repository) and change [ ] to [x] for each checkbox you implemented in the current Task section
 - If Task sections are complete but Success criteria, Overview, or Context has [ ] items that the implementation satisfies, mark them [x] too
-- Commit all changes using the script: bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" file1 file2 ...
+- Commit all changes using the script: bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" file1 file2 ...
   List all changed repository files explicitly (source files, test files). Do NOT list the plan file: it is not in the repository.
   Commit style: COMMIT_STYLE. If it is "none", use "feat: <brief task description>".
   Do not put devkit notes in the message (no plan or store paths, no task numbers, no word "devkit").
@@ -63,7 +63,7 @@ STEP 3 - COMPLETE (after validation passes):
 
 STEP 4 - LOG PROGRESS (after commit):
 Write the log text with the `write` tool to the file PROGRESS_FILE_PATH.task-N.txt (overwrite it), then append that file:
-bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
+bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh PROGRESS_FILE_PATH < PROGRESS_FILE_PATH.task-N.txt
 The file holds these lines:
 task N: <title>
 - modified: <files>

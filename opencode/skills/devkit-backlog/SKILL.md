@@ -25,7 +25,7 @@ contributor.
 `<store>` is the project's devkit store folder `~/.devkit/projects/<key>/`. Get it with:
 
 ```bash
-python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir
+python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir
 ```
 
 - Exit 0: the output is the store folder. Use `<store>/backlog/` with absolute paths.

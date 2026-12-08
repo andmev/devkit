@@ -72,7 +72,7 @@ BAN_ALLOWED = {
     ("skills/devkit-learn/SKILL.md",
      "<!-- Source: umputun/cc-thingz plugins/workflow/skills/learn/SKILL.md"),
 }
-ROOT_REF = re.compile(r"\$\{XDG_CONFIG_HOME:-\$HOME/\.config\}/opencode/(devkit/)?([A-Za-z0-9_./*-]+)")
+ROOT_REF = re.compile(r"\$\{OPENCODE_CONFIG_DIR:-\$\{XDG_CONFIG_HOME:-\$HOME/\.config\}/opencode\}/(devkit/)?([A-Za-z0-9_./*-]+)")
 TOOL_IDS = ("question", "subagent", "skill", "shell", "read", "edit", "write", "glob", "grep",
             "webfetch", "websearch")
 
@@ -204,7 +204,7 @@ class OpenCodeGoldenTest(unittest.TestCase):
                        "$main_tree/.claude/worktrees/x", ".claude/rules/testing.md",
                        "with the `write` tool", "`subagent` calls", "read AGENTS.md, CLAUDE.md",
                        "### Phase 2: Explore Approaches", "OpenCode and Codex obey it.",
-                       "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/x.sh",
+                       "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/x.sh",
                        "the `question` tool", "`multiple`: false"):
             with self.subTest(sample=sample):
                 self.assertFalse(any(p.search(sample) for p in OPENCODE_BANNED))
@@ -279,7 +279,7 @@ class OpenCodeGoldenTest(unittest.TestCase):
             self.assertNotIn(rule["action"], ("read", "edit", "shell"))
 
     def test_layout_every_referenced_path_exists(self):
-        """Each ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/... or .../skills/devkit-x/...
+        """Each ${OPENCODE_CONFIG_DIR:-...}/devkit/... or .../skills/devkit-x/...
         path in a skill, agent or reference points to a file of the output (installed layout)."""
         count = 0
         for path in self.files():

@@ -7,7 +7,7 @@ description: Two jobs. (1) Turn recorded user frustration (~/.claude/feedback/un
 description: Two jobs. (1) Turn recorded user frustration (~/.kiro/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard hook, a dated rule line (Kiro CLI global steering ~/.kiro/steering/devkit-rules.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md or .kiro/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "/learn", "what did I complain about", "improve your rules", "save knowledge", "update steering", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
 # {{end}}
 # {{if:opencode}}
-description: Two jobs. (1) Turn recorded user frustration (~/.config/opencode/devkit/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard, a dated rule line (OpenCode global ~/.config/opencode/AGENTS.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md, opencode.json or .opencode/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "@devkit-learn", "what did I complain about", "improve your rules", "save knowledge", "update AGENTS.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
+description: Two jobs. (1) Turn recorded user frustration (~/.config/opencode/devkit/feedback/unhappy.jsonl) into stricter rules - a deny rule or guard, a dated rule line (OpenCode global rules: the devkit block of ~/.config/opencode/AGENTS.md if the user has that file, else ~/.config/opencode/devkit/global-rules.md, or the project's rules.md in the devkit store ~/.devkit/projects/<key>/), or a note, by strength. (2) Save strategic project knowledge discovered during this session to the project's rules.md in the devkit store. Never writes AGENTS.md, CLAUDE.md, CLAUDE.local.md, opencode.json or .opencode/ files in a project repository. Reads project- or user-defined memory-placement guidance first. Use when user says "learn", "@devkit-learn", "what did I complain about", "improve your rules", "save knowledge", "update AGENTS.md", "capture learnings", at the start of a session when a reminder says that unhandled unhappy records exist, or at end of significant work sessions.
 # {{end}}
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, {{ask}}
 ---
@@ -100,7 +100,7 @@ The project-knowledge job never writes to the user's global `~/.claude/CLAUDE.md
 The project-knowledge job never writes to the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) — only reads them to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (`~/.kiro/steering/devkit-rules.md`).
 {{end}}
 {{if:opencode}}
-The project-knowledge job never writes to the user's global OpenCode instruction file (`~/.config/opencode/AGENTS.md`) — only reads it to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (a devkit block in that file).
+The project-knowledge job never writes to the user's global OpenCode instruction files (`~/.config/opencode/AGENTS.md`, `~/.config/opencode/devkit/global-rules.md`) — only reads them to avoid duplicating cross-project knowledge. Only the frustration job writes there, through the rules renderer (a devkit block in one of them).
 {{end}}
 
 If the project has no store folder (exit 3), write nothing: show the discoveries and offer `{{skill:setup}}`.
@@ -152,7 +152,7 @@ Before applying the routing rules below, scan the project's root `AGENTS.md` and
 Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, any `.kiro/steering/*.md` files, and the user's global Kiro CLI steering files `~/.kiro/steering/*.md` (`$KIRO_HOME/steering/` when `KIRO_HOME` is set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
 {{end}}
 {{if:opencode}}
-Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, and the user's global OpenCode instruction file `~/.config/opencode/AGENTS.md` (`$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
+Before applying the routing rules below, scan the project's root `AGENTS.md` and `CLAUDE.md`, and the user's global OpenCode instruction files `~/.config/opencode/AGENTS.md` (or the Claude Code global instruction file while that file is missing) and `~/.config/opencode/devkit/global-rules.md` (below `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, when set) for documented memory-placement guidance — for example, a placement decision tree, an instruction to use a project-specific triage command, or specific destinations. If such guidance exists, defer to it, with one limit: devkit does not write files in the repository. If the guidance puts a discovery into a repository file, show the text and the target file to the user and let the user add it. The remaining steps apply only when no such guidance is found.
 {{end}}
 
 ### 2. Check Existing Memory Content
@@ -163,7 +163,7 @@ Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.
 Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global Kiro CLI steering files (`~/.kiro/steering/*.md`) to avoid duplication — including cross-project entries already captured there.
 {{end}}
 {{if:opencode}}
-Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global OpenCode instruction file (`~/.config/opencode/AGENTS.md`) to avoid duplication — including cross-project entries already captured there.
+Read `<store>/rules.md`, the project `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md` (if present), and the user's global OpenCode instruction files (`~/.config/opencode/AGENTS.md`, else the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`) to avoid duplication — including cross-project entries already captured there.
 {{end}}
 
 ### 3. Early Exit if Nothing Found
@@ -409,7 +409,7 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 {{end}}
 {{if:opencode}}
    | `strong` | A hard guard. A deny rule, for example `Bash(git push --force *)` (devkit rule syntax; the renderer makes an OpenCode `shell` deny rule from it). If the action is a shell command, also a Codex rule. If no deny rule can express it, a guard script that the devkit OpenCode plugin runs before the tool call. Also add the medium rule line that names the guard, so the date and cause are recorded. | Deny rule: the `permissions` list of `~/.config/opencode/opencode.json` (or `opencode.jsonc`) if the behaviour is wrong in all projects; the entry of `cwd` in `~/.config/opencode/devkit/rules.json` if it is specific to the project in `cwd`. `~/.codex/rules/devkit.rules`; guard script in `~/.config/opencode/devkit/guards/` |
-   | `medium` | One dated rule line. | The devkit block of the global `~/.config/opencode/AGENTS.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
+   | `medium` | One dated rule line. | The devkit block of the global rule file (`~/.config/opencode/devkit/global-rules.md`, or `~/.config/opencode/AGENTS.md` when the user has that file) if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A note: one dated line (OpenCode has no auto-memory). | `<store>/notes/feedback.md` of the project in `cwd` |
 {{end}}
 
@@ -658,12 +658,13 @@ If it prints nothing, report "no new unhappy records" and stop this job.
      `**Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
      For a global rule, run `R add --scope global --kind line --match '<line>'` and `R apply
      --harness all-installed --current opencode --scope global`: the renderer adds the line as a
-     bullet to the devkit block of the global instruction file `~/.config/opencode/AGENTS.md`
-     (every OpenCode session loads it; while that file is missing, OpenCode reads the Claude Code
-     global instruction file instead, so the first rule line ends that fallback). To merge into an
-     existing global line (for example, to make it stricter), give the line the same new text
-     with the {{edit_tool}} in `~/.devkit/rules/global.md` and in the devkit block of
-     `~/.config/opencode/AGENTS.md`. Then run `R apply --harness all-installed --current opencode
+     bullet to the devkit block of the global rule file: the user's `~/.config/opencode/AGENTS.md`
+     when it exists, else `~/.config/opencode/devkit/global-rules.md`, which the renderer lists in the
+     `instructions` key of `opencode.json(c)`. The renderer never creates `AGENTS.md`: while it is
+     missing, OpenCode reads the Claude Code global instruction file, and that must stay so.
+     Every OpenCode session loads both files. To merge into an existing global line (for example,
+     to make it stricter), give the line the same new text with the {{edit_tool}} in
+     `~/.devkit/rules/global.md` and in the devkit block of that global rule file. Then run `R apply --harness all-installed --current opencode
      --scope global`. When Claude Code is installed (`R harnesses --current opencode` names it),
      its `claude plan` adds the new line to the Claude Code rule file; do not edit that file from
      OpenCode. Report the old and the new line: the next devkit learn run in Claude Code adds the

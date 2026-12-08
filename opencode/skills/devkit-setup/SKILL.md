@@ -29,7 +29,7 @@ that its pattern names: another command form can go around it.
 Run:
 
 ```bash
-python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir
+python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir
 ```
 
 - Exit 0: devkit is active. The output is the store folder. This is a rerun: read
@@ -41,7 +41,7 @@ python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" p
 Rename check (exit 3 only). A repository can get a new remote (moved to another host, or a
 local project that got a remote) while its history stays the same.
 
-1. Get the root commit: `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" root-commit`. It
+1. Get the root commit: `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" root-commit`. It
    prints the oldest root commit of HEAD, the same commit that the store uses.
 2. Search `~/.devkit/projects/**/project.md` for a file whose `root commit:` line is the same.
 3. For each match (any owner, any name):
@@ -53,7 +53,7 @@ local project that got a remote) while its history stays the same.
      - `fork`: continue with a new folder for the current key.
 4. No match: continue with a new folder.
 
-Create the new folder only in step 5: `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py"
+Create the new folder only in step 5: `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py"
 project-dir --create`. It prints the folder.
 
 ## 2. Find the project facts (do not ask)
@@ -189,7 +189,7 @@ in the repository.
 ## 5. Write the files
 
 1. Store folder. If it does not exist, create it with
-   `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir --create`. Create the
+   `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir --create`. Create the
    subfolders `plans/`, `plans/completed/`, `backlog/` and `runs/` if they do not exist.
 2. `<store>/project.md`. One `- key: value` line per fact. Keep lines that this run does not
    set (for example `ci:` and `dev site:`, which exec adds later, and `aliases:`). On a rerun
@@ -251,7 +251,7 @@ in the repository.
    of project.md:
 
    ```bash
-   python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/rules.py" apply --harness all-installed --current opencode --scope project --project "<checkout>"
+   python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/rules.py" apply --harness all-installed --current opencode --scope project --project "<checkout>"
    ```
 
    It writes the entry of this checkout path in `~/.config/opencode/devkit/rules.json` (outside
@@ -289,7 +289,7 @@ turns devkit on for this project. Do not change the installed plugin.
 3. Say that nothing in the repository changed, and that nothing was committed or pushed.
 4. The devkit plugin keeps the project rules per checkout path. Another checkout or worktree of
    the same project gets them when setup runs there, or with
-   `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/rules.py" apply --harness opencode --scope project --project "<path>"`.
+   `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/rules.py" apply --harness opencode --scope project --project "<path>"`.
 5. Tell the user where the active rules are: the `permissions` list of
    `~/.config/opencode/opencode.json` (global) and the entry of this checkout in
    `~/.config/opencode/devkit/rules.json` (this project). Say that OpenCode has no devkit stack

@@ -1835,10 +1835,12 @@ class OpenCodeTranslateTest(unittest.TestCase):
         self.assertEqual(P("Agent"), [("subagent", "*")])
         self.assertEqual(P("Task"), [("subagent", "*")])
         self.assertEqual(P("Skill"), [("skill", "*")])
+        self.assertEqual(P("Grep"), [("grep", "*")])
+        self.assertEqual(P("Glob"), [("glob", "*")])
 
     def test_rules_without_opencode_form(self):
         for rule in ("Agent(Explore)", "Skill(devkit:plan)", "mcp__github__create_pr",
-                     "mcp__github", "WebFetch(https://x.y/z)", "WebSearch(cats)", "Glob",
+                     "mcp__github", "WebFetch(https://x.y/z)", "WebSearch(cats)", "Glob(x)",
                      "Grep(x)", "Bash()", "Read(~user/x)", "Read(a(b))", "WebFetch(domain:a b)",
                      "not a rule!"):
             with self.subTest(rule=rule):
@@ -2020,18 +2022,56 @@ class OpenCodeGlobalTest(OpenCodeBase):
             S("rm *", "deny"), S("git push *", "deny"), S("curl *", "deny")])
         self.assertEqual(rules.apply("opencode", "global"), [])
 
-    def test_agents_md_create_append_idempotent(self):
+    own = property(lambda self: os.path.join(self.oc, "devkit", "global-rules.md"))
+
+    def test_no_agents_md_lines_go_to_own_file_listed_in_instructions(self):
+        # OpenCode reads ~/.claude/CLAUDE.md only while AGENTS.md is missing: never create it.
         rules.add_global({"kind": "line", "match": "Use short sentences. (2026-12-08: c.)"})
         rules.apply("opencode", "global")
-        text = read(self.agents)
+        self.assertFalse(os.path.exists(self.agents))
+        text = read(self.own)
         self.assertIn(rules._STEER_BEGIN, text)
         self.assertIn("- Use short sentences. (2026-12-08: c.)\n", text)
         self.assertFalse(text.startswith("---"))                       # no front matter
+        self.assertEqual(read_json(self.config()), {"instructions": [self.own]})
         self.assertEqual(rules.apply("opencode", "global"), [])
         rules.add_global({"kind": "line", "match": "Second rule."})
+        rules.add_global({"kind": "deny", "match": "Bash(sudo *)"})
         rules.apply("opencode", "global")
-        self.assertEqual(read(self.agents).count(rules._STEER_BEGIN), 1)
-        self.assertIn("- Second rule.\n", read(self.agents))
+        self.assertEqual(read(self.own).count(rules._STEER_BEGIN), 1)
+        self.assertIn("- Second rule.\n", read(self.own))
+        data = read_json(self.config())
+        self.assertEqual(data["instructions"], [self.own])
+        self.assertEqual(data["permissions"],
+                         [{"action": "shell", "resource": "sudo *", "effect": "deny"}])
+        # a user AGENTS.md made later: devkit keeps its own file, the lines never split
+        write(self.agents, "# mine\n")
+        rules.add_global({"kind": "line", "match": "Third rule."})
+        rules.apply("opencode", "global")
+        self.assertEqual(read(self.agents), "# mine\n")
+        self.assertIn("- Third rule.\n", read(self.own))
+
+    def test_instructions_added_to_jsonc_with_comments_and_user_entries(self):
+        old = '{\n  // mine\n  "instructions": ["~/notes.md"], // keep\n  "model": "a/b",\n}\n'
+        write(self.config("opencode.jsonc"), old)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        rules.apply("opencode", "global")
+        new = read(self.config("opencode.jsonc"))
+        self.assertIn("  // mine\n", new)
+        self.assertIn("// keep", new)
+        data = rules._jsonc_parse(new, "f")
+        self.assertEqual(data["instructions"], ["~/notes.md", self.own])
+        self.assertEqual(data["model"], "a/b")
+        self.assertEqual(rules.apply("opencode", "global"), [])
+
+    def test_odd_instructions_refused(self):
+        old = '{"instructions": "x.md"}'
+        write(self.config(), old)
+        rules.add_global({"kind": "line", "match": "Rule one."})
+        with self.assertRaises(rules.RulesError):
+            rules.apply("opencode", "global")
+        self.assertEqual(read(self.config()), old)
+        self.assertFalse(os.path.exists(self.own))
 
     def test_agents_md_user_text_kept(self):
         old = "# My rules\n\nBe kind."
@@ -2042,6 +2082,11 @@ class OpenCodeGlobalTest(OpenCodeBase):
         self.assertTrue(new.startswith(old + "\n"))
         self.assertIn("- Rule one.\n" + rules._STEER_END, new)
         self.assertTrue(any(n.startswith("AGENTS.md.bak-") for n in os.listdir(self.oc)))
+        self.assertFalse(os.path.exists(self.own))
+        self.assertFalse(os.path.exists(self.config()))              # no instructions entry
+        rules.add_global({"kind": "line", "match": "Rule two."})
+        rules.apply("opencode", "global")
+        self.assertIn("- Rule two.\n", read(self.agents))
 
     def test_agents_md_broken_markers(self):
         for old in ("x\n" + rules._STEER_END + "\n" + rules._STEER_BEGIN + "\n",

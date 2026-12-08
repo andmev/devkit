@@ -61,7 +61,8 @@ Stack layers and domain skills:
   strictest rule wins.
 {{end}}
 {{if:opencode}}
-- These win over stack skills: repo rules, the user's global `~/.config/opencode/AGENTS.md`,
+- These win over stack skills: repo rules, the user's global OpenCode instruction files
+  (`~/.config/opencode/AGENTS.md` or the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`),
   and the project `rules.md` and `project.md`. For protection (permissions, guard hooks), the
   strictest rule wins.
 {{end}}

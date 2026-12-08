@@ -200,9 +200,10 @@ def log_dir(harness: str) -> str:
     if harness == "kiro":
         return os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"),
                             "feedback")
-    if harness == "opencode":       # OpenCode config folder: XDG_CONFIG_HOME, else ~/.config
-        return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
-                            "opencode", "devkit", "feedback")
+    if harness == "opencode":       # OpenCode config folder, as rules.opencode_home()
+        config = os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(
+            os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode")
+        return os.path.join(config, "devkit", "feedback")
     return os.path.expanduser("~/.claude/feedback")
 
 
@@ -294,7 +295,8 @@ def remind(harness: str = "claude") -> None:
     if n:
         shown = LOG_SHOWN.get(harness, LOG_SHOWN["claude"])
         if (harness == "kiro" and os.environ.get("KIRO_HOME")) or \
-                (harness == "opencode" and os.environ.get("XDG_CONFIG_HOME")):
+                (harness == "opencode" and (os.environ.get("XDG_CONFIG_HOME")
+                                            or os.environ.get("OPENCODE_CONFIG_DIR"))):
             shown = LOG_DIR                 # a custom profile folder: name its real folder
         mild = "memory" if harness == "claude" else "note"
         print(f"devkit: {n} unhandled unhappy-user event(s) in {shown}/unhappy.jsonl. "

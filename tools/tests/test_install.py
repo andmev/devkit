@@ -826,9 +826,14 @@ class OpenCodeInstallTest(unittest.TestCase):
             "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n\n"
             "## Guards\n\n## Lines\n\n- Use short sentences.\n")
         r = self.ok()
+        own = self.o("devkit", "global-rules.md")
         with open(self.o("opencode.json")) as f:
-            self.assertIn("rm -rf *", f.read())
-        with open(self.o("AGENTS.md")) as f:
+            data = json.load(f)
+        self.assertIn("rm -rf *", json.dumps(data["permissions"]))
+        self.assertEqual(data["instructions"], [own])
+        # devkit never creates AGENTS.md: OpenCode still reads ~/.claude/CLAUDE.md
+        self.assertFalse(os.path.exists(self.o("AGENTS.md")))
+        with open(own) as f:
             self.assertIn("Use short sentences.", f.read())
         self.assertIn("opencode.json", r.stdout)
 

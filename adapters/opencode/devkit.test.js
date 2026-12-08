@@ -312,12 +312,235 @@ describe("project rules", () => {
     assert.ok(wildcardMatches("*.env", "/x/y/.env"))
     assert.ok(!wildcardMatches("a.c", "abc"))
     assert.equal(ruleEffect([{ action: "a", resource: "*", effect: "deny" }], "b", "x"), undefined)
-    assert.deepEqual(permissionChecks("glob", { pattern: "*" }, "/w"), [])
+    assert.deepEqual(permissionChecks("glob", { pattern: "*" }, "/w"), [["glob", "*"], ["read", "."]])
+    assert.deepEqual(permissionChecks("todo", {}, "/w"), [])
     assert.deepEqual(permissionChecks("read", { path: "a" }, "/w"), [["read", "a"]])
     assert.deepEqual(permissionChecks("read", { path: "/w/s/a" }, "/w"), [["read", "s/a"]])
     assert.deepEqual(permissionChecks("read", { path: "/w" }, "/w"), [["read", "."]])
     assert.deepEqual(permissionChecks("read", { path: "/wx/a" }, "/w"), [["read", "/wx/a"]])
     assert.deepEqual(permissionChecks("edit", { path: "../b" }, "/w/s"), [["edit", "/w/b"]])
+  })
+})
+
+describe("project rules: review findings", () => {
+  const rulesFor = (key, permissions) => ({ version: 1, projects: { [key]: { permissions } }, guards: [] })
+  const outcome = (h, tool, input) =>
+    before(h, tool, input).then(
+      () => false,
+      (error) => error.message,
+    )
+
+  test("shell forms that hide a denied command are blocked (table)", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "git push *", effect: "deny" }]) })
+    const table = [
+      ["(git push origin main)", /denies shell git push origin main/],
+      ["echo $(git push origin main)", /denies shell git push origin main/],
+      ["echo `git push origin main`", /denies shell git push origin main/],
+      ["FOO=1 git push origin main", /denies shell git push origin main/],
+      ['FOO="a b" BAR=2 git push origin main', /denies shell git push origin main/],
+      ["git  push   origin main", /denies shell git push origin main/],
+      ["git\tpush origin main", /denies shell git push origin main/],
+      ["env FOO=1 git push", /denies shell git push/],
+      ["command git push", /denies/],
+      ["sudo -E git push", /denies/],
+      ['g"it" push origin', /denies/],
+      ["git \\\npush origin", /denies/],
+      ["ls; { git push; }", /denies/],
+      ["cat <(git push)", /denies/],
+      ["eval 'git push'", /cannot be analyzed \(dynamic execution \(eval\)\)/],
+      ["bash -c 'git push'", /cannot be analyzed \(dynamic execution \(bash -c\)\)/],
+      ["sh -ec 'git push'", /cannot be analyzed/],
+      ["/bin/zsh -c x", /cannot be analyzed/],
+      ["$CMD push origin", /cannot be analyzed \(a variable as the command\)/],
+      ["echo (", /cannot be analyzed \(unbalanced parentheses\)/],
+      ["echo `x", /cannot be analyzed \(unbalanced backticks\)/],
+      ["git status", false],
+      ["echo git push", false],
+      ["git status && echo $(date)", false],
+      ["bash script.sh", false],
+    ]
+    for (const [command, want] of table) {
+      const got = await outcome(h, "shell", { command })
+      if (want === false) assert.equal(got, false, command)
+      else assert.match(String(got), want, command)
+    }
+  })
+
+  test("an unanalyzable command passes when no shell deny or ask rule exists", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }, { action: "shell", resource: "ls", effect: "allow" }]) })
+    assert.equal(await outcome(h, "shell", { command: "eval 'git push'" }), false)
+    const h2 = await setup({ directory, rules: rulesFor(directory, [{ action: "shell", resource: "npm publish*", effect: "ask" }]) })
+    assert.match(await outcome(h2, "shell", { command: "bash -c x" }), /cannot be analyzed/)
+  })
+
+  test("read and edit ignore case on darwin and win32, as OpenCode does", () => {
+    const perms = [{ action: "read", resource: ".env*", effect: "deny" }, { action: "shell", resource: "git push *", effect: "deny" }]
+    assert.equal(ruleEffect(perms, "read", ".ENV", "darwin"), "deny")
+    assert.equal(ruleEffect(perms, "read", ".Env.local", "win32"), "deny")
+    assert.equal(ruleEffect(perms, "read", ".ENV", "linux"), undefined)
+    assert.equal(ruleEffect(perms, "shell", "GIT PUSH x", "darwin"), undefined)
+    assert.equal(ruleEffect(perms, "shell", "GIT PUSH x", "win32"), "deny")
+  })
+
+  test("a read of .ENV is blocked by the plugin on this Mac", { skip: process.platform !== "darwin" }, async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "read", { path: ".ENV" }), /denies read .ENV/)
+  })
+
+  test("a session in a subfolder: paths are relative to the project key", async () => {
+    const key = tempDir()
+    const sub = join(key, "sub")
+    mkdirSync(sub)
+    const directory = sub
+    const h = await setup({ directory, rules: rulesFor(key, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "read", { path: join(key, ".env") }), /denies read .env$/)
+    assert.match(await outcome(h, "read", { path: "../.env" }), /denies read .env$/)
+    assert.match(await outcome(h, "read", { path: ".env" }), /denies read/) // relative to the session folder too
+    assert.equal(await outcome(h, "read", { path: join(key, "src.txt") }), false)
+  })
+
+  test("exec Case B: the session stays in the main checkout, the worker reads a worktree file", async () => {
+    const key = tempDir()
+    const wt = join(key, ".claude", "worktrees", "x")
+    mkdirSync(wt, { recursive: true })
+    writeFileSync(join(wt, ".git"), "gitdir: /elsewhere\n")
+    const h = await setup({ directory: key, rules: rulesFor(key, [{ action: "read", resource: ".env*", effect: "deny" }, { action: "edit", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "read", { path: join(wt, ".env") }), /denies read .env$/)
+    assert.match(await outcome(h, "write", { path: join(wt, ".env.local"), content: "x" }), /denies edit .env.local/)
+    assert.equal(await outcome(h, "read", { path: join(wt, "src", "a.txt") }), false)
+  })
+
+  test("a target file in another project uses that project's rules", async () => {
+    const other = tempDir()
+    const h = await setup({ rules: rulesFor(other, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "read", { path: join(other, ".env") }), /denies read .env$/)
+  })
+
+  test("grep and glob: the path is a read resource; a bare Grep or Glob rule blocks the tool", async () => {
+    const directory = tempDir()
+    const h = await setup({ directory, rules: rulesFor(directory, [{ action: "read", resource: ".env*", effect: "deny" }]) })
+    assert.match(await outcome(h, "grep", { pattern: ".", path: ".env" }), /denies read .env$/)
+    assert.match(await outcome(h, "glob", { pattern: "*", path: join(directory, ".env.d") }), /denies read .env.d/)
+    assert.equal(await outcome(h, "grep", { pattern: "x" }), false)
+    const h2 = await setup({ directory, rules: rulesFor(directory, [{ action: "grep", resource: "*", effect: "deny" }]) })
+    assert.match(await outcome(h2, "grep", { pattern: "x" }), /denies grep x/)
+  })
+
+  test("a shell workdir: guards get it as cwd; rules of its project apply", async () => {
+    const other = tempDir()
+    const h = await setup({
+      rules: { version: 1, guards: [GUARD], projects: { [other]: { permissions: [{ action: "shell", resource: "rm *", effect: "deny" }] } } },
+    })
+    await before(h, "shell", { command: "ls", workdir: other })
+    assert.equal(h.calls[0].event.cwd, other)
+    await before(h, "shell", { command: "ls", workdir: "sub" })
+    assert.equal(h.calls[1].event.cwd, join(h.directory, "sub"))
+    await before(h, "read", { path: "a" })
+    assert.equal(h.calls[2].event.cwd, h.directory)
+    assert.match(await outcome(h, "shell", { command: "rm x", workdir: other }), /denies shell rm x/)
+  })
+})
+
+describe("child sessions", () => {
+  const withSessions = async (sessions, extra = {}) => {
+    const h = await setup({
+      script: (k) => (k === "session_guide.py" ? { stdout: "GUIDE" } : k === "jev_prompt.py" ? { stdout: "devkit route: x" } : undefined),
+      ...extra,
+    })
+    h.ctx.session.get = async ({ sessionID }) => {
+      if (!(sessionID in sessions)) throw new Error("not found")
+      return sessions[sessionID]
+    }
+    return h
+  }
+  const prompt = (h, sessionID, text = "do it") => {
+    const e = { sessionID, prompt: { text } }
+    return h.ctx.hooks["session.prompt"](e).then(() => e)
+  }
+
+  test("a child session (parentID) gets no route line, no Jev call and no guide", async () => {
+    const h = await withSessions({ top: { id: "top" }, kid: { id: "kid", parentID: "top" } })
+    assert.equal((await prompt(h, "kid", "brief")).prompt.text, "brief")
+    assert.equal((await context(h, "kid")).system.length, 1)
+    assert.equal(h.calls.length, 0)
+    assert.equal((await prompt(h, "top")).prompt.text, "do it\n\ndevkit route: x")
+    assert.equal((await context(h, "top")).system.length, 2)
+  })
+
+  test("without session.get: the subagent preamble, else the agent, marks a child", async () => {
+    const h = await withSessions({})
+    const e = await prompt(h, "kid", "You are a subagent spawned by another session.\nbrief")
+    assert.ok(!e.prompt.text.includes("devkit route"))
+    const c = { sessionID: "worker", agent: "devkit-worker", system: [] }
+    await h.ctx.hooks["session.context"](c)
+    assert.equal(c.system.length, 0)
+    const t = { sessionID: "top", agent: "build", system: [] }
+    await h.ctx.hooks["session.context"](t)
+    assert.equal(t.system.length, 1)
+  })
+
+  test("guards and project rules still apply to child sessions", async () => {
+    const directory = tempDir()
+    const h = await withSessions(
+      { kid: { id: "kid", parentID: "top" } },
+      {
+        directory,
+        rules: { version: 1, guards: [GUARD], projects: { [directory]: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } } },
+      },
+    )
+    await prompt(h, "kid")
+    await assert.rejects(before(h, "shell", { command: "git push" }, "kid"), /denies/)
+    await before(h, "shell", { command: "ls" }, "kid")
+    assert.deepEqual(h.calls.map((c) => c.kind), ["guard:/oc/devkit/guards/g.sh"])
+  })
+})
+
+describe("session state cleanup", () => {
+  test("session.deleted drops the guide; the cleanup stops the subscription", async () => {
+    const root = tempDir()
+    const directory = tempDir()
+    const runner = fakeRunner((k) => (k === "session_guide.py" ? { stdout: "G" } : undefined))
+    const ctx = fakeCtx(directory)
+    let push
+    let stopped = false
+    ctx.event = {
+      subscribe: ({ types, signal }) => {
+        assert.deepEqual(types, ["session.deleted"])
+        signal.addEventListener("abort", () => (stopped = true))
+        return {
+          async *[Symbol.asyncIterator]() {
+            while (!signal.aborted) {
+              const event = await new Promise((resolve) => (push = resolve))
+              if (event) yield event
+            }
+          },
+        }
+      },
+    }
+    const cleanup = await createPlugin({ root, run: runner.run, warn: () => {} }).setup(ctx)
+    const h = { ctx }
+    await context(h, "s1")
+    await context(h, "s1")
+    assert.equal(runner.calls.length, 1)
+    push({ type: "session.deleted", data: { sessionID: "s1" } })
+    await new Promise((r) => setTimeout(r, 10))
+    await context(h, "s1")
+    assert.equal(runner.calls.length, 2)
+    cleanup()
+    push(undefined)
+    assert.ok(stopped)
+  })
+
+  test("the guide cache is capped", async () => {
+    const h = await setup({ script: guideScript })
+    for (let i = 0; i < 501; i++) await context(h, `s${i}`)
+    await context(h, "s0") // the oldest entry went past the cap: asked again
+    assert.equal(h.calls.length, 502)
+    await context(h, "s500")
+    assert.equal(h.calls.length, 502)
   })
 })
 

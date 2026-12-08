@@ -8,7 +8,7 @@ description: Create a structured implementation plan in the devkit store (~/.dev
 Research while you explore: Context7 for library, SDK and API docs; Exa for changeable facts and fresh information. Give the source URL.
 
 Reference rules: when the plan needs them, read the matching file in
-`${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/references/` (planning.md for criteria, slices and rollback; security.md,
+`${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/references/` (planning.md for criteria, slices and rollback; security.md,
 performance.md and others when the task touches that area). They are not loaded by default.
 # Implementation Plan Creation
 
@@ -20,7 +20,7 @@ devkit keeps its own files (plans, run files, notes, backlog) outside the reposi
 devkit store. Get the store folder before step 2:
 
 ```bash
-python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir
+python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir
 ```
 
 - Exit 0: stdout is the absolute path of the store. In this skill, `<store>` is that path.
@@ -390,7 +390,7 @@ validation commands). Then use the `question` tool:
   }
   ```
   - **Plan-review agent**: launch plan-review agent (`subagent` tool with agent: devkit-plan-review), passing the absolute plan file path.
-  - **External reviewer**: first run `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). On `deny`, do not send the plan: tell the user and offer the plan-review agent instead. On `ask`, ask the user once. Then launch the external-plan-review agent (`subagent` tool with agent: devkit-external-plan-review), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
+  - **External reviewer**: first run `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). On `deny`, do not send the plan: tell the user and offer the plan-review agent instead. On `ask`, ask the user once. Then launch the external-plan-review agent (`subagent` tool with agent: devkit-external-plan-review), passing the plan file path. It returns a status line and, when there are findings, the reviewer's findings verbatim.
     - skipped or failed: show the status line to the user.
     - no issues found: tell the user.
     - findings: show each finding with your own assessment. The reviewer did not see this conversation, so a finding may already be settled by what the user decided, or be noise. Ask the user which findings to apply with the `question` tool, `multiple: true`: one option per finding plus a last option "None of these". Every finding is offered, none dropped. Revise the plan file for the selected findings.

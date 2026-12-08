@@ -27,12 +27,17 @@
 // the tool go on). Guards and rules.json fail toward blocking (a guard that does not run, or a
 // rules.json that cannot be read, blocks the tool call).
 import { spawn } from "node:child_process"
-import { readFileSync, realpathSync } from "node:fs"
+import { readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { isAbsolute, join, relative, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
 
 const SHORT_TIMEOUT_MS = 8000
 const GUARD_TIMEOUT_MS = 15000
+const SESSION_CACHE_MAX = 500
+// The first prompt of a subagent child session (S/core/src/tool/plugin/subagent.ts:168).
+const SUBAGENT_PREAMBLE = "You are a subagent spawned by another session."
+// Native OpenCode agents with mode subagent (S/core/src/plugin/agent.ts).
+const NATIVE_SUBAGENTS = new Set(["general", "explore"])
 
 export function devkitRoot(env = process.env) {
   const config =
@@ -75,23 +80,35 @@ export function runCommand(cmd, args, input, { timeoutMs = SHORT_TIMEOUT_MS, cwd
 
 // ---- project rules (permissions of devkit/rules.json) ----------------------------------
 
+/** Actions whose resources are file paths (S/core/src/permission/policy.ts pathActions). */
+const PATH_ACTIONS = new Set(["read", "edit"])
+
+/** OpenCode ignores case for path actions on macOS and Windows, because those volumes open
+ * .ENV as .env (S/core/src/permission/policy.ts ignoresCase); other actions only on Windows. */
+export function ignoresCase(action, platform = process.platform) {
+  return PATH_ACTIONS.has(action) ? platform === "darwin" || platform === "win32" : platform === "win32"
+}
+
 /** OpenCode wildcard (packages/core/src/util/wildcard.ts): "*" any text, "?" one character; a
  * trailing " *" also matches nothing. */
-export function wildcardMatches(pattern, text) {
+export function wildcardMatches(pattern, text, ignoreCase = false) {
   const trailing = pattern.endsWith(" *")
   const body = trailing ? pattern.slice(0, -2) : pattern
   const re = body
     .split("")
     .map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\]/g, "\\$&")))
     .join("")
-  return new RegExp(`^${re}${trailing ? "( .*)?" : ""}$`, "s").test(text)
+  return new RegExp(`^${re}${trailing ? "( .*)?" : ""}$`, ignoreCase ? "si" : "s").test(text)
 }
 
 /** The effect of the LAST rule that matches the action and the resource, or undefined. */
-export function ruleEffect(permissions, action, resource) {
+export function ruleEffect(permissions, action, resource, platform = process.platform) {
   let effect
   for (const rule of permissions) {
-    if (wildcardMatches(rule.action, action) && wildcardMatches(rule.resource, resource)) {
+    if (
+      wildcardMatches(rule.action, action) &&
+      wildcardMatches(rule.resource, resource, ignoresCase(action, platform))
+    ) {
       effect = rule.effect
     }
   }
@@ -104,25 +121,49 @@ function absolute(path, directory) {
   return path.startsWith("/") ? path : join(directory, path)
 }
 
-/** The resource of a path, as OpenCode forms it (S/core/src/file-access.ts resolve): a path
- * inside the working directory is relative to it ("src/x.py", "." for the folder itself);
- * any other path is absolute. rules.py writes project rules in this form (".env*"), so an
- * absolute resource would never match them. The directory is also tried as its realpath
- * (macOS /var -> /private/var). */
-function pathResource(path, directory) {
-  const abs = absolute(path, directory)
-  if (abs === undefined) return ""
-  const bases = [directory]
-  try {
-    const real = realpathSync(directory)
-    if (real !== directory) bases.push(real)
-  } catch {}
-  for (const base of bases) {
-    const rel = relative(base, abs)
-    if (rel === "") return "."
-    if (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) return rel
+/** realpath of a path that may not exist: the realpath of its nearest existing parent, plus
+ * the rest (macOS /var -> /private/var). */
+function realish(path) {
+  let head = path
+  const tail = []
+  for (;;) {
+    try {
+      return join(realpathSync(head), ...tail)
+    } catch {
+      const parent = dirname(head)
+      if (parent === head) return path
+      tail.unshift(basename(head))
+      head = parent
+    }
   }
+}
+
+function inside(path, folder) {
+  return path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+}
+
+/** The resource of an absolute path for a base folder, as OpenCode forms it
+ * (S/core/src/file-access.ts resolve): a path inside the base is relative to it ("src/x.py",
+ * "." for the folder itself); any other path stays absolute. */
+export function pathResource(abs, base) {
+  const rel = relative(base, abs)
+  if (rel === "") return "."
+  if (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) return rel
   return abs
+}
+
+/** The nearest folder at or above `dir` and inside `stop` that holds a .git entry: the
+ * checkout or git worktree of a file. */
+function gitRoot(dir, stop) {
+  for (;;) {
+    try {
+      statSync(join(dir, ".git"))
+      return dir
+    } catch {}
+    const parent = dirname(dir)
+    if (dir === stop || parent === dir || !inside(parent, stop)) return undefined
+    dir = parent
+  }
 }
 
 function patchPaths(text) {
@@ -134,48 +175,161 @@ function patchPaths(text) {
   return paths
 }
 
-/** The (action, resource) pairs that a tool call asks for. A shell command also gives each
- * subcommand, as OpenCode does. Tools without a rule form give []. */
-export function permissionChecks(tool, input, directory) {
+// ---- shell commands --------------------------------------------------------------------
+
+// Words before the real command that only change how it runs (S/core/src/shell/scan.ts
+// BASH_PRECOMMANDS, ZSH_PRECOMMANDS), plus common wrappers that run their arguments.
+const PRECOMMANDS = new Set([
+  "builtin", "command", "time", "coproc", "!", "noglob", "nocorrect", "exec", "-",
+  "nohup", "env", "sudo", "doas", "xargs",
+])
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'])*(?:\s+|$)/
+
+/** One simple command, as OpenCode keeps it for a permission resource: whitespace collapsed,
+ * leading VAR=value words and precommands (env, command, exec, sudo, ...) removed. */
+function simpleCommand(text) {
+  let s = text.trim()
+  for (;;) {
+    const before = s
+    const a = ASSIGNMENT.exec(s)
+    if (a) s = s.slice(a[0].length)
+    const word = /^\S+/.exec(s)?.[0]
+    if (word && PRECOMMANDS.has(word)) {
+      s = s.slice(word.length).trimStart()
+      while (/^-\S*(\s+|$)/.test(s)) s = s.replace(/^-\S*\s*/, "") // its options
+    }
+    if (s === before) break
+  }
+  return s.replace(/\s+/g, " ").trim()
+}
+
+/** Why a command cannot be checked against shell rules, or undefined. OpenCode refuses such a
+ * command when a shell deny rule exists (S/core/src/shell/permissions.ts UnverifiableError). */
+function unverifiable(command, commands) {
+  let depth = 0
+  for (const c of command) {
+    if (c === "(") depth++
+    else if (c === ")" && --depth < 0) return "unbalanced parentheses"
+  }
+  if (depth !== 0) return "unbalanced parentheses"
+  if ((command.match(/`/g) ?? []).length % 2) return "unbalanced backticks"
+  for (const c of commands) {
+    const words = c.split(" ")
+    const name = words[0].replace(/["'\\]/g, "")
+    if (name === "eval" || name === "source" || name === ".") return `dynamic execution (${name})`
+    if (SHELLS.has(name.split("/").pop()) && words.slice(1).some((a) => /^-[A-Za-z]*c/.test(a)))
+      return `dynamic execution (${name} -c)`
+    if (name.startsWith("$")) return "a variable as the command"
+  }
+  return undefined
+}
+
+/** The shell resources of a command: the whole text and every simple command, also the ones
+ * inside $(...), backticks and (...) subshells, as OpenCode finds nested commands
+ * (S/core/src/shell/parse.ts). Splitting is coarse on purpose (a separator inside quotes also
+ * splits): an extra resource can only block more. Each command is also tried without quote
+ * characters (g"it" push runs git push). Returns {resources, reason}; reason is set when the
+ * command cannot be analyzed. */
+export function shellResources(command) {
+  const text = String(command ?? "").replace(/\\\r?\n/g, " ")
+  const commands = text
+    .split(/\$\(|<\(|>\(|[()`;&|\n{}]/)
+    .map(simpleCommand)
+    .filter(Boolean)
+  const resources = new Set([text, text.replace(/\s+/g, " ").trim()])
+  for (const c of commands) {
+    resources.add(c)
+    resources.add(simpleCommand(c.replace(/["'\\]/g, "")))
+  }
+  resources.delete("")
+  return { resources: [...resources], reason: unverifiable(text, commands) }
+}
+
+/** The checks that a tool call asks for: {action, resource} for a fixed resource, {action,
+ * path} (absolute) for a file path, {action, reason} for a shell command that cannot be
+ * analyzed. Tools without a rule form give []. */
+export function permissionTargets(tool, input, directory) {
   const data = input && typeof input === "object" ? input : {}
+  const path = (action, p) => {
+    const abs = absolute(p, directory)
+    return abs === undefined ? [] : [{ action, path: abs }]
+  }
   switch (tool) {
     case "shell": {
-      const command = String(data.command ?? "")
-      const parts = command.split(/&&|\|\||[;&|\n]/).map((p) => p.trim()).filter(Boolean)
-      return [command, ...parts].map((resource) => ["shell", resource])
+      const { resources, reason } = shellResources(data.command)
+      const out = resources.map((resource) => ({ action: "shell", resource }))
+      return reason ? [...out, { action: "shell", reason }] : out
     }
     case "read":
-      return [["read", pathResource(data.path, directory)]]
+      return path("read", data.path)
+    case "grep":
+    case "glob":
+      // Claude Code applies Read rules to Grep and Glob: the searched folder is a read path.
+      return [{ action: tool, resource: String(data.pattern ?? "*") }, ...path("read", data.path || ".")]
     case "edit":
     case "write":
-      return [["edit", pathResource(data.path, directory)]]
+      return path("edit", data.path)
     case "patch":
-      return patchPaths(data.patchText).map((p) => ["edit", pathResource(p, directory)])
+      return patchPaths(data.patchText).flatMap((p) => path("edit", p))
     case "websearch":
-      return [["websearch", "*"]]
+      return [{ action: "websearch", resource: "*" }]
     case "webfetch":
-      return [["webfetch", String(data.url ?? "*")]]
+      return [{ action: "webfetch", resource: String(data.url ?? "*") }]
     case "subagent":
-      return [["subagent", String(data.agent ?? "*")]]
+      return [{ action: "subagent", resource: String(data.agent ?? "*") }]
     case "skill":
-      return [["skill", String(data.id ?? "*")]]
+      return [{ action: "skill", resource: String(data.id ?? "*") }]
     default:
       return []
   }
 }
 
-function projectPermissions(rules, directory) {
-  let real = directory
-  try {
-    real = realpathSync(directory)
-  } catch {}
-  let best
-  for (const key of Object.keys(rules.projects)) {
-    if ((real === key || real.startsWith(key.endsWith(sep) ? key : key + sep)) && (!best || key.length > best.length)) {
-      best = key
+/** The (action, resource) pairs of a tool call, with paths relative to `base`. */
+export function permissionChecks(tool, input, directory, base = directory) {
+  return permissionTargets(tool, input, directory)
+    .filter((t) => !t.reason)
+    .map((t) => [t.action, t.path === undefined ? t.resource : pathResource(t.path, base)])
+}
+
+/** The decision of the project rules for one tool call: undefined, or {effect, text} for a
+ * deny or ask. Rules are keyed by the realpath of a checkout and a rule path is relative to
+ * that checkout (rules.py). A key applies when the session folder or the target file is inside
+ * it. A file path is tried relative to the key, to its git worktree inside the key and to the
+ * session folder; any deny or ask blocks. */
+export function projectDecision(projects, tool, input, directory, platform = process.platform) {
+  const realDir = realish(directory)
+  const keys = Object.keys(projects ?? {})
+  for (const target of permissionTargets(tool, input, directory)) {
+    const abs = target.path === undefined ? undefined : realish(target.path)
+    for (const key of keys) {
+      const perms = projects[key]?.permissions ?? []
+      if (!perms.length || !(inside(realDir, key) || (abs && inside(abs, key)))) continue
+      if (target.reason) {
+        if (perms.some((r) => wildcardMatches(r.action, "shell") && (r.effect === "deny" || r.effect === "ask")))
+          return {
+            effect: "deny",
+            text: `shell command that cannot be analyzed (${target.reason}) while a shell rule exists; rewrite it without eval, sh -c or a variable command`,
+          }
+        continue
+      }
+      let resources = [target.resource]
+      if (abs) {
+        const bases = new Set([key])
+        if (inside(abs, key)) {
+          const git = gitRoot(dirname(abs), key)
+          if (git) bases.add(git)
+        }
+        if (inside(realDir, key)) bases.add(realDir)
+        resources = [...new Set([...bases].map((b) => pathResource(abs, b)))]
+      }
+      for (const resource of resources) {
+        const effect = ruleEffect(perms, target.action, resource, platform)
+        if (effect === "deny" || effect === "ask") return { effect, text: `${target.action} ${resource}` }
+      }
     }
   }
-  return best === undefined ? [] : rules.projects[best].permissions ?? []
+  return undefined
 }
 
 function loadRules(path) {
@@ -245,8 +399,45 @@ export function createPlugin(options = {}) {
         return result.stdout.trim()
       }
 
-      // session guide: one call per session, the text is kept and added to every context call.
+      // Per-session state. A long-running server sees many sessions: entries go on
+      // session.deleted (S/schema/src/session-event.ts Deleted) and the oldest go past the cap.
       const guides = new Map()
+      const children = new Map()
+      const remember = (map, key, value) => {
+        map.set(key, value)
+        while (map.size > SESSION_CACHE_MAX) map.delete(map.keys().next().value)
+      }
+      const forget = (sessionID) => {
+        guides.delete(sessionID)
+        children.delete(sessionID)
+      }
+
+      /** True for a subagent child session (S/core/src/tool/plugin/subagent.ts creates it with
+       * parentID and prompts it through sessions.prompt, which fires the prompt hook). Claude
+       * Code fires neither SessionStart nor UserPromptSubmit for subagents, so devkit skips the
+       * guide and the route line there. Signals: the parentID of ctx.session.get; when that
+       * call fails, the subagent preamble of the first prompt, else the agent of the call. */
+      const isChild = (sessionID, { text, agent } = {}) => {
+        if (!children.has(sessionID)) {
+          const fallback = () =>
+            typeof text === "string"
+              ? text.startsWith(SUBAGENT_PREAMBLE)
+              : typeof agent === "string" && (agent.startsWith("devkit-") || NATIVE_SUBAGENTS.has(agent))
+          const pending = (async () => {
+            if (typeof ctx?.session?.get !== "function") return fallback()
+            try {
+              const found = await ctx.session.get({ sessionID })
+              const info = found && typeof found === "object" && "data" in found ? found.data : found
+              if (info && typeof info === "object" && "id" in info) return Boolean(info.parentID)
+            } catch {}
+            return fallback()
+          })()
+          remember(children, sessionID, pending)
+        }
+        return children.get(sessionID)
+      }
+
+      // session guide: one call per session, the text is kept and added to every context call.
       const guideFor = (sessionID) => {
         if (!guides.has(sessionID)) {
           const pending = callScript("session_guide.py", {
@@ -256,17 +447,19 @@ export function createPlugin(options = {}) {
             if (text === undefined) guides.delete(sessionID) // a failed call is tried again
             return text ?? ""
           })
-          guides.set(sessionID, pending)
+          remember(guides, sessionID, pending)
         }
         return guides.get(sessionID)
       }
 
       await ctx.session.hook("context", async (e) => {
+        if (await isChild(e.sessionID, { agent: e.agent })) return
         const guide = await guideFor(e.sessionID)
         if (guide) e.system.push({ type: "text", text: guide })
       })
 
       await ctx.session.hook("prompt", async (e) => {
+        if (await isChild(e.sessionID, { text: e.prompt?.text ?? "" })) return
         const route = await callScript("jev_prompt.py", {
           hook_event_name: "UserPromptSubmit",
           session_id: e.sessionID,
@@ -275,17 +468,37 @@ export function createPlugin(options = {}) {
         if (route) e.prompt.text = `${e.prompt.text}\n\n${route}`
       })
 
-      const checkProjectRules = (rules, tool, input) => {
-        const permissions = projectPermissions(rules, directory)
-        if (!permissions.length) return
-        for (const [action, resource] of permissionChecks(tool, input, directory)) {
-          const effect = ruleEffect(permissions, action, resource)
-          if (effect === "deny") {
-            throw new Error(`devkit: project rule denies ${action} ${resource}`)
+      // Clean up on session.deleted. A plugin without the event API keeps only the cap.
+      const abort = new AbortController()
+      if (typeof ctx?.event?.subscribe === "function") {
+        ;(async () => {
+          try {
+            for await (const event of ctx.event.subscribe({ types: ["session.deleted"], signal: abort.signal })) {
+              const id = event?.data?.sessionID ?? event?.properties?.sessionID
+              if (event?.type === "session.deleted" && id) forget(id)
+            }
+          } catch (error) {
+            if (!abort.signal.aborted) warn(`devkit: session events stopped (${error}); old sessions stay until the cap`)
           }
-          if (effect === "ask") {
-            throw new Error(`devkit: project rule asks before ${action} ${resource}; the plugin cannot ask, so the call is blocked`)
-          }
+        })()
+      }
+
+      /** The folder a tool call works in: the shell workdir, else the session folder. */
+      const toolDirectory = (e) => {
+        const workdir = e.tool === "shell" && e.input && typeof e.input === "object" ? e.input.workdir : undefined
+        return absolute(workdir, directory) ?? directory
+      }
+
+      const checkProjectRules = (rules, e) => {
+        const where = toolDirectory(e)
+        const decision =
+          projectDecision(rules.projects, e.tool, e.input, directory) ??
+          (where !== directory ? projectDecision(rules.projects, e.tool, e.input, where) : undefined)
+        if (decision?.effect === "deny") {
+          throw new Error(`devkit: project rule denies ${decision.text}`)
+        }
+        if (decision?.effect === "ask") {
+          throw new Error(`devkit: project rule asks before ${decision.text}; the plugin cannot ask, so the call is blocked`)
         }
       }
 
@@ -294,7 +507,7 @@ export function createPlugin(options = {}) {
           const event = JSON.stringify({
             hook_event_name: "PreToolUse",
             session_id: e.sessionID,
-            cwd: directory,
+            cwd: toolDirectory(e),
             tool_name: e.tool,
             tool_input: e.input ?? {},
           })
@@ -333,10 +546,13 @@ export function createPlugin(options = {}) {
 
       await ctx.tool.hook("execute.before", async (e) => {
         const rules = loadRules(rulesPath)
-        checkProjectRules(rules, e.tool, e.input)
+        // Guards and project rules apply to child sessions too, as in Claude Code.
+        checkProjectRules(rules, e)
         await runGuards(rules, e)
         if (e.tool === "subagent") await route(e)
       })
+
+      return () => abort.abort()
     },
   }
 }

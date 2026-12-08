@@ -30,7 +30,7 @@ Consult OpenAI Codex as a second opinion for investigation, debugging, or review
 
 Run `which codex` to verify the CLI is installed. If not found, inform the user and stop.
 
-Then run `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). Use its answer:
+Then run `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only). Use its answer:
 - `deny`: do not call Codex. Tell the user and stop.
 - `ask`: ask the user before the call, unless the user asked for this Codex call in the
   current message.
@@ -51,10 +51,10 @@ Codex does NOT auto-load OpenCode's global instruction file — it only reads th
 
 Build a focused prompt. Do NOT dump entire files — codex has full project access and can read them itself. Provide file paths and line references so codex knows where to look.
 
-**Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction file (`~/.config/opencode/AGENTS.md`; `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
+**Prepend a memory-load preamble.** Codex auto-loads only the project `AGENTS.md`; it does NOT read OpenCode's global instruction files (`~/.config/opencode/AGENTS.md`, else the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`; below `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, when set) or a project `CLAUDE.md` that OpenCode reads when the project has no `AGENTS.md`, so the conventions OpenCode follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
-First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, CLAUDE.md
+First read these project guidance files if present: <ABS_OPENCODE_CONFIG>/AGENTS.md, <ABS_OPENCODE_CONFIG>/devkit/global-rules.md, CLAUDE.md
 ```
 
 - Resolve `<ABS_OPENCODE_CONFIG>` to the **absolute** OpenCode config folder: run `echo "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"` (e.g. `/home/<user>/.config/opencode`). Write the literal path — do NOT leave `$XDG_CONFIG_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.

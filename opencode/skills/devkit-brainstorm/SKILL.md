@@ -62,7 +62,7 @@ Do not present entire design at once. Incremental validation catches misundersta
 **Design notes.** Usually the design goes to the plan skill as arguments, and no file is necessary.
 If you must write design notes to a file, write them to the devkit store, never to the repository
 or a worktree, and never commit them:
-1. Get the store: `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir`. Exit 0: stdout
+1. Get the store: `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir`. Exit 0: stdout
    is the absolute store path (`<store>`). Other exit: devkit is not active; keep the notes in the
    conversation and write no file.
 2. Run `mkdir -p <store>/notes` and write `<store>/notes/yyyymmdd-<topic>.md` (absolute path).

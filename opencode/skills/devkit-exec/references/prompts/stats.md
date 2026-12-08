@@ -9,7 +9,7 @@ You are a stats-summary agent for a @devkit-exec run that just finished. Read th
 
 ## Find the session log
 
-Read the logs only through the session reader. `S` is `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/sessions.py"`; it prints JSON lines.
+Read the logs only through the session reader. `S` is `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/sessions.py"`; it prints JSON lines.
 
 1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this OpenCode session started; OpenCode keeps the session under that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
 2. Select THIS session by an exact key, never by the newest session (two OpenCode sessions can run in one folder). `<select>` is `--session SESSION_ID` when `SESSION_ID` is not empty, else `--match "WORKTREE_PATH"` (the one session that names the worktree of this run). Never use `--latest`.

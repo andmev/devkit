@@ -76,7 +76,10 @@ The folder is `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
 `~/.config/opencode`. The installer writes only devkit paths (listed in
 `devkit/install-manifest.json`) and stops if a path of that name already exists. OpenCode finds
 the plugin directory by itself, so `opencode.json` needs no entry. When `~/.devkit/rules/global.md`
-exists, the install also applies the global rules (comments in `opencode.jsonc` stay). The model
+exists, the install also applies the global rules (comments in `opencode.jsonc` stay). Rule
+lines go to `devkit/global-rules.md`, listed in the `instructions` key; devkit never creates
+`AGENTS.md`, so OpenCode still reads `~/.claude/CLAUDE.md`. If you have your own `AGENTS.md`
+there, the lines go to a devkit block in it. The model
 router uses `devkit/models.json`, built from `opencode models`; set a tier by hand with
 `--model haiku=provider/model` or `DEVKIT_OPENCODE_MODELS`. A tier with no model stays unchanged.
 Call a skill with `@devkit-plan` (OpenCode skills are not slash commands). `--dev` symlinks as

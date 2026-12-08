@@ -36,7 +36,7 @@ devkit keeps all its own files outside the repository, in the devkit store. Get 
 first (Step 1):
 
 ```bash
-python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir
+python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir
 ```
 
 - Exit 0: stdout is the absolute path of the store. In this skill, `<store>` is that path.
@@ -83,7 +83,7 @@ paths, the word "devkit").
 
 ## Prompt files
 
-Read prompt files from `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/references/prompts/` (`task.md`, `fixer.md`, `codex-review.md`, `stats.md`, `progress-file.md`).
+Read prompt files from `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/references/prompts/` (`task.md`, `fixer.md`, `codex-review.md`, `stats.md`, `progress-file.md`).
 
 ### Placeholder Substitution
 
@@ -101,7 +101,7 @@ of `git rev-parse --show-toplevel`):
 Work only in the git worktree WORKTREE_PATH. Your shell starts in another folder: give every shell call workdir: "WORKTREE_PATH" (also git and test commands), and give the file tools absolute paths under WORKTREE_PATH. Never edit files or run git in another checkout.
 ```
 
-Always substitute: `PLAN_FILE_PATH` (absolute store path), `PROGRESS_FILE_PATH` (absolute store path), `BACKLOG_DIR` (`<store>/backlog`, absolute), `RULES_FILE` (`<store>/rules.md`, absolute), `PERMISSIONS_FILE` (`<store>/permissions.md`, absolute), `COMMIT_STYLE` (see "Project profile"; `none` with the personal rules), `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
+Always substitute: `PLAN_FILE_PATH` (absolute store path), `PROGRESS_FILE_PATH` (absolute store path), `BACKLOG_DIR` (`<store>/backlog`, absolute), `RULES_FILE` (`<store>/rules.md`, absolute), `PERMISSIONS_FILE` (`<store>/permissions.md`, absolute), `COMMIT_STYLE` (see "Project profile"; `none` with the personal rules), `DEFAULT_BRANCH`, `DEV_SITE` (see "Project settings"; `none known` when no task needs it), `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit` (resolve to actual absolute path), and phase-specific values (`FINDINGS_LIST`, `DIFF_COMMAND`).
 
 ## Project settings (lazy questions)
 
@@ -158,12 +158,12 @@ Read `<store>/project.md` and find the profile (see "Project profile").
 
 Read the plan file. Count total Task sections (`### Task N:` or `### Iteration N:`) to know the scope.
 
-Check the Codex permission now, while the user is present. Run `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only).
+Check the Codex permission now, while the user is present. Run `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" codex-permission`. It prints `allow`, `ask` or `deny`: the strictest answer over the store permissions.md and the "Permissions" sections of AGENTS.md, CLAUDE.md and CLAUDE.local.md at the checkout root and the main worktree root (read only).
 - `deny`: Step 7 does not run. Report "External review: skipped — project permissions deny Codex".
 - `ask`: ask the user once now with the `question` tool: "May this run send its diffs to Codex (OpenAI) for review?". A "no" works like `deny`.
 - `allow`, no line or no section: Step 7 runs.
 
-Determine the default branch: use the `base branch:` line of `<store>/project.md` when it has one. Else run `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/detect-branch.sh` (it prints `develop` when `origin/develop` exists, else the remote default). All diffs use `origin/DEFAULT_BRANCH`, so run `git fetch origin DEFAULT_BRANCH` first.
+Determine the default branch: use the `base branch:` line of `<store>/project.md` when it has one. Else run `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/detect-branch.sh` (it prints `develop` when `origin/develop` exists, else the remote default). All diffs use `origin/DEFAULT_BRANCH`, so run `git fetch origin DEFAULT_BRANCH` first.
 
 ### Step 2. Worktree
 
@@ -175,18 +175,18 @@ First check where the session is:
 - `git rev-parse --git-dir` and `git rev-parse --git-common-dir` — when they differ, the session is in a linked worktree.
 - `git branch --show-current` — compare with the default branch from Step 1.
 
-**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (the devkit plugin keeps OpenCode project rules per checkout path, in `~/.config/opencode/devkit/rules.json`): `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/rules.py" apply --harness opencode --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
+**Case A — the session is in a linked worktree on a feature branch** (not the default branch, not detached). Stay here. Use the current branch as `<name>`. Apply the project's permission rules to this worktree too (the devkit plugin keeps OpenCode project rules per checkout path, in `~/.config/opencode/devkit/rules.json`): `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/rules.py" apply --harness opencode --scope project --project "$(git rev-parse --show-toplevel)"`. It only adds rules and writes nothing into the repository. Go to Step 3.
 
 **Case B — all other cases.** Create a new worktree. The main working directory MUST NOT be touched at all: no branch is created or checked out there, and no file changes land there.
 
 1. Record the main tree's path and current branch so you can verify it stayed untouched: `main_tree=$(git rev-parse --show-toplevel)` and `main_branch=$(git branch --show-current)`.
-2. Derive the feature branch name with NO git side effects: `name=$(bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/create-branch.sh --print-name <plan-file-path>)`.
+2. Derive the feature branch name with NO git side effects: `name=$(bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/create-branch.sh --print-name <plan-file-path>)`.
 3. Create the worktree from the fresh remote base:
    `git fetch origin DEFAULT_BRANCH`, then
    `git -C "$main_tree" worktree add "$main_tree/.claude/worktrees/<name>" -b <name> origin/DEFAULT_BRANCH`.
    The devkit plugin keeps OpenCode project rules per checkout path. Apply them to the new
    worktree path too, so that they hold for the work there:
-   `python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/rules.py" apply --harness opencode --scope project --project "<worktree>"`.
+   `python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/rules.py" apply --harness opencode --scope project --project "<worktree>"`.
 4. If a branch `<name>` already exists, add a short suffix (`-2`, `-3`) to `<name>` and repeat item 3.
 5. **Isolation guard** — OpenCode has no worktree tool, so run the guard now. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then enter the new worktree: give every `shell` call `workdir: "<worktree>"` (also git and test commands), give the file tools absolute paths under `<worktree>`, and capture its absolute path as `worktree_path`. Never edit files or run git in the main checkout.
 6. Every later step (task execution, reviews, stats, push and PR) runs inside the worktree; use `<name>` wherever a branch name is needed. The plan stays in `<store>/plans/`: do not copy it into the worktree. At completion, report `worktree_path` and `<name>`.
@@ -209,13 +209,13 @@ Update tasks as you go: change `[ ]` to `[~]` when a line starts and to `[x]` wh
 
 ### Step 4. Initialize progress file
 
-Initialize the progress file: `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/init-progress.sh <store>/runs/progress-<plan-name>.txt PLAN_FILE_PATH <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `20261207-fix-issues.md` → `<store>/runs/progress-20261207-fix-issues.txt`). The script makes the `runs/` folder and creates the file with a header. Report the full progress file path to the user.
+Initialize the progress file: `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/init-progress.sh <store>/runs/progress-<plan-name>.txt PLAN_FILE_PATH <branch-name>` (derive `<plan-name>` from the plan file stem, e.g., `20261207-fix-issues.md` → `<store>/runs/progress-20261207-fix-issues.txt`). The script makes the `runs/` folder and creates the file with a header. Report the full progress file path to the user.
 
 Record the backlog items that exist before the run: `mkdir -p <store>/backlog && ls <store>/backlog > <store>/runs/backlog-before-<plan-name>.txt`. Step 10 uses this list to find the items that this run added.
 
 All other run files of this skill (review findings, the external review prompt and its `.err` file, the PR body) also go to `<store>/runs/`, never to the repository or the worktree.
 
-IMPORTANT: Always use `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh` to write to the progress file after initialization. Never write directly.
+IMPORTANT: Always use `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh` to write to the progress file after initialization. Never write directly.
 
 ### Step 5. Task loop
 
@@ -265,8 +265,8 @@ Run once (no loop):
    ```
 
 2. **Collect findings** — report to user with a compact list of findings (one line per finding). Log findings to progress file:
-   `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh <progress-file> "review: findings"`
-   Then write the findings with the `write` tool to `<store>/runs/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh <progress-file> < <store>/runs/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
+   `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh <progress-file> "review: findings"`
+   Then write the findings with the `write` tool to `<store>/runs/review-findings-<plan-name>.txt` (overwrite it) and append that file: `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh <progress-file> < <store>/runs/review-findings-<plan-name>.txt`. Never put review text in an `echo` or another shell string: the shell runs backticks and `$(...)` in it. With no message argument, `append-progress.sh` copies its stdin to the progress file.
 
 3. **If the output has `NO ISSUES FOUND` and no `CRITICAL`, `MAJOR` or `MINOR` tag** → report "Review: clean" and proceed to step 7.
 
@@ -292,7 +292,7 @@ Loop up to 10 times:
 
 1. **Resolve the review prompt** — read `prompts/codex-review.md`. Replace `DIFF_COMMAND` with `git diff origin/DEFAULT_BRANCH...HEAD` on every iteration. Fixers commit their changes, so later reviews must include the committed branch diff. Also replace `PLAN_FILE_PATH` (so the reviewer can read the plan for intent) `PROGRESS_FILE_PATH` (so the reviewer can read prior review iterations and fixer responses and avoid re-reporting fixed issues), `RULES_FILE` and `PERMISSIONS_FILE`.
 
-2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the `write` tool (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with the `shell` tool and `background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the `write` tool for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
+2. **Run the external reviewer** — first write the resolved prompt to `<store>/runs/external-review-<plan-name>.txt` with the `write` tool (same `<plan-name>` as the progress file, overwrite it each iteration), then run `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/run-external-review.sh "$(cat <store>/runs/external-review-<plan-name>.txt)" 2><store>/runs/external-review-<plan-name>.err` with the `shell` tool and `background: true`, so the task output holds the reviewer's stdout alone. Do NOT paste the prompt text inline: it contains backticks and may contain `$` (the bundled prompt asks for findings formatted as `` `SEVERITY: file:line - description` ``), and the shell would run those as command substitutions before the reviewer saw the prompt. Write the file with the `write` tool for that same reason — `echo "…" >` or a heredoc with an unquoted delimiter expands the backticks and `$` at write time, so the file the reviewer reads already has the format instruction blanked out. You will be notified when done — do NOT poll or sleep.
 
 3. **Check the output** — the `NO ISSUES FOUND` marker counts as clean only when item 4's severity scan also comes back empty, so run that scan first. Marker present and no `CRITICAL` or `MAJOR` found → phase is done, proceed to step 8. That marker is the only clean result — the contract makes it mandatory — so never infer "clean" from output that lacks it. But the marker alone does not make a review clean either: a reviewer that echoes the phrase while still reporting a blocking finding is treated like any other finding output, and the findings win. Non-empty output without the marker must carry at least one `CRITICAL`, `MAJOR` or `MINOR` tag somewhere in stdout — a tag is what makes the output a review rather than a message. Output with neither the marker nor any tag is a reviewer failure: report `External review: reviewer failed (no findings and no clean marker)`, quoting the reviewer's first output line, and proceed to step 8. This is a whole-output check, not a per-line one — do not require every line to be tagged, or wrapped descriptions and blank separators would fail a real review. Output that clears this gate falls through to item 4 for severity classification.
 
@@ -312,9 +312,9 @@ If 10 iterations are reached with critical/major issues still found, report "Ext
 
 ### Step 8. Move plan
 
-Log completion to progress file: `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/append-progress.sh <progress-file> "completed"`
+Log completion to progress file: `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/append-progress.sh <progress-file> "completed"`
 
-Move the finished plan to `<store>/plans/completed/` (best-effort): `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/move-plan.sh PLAN_FILE_PATH`. The script is a no-op when the plan is already under `completed/` or missing. It does a plain `mv` into the `completed/` sibling of the plan's folder. It does not run git: the plan is not in the repository. If the script exits non-zero, report the failure but do not block completion.
+Move the finished plan to `<store>/plans/completed/` (best-effort): `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/move-plan.sh PLAN_FILE_PATH`. The script is a no-op when the plan is already under `completed/` or missing. It does a plain `mv` into the `completed/` sibling of the plan's folder. It does not run git: the plan is not in the repository. If the script exits non-zero, report the failure but do not block completion.
 
 When the script prints `moved plan to <dest>`, set `PLAN_FILE_PATH` to `<dest>` (the file under `completed/`). Use this new value in every later step, also in the CI fix prompt of Step 10.
 
@@ -379,7 +379,7 @@ The project permissions (`<store>/permissions.md`) can allow more than this step
    - **A check fails** → go to item 5.
 
 5. **Fix CI** (max 3 rounds):
-   - Start a fresh subagent with the `subagent` tool, `agent: "devkit-worker"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: first read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them; no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" <files>` (message in the project's commit style COMMIT_STYLE, else `fix: CI failure`; no devkit notes; only code files, never a store file), and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
+   - Start a fresh subagent with the `subagent` tool, `agent: "devkit-worker"`, `description: "CI fix"`. Its prompt names the PR, the failing check names, and tells it to read the failure logs (`gh run view <run-id> --log-failed`), the plan PLAN_FILE_PATH (the value after Step 8) and the progress file PROGRESS_FILE_PATH. Tell it: first read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them; no human is available, never ask the user; find out if this change caused the failure; if yes, fix it, run the plan's validation commands, commit with `bash ${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-exec/scripts/stage-and-commit.sh "<message>" <files>` (message in the project's commit style COMMIT_STYLE, else `fix: CI failure`; no devkit notes; only code files, never a store file), and log `[decision]`/`[deviation]` lines like the fixer; if the failure does not come from this change, change nothing and reply `NOT CAUSED BY THIS CHANGE: <reason>`; never push.
    - If the agent replies `NOT CAUSED BY THIS CHANGE`, stop the CI loop and report its reason.
    - Else run `git push` and go back to item 4.
    - After 3 rounds with CI still red, stop and report "CI: still failing after 3 fix rounds" with the failing check names.

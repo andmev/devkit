@@ -9,7 +9,7 @@ wrong, decide the class yourself. If you are not sure, ask the user one time.
 
 devkit data: devkit puts nothing into the repository. All devkit files of this project (plans,
 backlog, runs, notes, rules) are in the project folder that this command prints:
-`python3 "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit/hooks/devkitlib.py" project-dir`. Never write them into the
+`python3 "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit/hooks/devkitlib.py" project-dir`. Never write them into the
 repository. Read and edit them by absolute path; this also works from an isolated worktree.
 
 Research: use Context7 and Exa actively. Do not answer or write code from memory when a source
@@ -46,6 +46,7 @@ Stack layers and domain skills:
 - devkit process skills (`brainstorm`, `plan`, `exec`) set the approach first. Domain skills
   of other plugins, for example a stack layer such as `devkit-cloudflare`, do the work.
 - If a domain skill may apply to the task, invoke it before you act.
-- These win over stack skills: repo rules, the user's global `~/.config/opencode/AGENTS.md`,
+- These win over stack skills: repo rules, the user's global OpenCode instruction files
+  (`~/.config/opencode/AGENTS.md` or the Claude Code global instruction file, and `~/.config/opencode/devkit/global-rules.md`),
   and the project `rules.md` and `project.md`. For protection (permissions, guard hooks), the
   strictest rule wins.

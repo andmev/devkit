@@ -44,8 +44,10 @@ are atomic (temp file + rename); a changed file that existed gets a backup next 
 OpenCode renderer (v2.4.5; files below the OpenCode config dir: OPENCODE_CONFIG_DIR, else
 $XDG_CONFIG_HOME/opencode, else ~/.config/opencode; see the section "OpenCode renderer"
 below): rules.py writes these files. Global rules at the end of the `permissions` array of
-`opencode.jsonc` (else `opencode.json`; comments stay), rule lines in a devkit block of
-`AGENTS.md`, project rules and guards in the devkit-owned `devkit/rules.json` (the devkit
+`opencode.jsonc` (else `opencode.json`; comments stay), rule lines in a devkit block of the
+user's `AGENTS.md` when it exists, else in `devkit/global-rules.md`, which the `instructions`
+key of the config lists (devkit never creates AGENTS.md: OpenCode reads ~/.claude/CLAUDE.md
+only while it is missing), project rules and guards in the devkit-owned `devkit/rules.json` (the devkit
 OpenCode plugin reads it), guard scripts in `devkit/guards/`. Allow rules stay Claude-only. A
 rule that OpenCode cannot express is reported. Same atomic writes and backups as Kiro.
 
@@ -1618,9 +1620,10 @@ class KiroRenderer:
 #    "guards": [{"matcher": "<Claude tool matcher, as in global.md>",
 #                "script": "<absolute path below devkit/guards/>"}]}
 # - permissions: the same items and meaning as the OpenCode `permissions` array (last match
-#   wins). The plugin applies the items of the project whose path is the session directory or
-#   holds it, in its tool `execute.before` hook: a "deny" throws (blocks the call), an "ask"
-#   asks (or blocks when it cannot ask).
+#   wins). The plugin applies the items of each project whose path holds the session
+#   directory, the shell workdir or the target file, in its tool `execute.before` hook; a path
+#   resource is relative to the project path (also to the git worktree of the file and to the
+#   session directory): a "deny" throws (blocks the call), an "ask" blocks (it cannot ask).
 # - guards: the plugin runs the script with a Claude-style PreToolUse event (stdin JSON,
 #   devkit tool names) for each tool call that the Claude matcher selects; exit 2 blocks.
 # - No other keys. rules.py refuses a file with another shape and changes nothing.
@@ -1637,7 +1640,7 @@ _OC_FILE_ACTIONS = {"Read": "read", "Edit": "edit", "Write": "edit", "MultiEdit"
 # the harnesses (Explore vs explore, devkit:plan vs devkit-plan), so a rule with an argument
 # is skipped.
 _OC_WHOLE = {"WebSearch": "websearch", "Agent": "subagent", "Task": "subagent",
-             "Skill": "skill"}
+             "Skill": "skill", "Grep": "grep", "Glob": "glob"}   # grep.ts, glob.ts: action = name
 _OC_HOST = re.compile(r"^(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
 
 
@@ -1659,6 +1662,19 @@ def opencode_manifest() -> str:
 
 def opencode_rules_file() -> str:
     return os.path.join(opencode_home(), "devkit", "rules.json")
+
+
+def opencode_global_rules_file() -> str:
+    """The file that gets the global rule lines for OpenCode. OpenCode reads the first that
+    exists of <config>/AGENTS.md and ~/.claude/CLAUDE.md (S/core/src/config/plugin/
+    instruction.ts globalFiles), so devkit never creates AGENTS.md: that would hide the user's
+    CLAUDE.md. A user's AGENTS.md gets the devkit block. Else the lines go to the devkit-owned
+    devkit/global-rules.md, which the `instructions` key of the config lists (configured files
+    load next to the global file: instruction.ts configuredSource). Once devkit uses its own
+    file, it keeps it, so the lines never split."""
+    own = os.path.join(opencode_home(), "devkit", "global-rules.md")
+    agents = os.path.join(opencode_home(), "AGENTS.md")
+    return agents if os.path.isfile(agents) and not os.path.exists(own) else own
 
 
 def _oc_config_path() -> str:
@@ -1881,6 +1897,9 @@ def _oc_check_config(data, path: str) -> list:
     if not isinstance(perms, list) or not all(_oc_item_ok(it) for it in perms):
         raise RulesError("%s: permissions is not a list of {action, resource, effect} items; "
                          "nothing was changed" % path)
+    instructions = data.get("instructions", [])
+    if not isinstance(instructions, list) or not all(isinstance(i, str) for i in instructions):
+        raise RulesError("%s: instructions is not a list of strings; nothing was changed" % path)
     return perms
 
 
@@ -1924,8 +1943,8 @@ def _jsonc_insert(text: str, sig: list, open_k: int, close_k: int, entries: list
     return new
 
 
-def _jsonc_with(text: str, new_items: list, path: str) -> str:
-    """Return the JSONC text with new_items appended to the top-level permissions array (made
+def _jsonc_with(text: str, new_items: list, path: str, name: str = "permissions") -> str:
+    """Return the JSONC text with new_items appended to the top-level array `name` (made
     when missing). Comments stay byte for byte."""
     tokens = _jsonc_tokens(text, path)
     sig = [t for t in tokens if t[0] != "comment"]
@@ -1943,9 +1962,9 @@ def _jsonc_with(text: str, new_items: list, path: str) -> str:
         if end < 0 or sig[v][0] in "}]:,":
             raise RulesError("%s: unexpected form near position %d; nothing was changed"
                              % (path, sig[v][1]))
-        if key == "permissions":
+        if key == name:
             if sig[v][0] != "[":
-                raise RulesError("%s: permissions is not a list; nothing was changed" % path)
+                raise RulesError("%s: %s is not a list; nothing was changed" % (path, name))
             perm = (v, end)
         k = end + 1
         if k < top_close:
@@ -1957,20 +1976,26 @@ def _jsonc_with(text: str, new_items: list, path: str) -> str:
     if perm is not None:
         return _jsonc_insert(text, sig, perm[0], perm[1], entries, "  ")
     indent = (_line_indent(text, sig[1][1]) if top_close > 1 else None) or "  "
-    member = '"permissions": [%s\n%s]' % (
-        ",".join("\n" + indent + "  " + e for e in entries), indent)
+    member = '%s: [%s\n%s]' % (
+        json.dumps(name), ",".join("\n" + indent + "  " + e for e in entries), indent)
     return _jsonc_insert(text, sig, 0, top_close, [member], "  ")
 
 
-def _oc_config_with(text, wanted: list, path: str):
-    """Return the new text of an OpenCode config with the wanted items (add-or-stricter), or
-    the same text when nothing is missing. Strict JSON is rewritten with indent 2; JSONC
-    (comments, trailing commas) gets text insertions, then the result must parse to the
-    expected data. Raise RulesError and change nothing when anything is unclear."""
+def _oc_config_with(text, wanted: list, path: str, instruction: str = None):
+    """Return the new text of an OpenCode config with the wanted items (add-or-stricter) and,
+    when instruction is set, that file in the `instructions` list; or the same text when
+    nothing is missing. Strict JSON is rewritten with indent 2; JSONC (comments, trailing
+    commas) gets text insertions, then the result must parse to the expected data. Raise
+    RulesError and change nothing when anything is unclear."""
     if text is None or not text.strip():
         data = {}
-        perms = data.setdefault("permissions", [])
-        return _dump(data).decode("utf-8") if _oc_add(perms, wanted) else text
+        if wanted:
+            _oc_add(data.setdefault("permissions", []), wanted)
+            if not data["permissions"]:
+                del data["permissions"]
+        if instruction:
+            data["instructions"] = [instruction]
+        return _dump(data).decode("utf-8") if data else text
     try:
         data = _json_strict(text)
         strict = True
@@ -1982,15 +2007,26 @@ def _oc_config_with(text, wanted: list, path: str):
     perms = _oc_check_config(data, path)
     expected = list(perms)
     added = _oc_add(expected, wanted)
-    if not added:
+    have = data.get("instructions", [])
+    new_instr = [instruction] if instruction and instruction not in have else []
+    if not added and not new_instr:
         return text
-    data = dict(data, permissions=expected)
+    data = dict(data)
+    if added:
+        data["permissions"] = expected
+    if new_instr:
+        data["instructions"] = list(have) + new_instr
     if strict:
         return _dump(data).decode("utf-8")
-    new = _jsonc_with(text, added, path)
+    new = text
+    if added:
+        new = _jsonc_with(new, added, path)
+    if new_instr:
+        new = _jsonc_with(new, new_instr, path, "instructions")
     if _jsonc_parse(new, path) != data:
         raise RulesError("%s: devkit could not add the rules safely; nothing was changed. "
-                         "Add them by hand: %s" % (path, json.dumps(added)))
+                         "Add them by hand: %s" % (path, json.dumps(
+                             {"permissions": added, "instructions": new_instr})))
     return new
 
 
@@ -2066,8 +2102,8 @@ def _agents_md_with(old, lines: list, path: str):
 
 
 class OpenCodeRenderer:
-    """OpenCode: opencode.json(c) permissions and AGENTS.md (global), devkit/rules.json
-    (project rules and guards)."""
+    """OpenCode: opencode.json(c) permissions and instructions, the global rule lines
+    (opencode_global_rules_file), devkit/rules.json (project rules and guards)."""
 
     name = "opencode"
 
@@ -2114,10 +2150,16 @@ class OpenCodeRenderer:
         oc = opencode_home()
         changes = []
         wanted = _opencode_wanted(records, "global")
-        if wanted:
+        lines = [r["match"] for r in records if r["kind"] == "line"]
+        md, instruction = None, None
+        if lines:
+            md = opencode_global_rules_file()
+            if md != os.path.join(oc, "AGENTS.md"):
+                instruction = md               # the config must list the devkit file
+        if wanted or instruction:
             path = _oc_config_path()
             old = _read(path)
-            new = _oc_config_with(old, wanted, path)
+            new = _oc_config_with(old, wanted, path, instruction)
             if new != old:
                 changes.append(Change(path, None if old is None else old.encode("utf-8"),
                                       new.encode("utf-8"),
@@ -2125,11 +2167,7 @@ class OpenCodeRenderer:
         guards = [r for r in records if r["kind"] == "guard"]
         if guards:
             changes += self._guard_changes(oc, guards)
-        lines = [r["match"] for r in records if r["kind"] == "line"]
         if lines:
-            # OpenCode reads ~/.claude/CLAUDE.md only when this file is missing
-            # (S/core/src/config/plugin/instruction.ts:50-56): creating it stops that fallback.
-            md = os.path.join(oc, "AGENTS.md")
             old = _read(md)
             new = _agents_md_with(old, lines, md)
             if new is not None:

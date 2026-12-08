@@ -446,11 +446,15 @@ class ScriptTest(unittest.TestCase):
 
     def test_log_dir_opencode(self):
         """OpenCode: the devkit folder below the OpenCode config folder (XDG_CONFIG_HOME)."""
-        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x"}):
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": ""}):
             self.assertEqual(jev_prompt.log_dir("opencode"), "/x/opencode/devkit/feedback")
-        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": ""}):
+        with mock.patch.dict(os.environ, {"HOME": "/h", "XDG_CONFIG_HOME": "",
+                                          "OPENCODE_CONFIG_DIR": ""}):
             self.assertEqual(jev_prompt.log_dir("opencode"),
                              "/h/.config/opencode/devkit/feedback")
+        # OPENCODE_CONFIG_DIR wins, as in OpenCode (S/util/src/global.ts) and rules.py
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/x", "OPENCODE_CONFIG_DIR": "/c"}):
+            self.assertEqual(jev_prompt.log_dir("opencode"), "/c/devkit/feedback")
         self.assertEqual(jev_prompt.LOG_SHOWN["opencode"], "~/.config/opencode/devkit/feedback")
 
 

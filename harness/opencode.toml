@@ -10,9 +10,10 @@ todo = "a checklist in your reply"
 todo_update = "update the checklist"
 worktree = "git worktree add"
 # Where the installer puts the devkit folder (hooks/, references/). The shell expands it.
-# OpenCode reads its global config from $XDG_CONFIG_HOME/opencode, else ~/.config/opencode
-# (packages/util/src/global-roots.ts).
-devkit_root = "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/devkit"
+# OpenCode reads its global config from OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode,
+# else ~/.config/opencode (packages/util/src/global.ts, global-roots.ts); install.py and
+# rules.py use the same order.
+devkit_root = "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/devkit"
 agent_tool = "`subagent` tool"
 subagent_param = "agent"
 worker = "devkit-worker"
@@ -42,7 +43,7 @@ template = "`subagent` tool with agent: devkit-{arg}"
 template = "@devkit-{arg}"
 
 [placeholders.skill_dir]  # {{skill_dir:exec}}: folder of a skill (folder name = skill ID)
-template = "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/devkit-{arg}"
+template = "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/devkit-{arg}"
 
 [build]
 # Skill ID = folder name; frontmatter keys: name, description, metadata,
