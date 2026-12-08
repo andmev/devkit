@@ -154,7 +154,9 @@ with a field of the wrong type blocks every tool call until it is fixed.
 Result rule: a check that is SKIPPED because the model returned an error (for example the
 OpenCode free-model limit, `provider.free-limit`) is not tested. The run is then not a pass: the
 last line gives the number of checks not tested and why, and the exit code is 3 (INCONCLUSIVE),
-never 0. A check SKIPPED for a planned reason (no Jev key) does not change the result. In
+never 0. The same applies to a provider error on any prompt sent, also a prompt with no check
+(the unhappy prompt without the Jev key); an error event of another type gives exit 1. A check
+SKIPPED for a planned reason (no Jev key) does not change the result. In
 `kiro.sh`, a model error gives FAIL or INCONCLUSIVE, never SKIPPED.
 
 ## Flow

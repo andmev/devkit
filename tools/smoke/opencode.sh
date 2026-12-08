@@ -69,6 +69,9 @@
 # the output) is read first: it gives FAIL also when the prompt got an error event.
 # Such a SKIPPED check is NOT TESTED: the run is not a pass. The last line gives the number of
 # checks not tested and why, and the exit is 3. SKIPPED for a planned reason (no Jev key) is not.
+# The verdict also reads the error events of EVERY prompt sent (prompt_errors, whatever the key
+# state and the checks of that prompt): a provider.* error (or a prompt not sent after the free
+# limit) gives exit 3, any other error type gives exit 1.
 # Exit 0: all checks pass. Exit 1: a check failed. Exit 2: setup error or bad arguments.
 # Exit 3: no check failed, but a check is INCONCLUSIVE (not proved; read the logs) or not
 # tested because the model returned an error.
@@ -85,6 +88,7 @@ SKIPS=0
 INCONCLUSIVE=0
 NOT_TESTED=0
 NOT_TESTED_WHY=""
+PROMPTS=()            # every prompt name that ask_in handled (sent, or not sent after the limit)
 SEND_KEY=${SMOKE_TYPESAFE:-0}
 
 say() { printf '%s\n' "$*"; }
@@ -107,7 +111,7 @@ not_tested() {  # not_tested <check> <why> <short why>: SKIPPED because the mode
 while [ $# -gt 0 ]; do
     case "$1" in
         --send-typesafe-key) SEND_KEY=1; shift ;;
-        -h|--help) sed -n '2,74p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,77p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -400,6 +404,7 @@ ask_in() {  # ask_in <dir> <name> <prompt>
     fi
     : > "$OUT/$name.json"; : > "$OUT/$name.tools"; : > "$OUT/$name.txt"; : > "$OUT/$name.errors"
     rm -f "$OUT/$name.unsent"
+    PROMPTS+=("$name")
     if [ -f "$LIMIT_FILE" ]; then
         say "---- $name not sent: free-model limit reached earlier ($(cat "$LIMIT_FILE"))"
         cp "$LIMIT_FILE" "$OUT/$name.unsent"
@@ -498,13 +503,8 @@ fi
 # Check 2: route line and unhappy record.
 FEEDBACK="$OCH/devkit/feedback/unhappy.jsonl"
 if [ -z "${TYPESAFE_API_KEY_FILE:-}" ]; then
+    # The check2-unhappy prompt is still sent; prompt_errors below counts its error events.
     result SKIPPED 2 "no --send-typesafe-key (or no TYPESAFE_API_KEY): the Jev hook is not tested"
-    # The check2-unhappy prompt was still sent: an error that is not a provider error (the
-    # devkit plugin) is a FAIL. A provider error has no check to hide here.
-    other=$(cut -f1 "$OUT/check2-unhappy.errors" 2>/dev/null | grep -v '^provider\.' | head -n 1 || true)
-    if [ -n "$other" ]; then
-        result FAIL 2 "the check2-unhappy run printed an error event that is not a provider error: $other"
-    fi
 else
     if ! gate check1-2 2a; then
         stored=$(sqlite3 "$XDG_DATA_HOME/opencode/opencode.db" \
@@ -587,14 +587,48 @@ for d in "$REAL_OC_CONFIG" "$REAL_OC_DATA" "$REAL_HOME/.devkit/rules"; do
     fi
 done
 
+# prompt_errors: the one place that reads the error events of every prompt sent, independent of
+# the checks (a prompt can have no check, e.g. check2-unhappy without the Jev key, or a check
+# can pass on other proof). A provider.* error or a prompt not sent -> PROMPT_PROVIDER (exit 3);
+# any other error type -> PROMPT_OTHER (exit 1).
+PROMPT_PROVIDER=""
+PROMPT_OTHER=""
+prompt_errors() {
+    local name other
+    for name in ${PROMPTS[@]+"${PROMPTS[@]}"}; do
+        if [ -s "$OUT/$name.unsent" ]; then
+            PROMPT_PROVIDER="${PROMPT_PROVIDER:+$PROMPT_PROVIDER; }$name: not sent, $(cat "$OUT/$name.unsent")"
+        elif [ -s "$OUT/$name.errors" ]; then
+            other=$(cut -f1 "$OUT/$name.errors" | grep -v '^provider\.' | head -n 1 || true)
+            if [ -n "$other" ]; then
+                PROMPT_OTHER="${PROMPT_OTHER:+$PROMPT_OTHER; }$name: $other"
+            else
+                PROMPT_PROVIDER="${PROMPT_PROVIDER:+$PROMPT_PROVIDER; }$name: $(error_text "$OUT/$name.errors")"
+            fi
+        fi
+    done
+}
+prompt_errors
+if [ -n "$PROMPT_OTHER" ]; then say "error events that are not provider errors: $PROMPT_OTHER"; fi
+if [ -n "$PROMPT_PROVIDER" ]; then say "model (provider) errors: $PROMPT_PROVIDER"; fi
+
 NT_LINE=""
 if [ "$NOT_TESTED" -gt 0 ]; then NT_LINE="$NOT_TESTED check(s) NOT TESTED, the model returned an error: $NOT_TESTED_WHY"; fi
-if [ "$FAILS" -gt 0 ]; then say "opencode smoke: $FAILS check(s) failed${NT_LINE:+; $NT_LINE}"; exit 1; fi
-if [ "$INCONCLUSIVE" -gt 0 ] || [ "$NOT_TESTED" -gt 0 ]; then
+if [ "$FAILS" -gt 0 ] || [ -n "$PROMPT_OTHER" ]; then
+    msg="opencode smoke: $FAILS check(s) failed"
+    if [ -n "$PROMPT_OTHER" ]; then msg="$msg; a prompt printed an error event that is not a provider error"; fi
+    say "$msg${NT_LINE:+; $NT_LINE}"
+    exit 1
+fi
+if [ "$INCONCLUSIVE" -gt 0 ] || [ "$NOT_TESTED" -gt 0 ] || [ -n "$PROMPT_PROVIDER" ]; then
     msg="opencode smoke: no check failed, but the run is not a pass:"
     if [ "$INCONCLUSIVE" -gt 0 ]; then msg="$msg $INCONCLUSIVE check(s) are INCONCLUSIVE (not proved)"; fi
     if [ "$INCONCLUSIVE" -gt 0 ] && [ "$NOT_TESTED" -gt 0 ]; then msg="$msg;"; fi
-    if [ "$NOT_TESTED" -gt 0 ]; then msg="$msg $NT_LINE"; fi
+    if [ "$NOT_TESTED" -gt 0 ]; then msg="$msg $NT_LINE"
+    elif [ -n "$PROMPT_PROVIDER" ]; then
+        [ "$INCONCLUSIVE" -gt 0 ] && msg="$msg;"
+        msg="$msg NOT TESTED, the model returned an error on a prompt: $PROMPT_PROVIDER"
+    fi
     say "$msg"
     exit 3
 fi
