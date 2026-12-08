@@ -32,7 +32,7 @@ jobs:
           if [ -n "$files" ]; then shellcheck $files; else echo "no shell scripts"; fi
 
       - name: Generated outputs are current
-        run: python3 tools/build.py --check --harness claude
+        run: python3 tools/build.py --check --harness claude,kiro
 
       - name: Build tests
         run: python3 -m unittest discover -s tools/tests -v
