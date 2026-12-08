@@ -13,6 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the parity test reads an old commit (c985257)
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Install PyYAML
         run: python3 -m pip install --quiet pyyaml
@@ -25,10 +31,31 @@ jobs:
           files=$(find . -name '*.sh' -not -path './.git/*')
           if [ -n "$files" ]; then shellcheck $files; else echo "no shell scripts"; fi
 
-      - name: Hook tests
-        run: |
-          if [ -d plugins/devkit/hooks/tests ]; then
-            python3 -m unittest discover -s plugins/devkit/hooks/tests -v
-          else
-            echo "no hook tests"
-          fi
+      - name: Generated outputs are current
+        run: python3 tools/build.py --check --harness claude
+
+      - name: Build tests
+        run: python3 -m unittest discover -s tools/tests -v
+
+      - name: Hook tests (Python 3.12)
+        run: python3 -m unittest discover -s core/hooks/tests -v
+
+  hooks-py39:
+    # Users run the hooks with the system python3, which is 3.9 on macOS.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build the Claude plugin (tomllib needs 3.11+)
+        run: python3 tools/build.py --harness claude
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+
+      - name: Hook tests (Python 3.9)
+        run: python3 -m unittest discover -s core/hooks/tests -v
