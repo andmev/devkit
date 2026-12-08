@@ -70,11 +70,24 @@ project-dir --create`. It prints the folder.
    `.claude/settings.local.json`, if they exist. Note the project rules that touch a preset item
    (for example "never push to main", "ask before deploy"). Do not change these files.
 
+6. Stack signals: a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml` file in the repository
+   root or a sub-folder (not `node_modules`), or `wrangler` in a `package.json` dependency
+   section. Any signal means the stack `cloudflare`. Also read `.github/workflows/*` for deploy
+   commands and environment names (read only).
+7. Stack plugins: read `${CLAUDE_PLUGIN_ROOT}/../../.claude-plugin/marketplace.json` (the devkit
+   marketplace). A stack plugin is an entry named `devkit-*` other than `devkit`. A stack plugin
+   maps to a signal by name (`devkit-cloudflare` = Cloudflare signals). No marketplace file:
+   skip the stack question and say so in the report.
+
 Do not ask about CI or a dev site: exec asks when it first needs them.
 
 ## 3. Ask one question
 
 Use AskUserQuestion: "Personal or work project?" (`personal`, `work`). Ask nothing per item.
+When step 2.6 found a signal and step 2.7 found the matching stack plugin, ask a second
+question in the same AskUserQuestion call: "Which stack layers do you want to enable for this
+project?" (multi-select; one option per stack plugin; the detected one is the default and is
+marked Recommended). No signal: do not ask, and enable no layer.
 Apply the preset; use the base branch name in item 1. A project rule from step 2.5 that is
 stricter than the preset wins.
 
@@ -119,6 +132,32 @@ Each `deny` value gives `deny` rules. Each `ask` value gives `ask` rules. `allow
 guess. If you found none, keep only the permissions.md line and name the item in the report.
 Items 6, 12 and 13 never give settings rules.
 
+Production env name that the guard hook does not know. The `devkit-cloudflare` guard hook knows
+these production names: production, prod, prd, live, main, master. When the project uses another
+name for its production env (found in step 2.3 or 2.6, for example `release` or `pro`), write
+`ask` rules for it, one set per name `<name>`:
+
+- `Bash(*wrangler*--env <name>*)`
+- `Bash(*wrangler*--env=<name>*)`
+- `Bash(*wrangler*-e <name>*)`
+
+A `*` in a Bash rule matches any text, including spaces, so the leading `*` covers wrappers
+(`npx`, `pnpm`, `bunx`) and any flag order; a rule with no trailing space before `*` also
+matches longer words
+(https://code.claude.com/docs/en/permissions#wildcard-patterns). Show this table in the setup
+output; each command must match the rule in the second column:
+
+| Sample command | Matching rule |
+|---|---|
+| `npx wrangler deploy --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `wrangler d1 execute DB --remote --env <name>` | `Bash(*wrangler*--env <name>*)` |
+| `pnpm wrangler deploy -e <name>` | `Bash(*wrangler*-e <name>*)` |
+| `bunx wrangler deploy --env=<name>` | `Bash(*wrangler*--env=<name>*)` |
+| `wrangler deploy --env <name> --dry-run` | `Bash(*wrangler*--env <name>*)` |
+
+These rules ask on every match, also for a read command. They add protection to the hook and
+never replace it. Add them to the `setup rules` line.
+
 One command can read and write the prod DB (`Bash(wrangler d1 execute * --remote*)`). Write a
 rule for it only when items 4 and 5 have the same value. Else write no rule and say in the
 report that a read-only token or role must enforce it. Start rule paths with one `/`: that is
@@ -149,7 +188,23 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    - tests targeted: npx vitest run <file>
    - tests full: npm test (CI only)
    - setup rules: `Bash(gh pr merge*)` (deny), `Read(/.env*)` (deny), ...
+   - stacks: devkit-cloudflare
+   - envs: dev, prod
+   - deploy dev: npx wrangler deploy --env dev
+   - deploy prod: npx wrangler deploy --env prod
+   - rollback: npx wrangler rollback --env prod
+   - databases: DB
+   - migrations: npx wrangler d1 migrations apply DB --env dev --remote
    ```
+
+   Stack keys. Write `stacks:` with the layers the user picked in section 3 (no layer: no
+   `stacks:` line and no stack keys). For `devkit-cloudflare` also write `envs:`,
+   `deploy dev:`, `deploy prod:`, `rollback:`, `databases:` and `migrations:` (the keys that the
+   stack skills read). Detect the values from the wrangler config (`env` blocks, `d1_databases`,
+   `migrations_dir`) and the CI workflows (deploy steps). Write only what you found. Do not
+   guess: if a value is not in the files, ask once in the final questions of the report (not
+   now) and write `unknown` until the user answers. Keep stack keys that this run does not set
+   (for example `dev site:` and `tests targeted:` stay as they are).
 
    Do not write `ci:` or `dev site:` lines. exec asks for them when a step needs them.
 
@@ -172,20 +227,25 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
    gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
    there only after the user's yes. Then read the JSON (no file: `{}`). Remove the old setup
-   rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, keep every
-   other key and rule, no duplicates. Write the whole file in ONE Write call: after it the
+   rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, and for
+   each picked stack layer set `enabledPlugins["devkit-cloudflare@devkit"]` to `true` (use the
+   plugin name from step 2.7). Keep every other key and rule, no duplicates. Write the whole file in ONE Write call: after it the
    self-protect deny rule is active. Validate it with `python3 -m json.tool`.
 
 Rerun. Find the old setup rules on the old `setup rules` line of project.md (no line: make them
 from the old values with the table in step 4). Remove only these from settings.local.json, then
 add the new rules. Keep the self-protect rules and all other rules. If a deny rule blocks the
-write, do not try other write paths: show the full new JSON and tell the user to paste it.
+write (the file is protected by the self-protect rule), do not try other write paths: show the
+full new merged JSON, including `enabledPlugins`, and tell the user to paste it.
+Never write `.claude/settings.json`: `enabledPlugins` goes only to `.claude/settings.local.json`
+(local scope: https://code.claude.com/docs/en/plugins/install).
 
 ## 6. Activation
 
 devkit is enabled globally, but its hooks do nothing in a project until `<store>/project.md`
-exists. The file that you wrote in step 5 turns devkit on for this project. Do not change
-plugin scopes.
+exists. The file that you wrote in step 5 turns devkit on for this project. Setup changes plugin
+scopes only for stack layers, only in local scope, and only after the user picked them in
+section 3. Setup never changes the scope of `devkit` itself or of any other plugin.
 
 ## 7. Report
 
@@ -197,4 +257,8 @@ plugin scopes.
    nothing was committed or pushed.
 4. The rules live in this checkout only. Another checkout or worktree of the same project gets
    them when setup runs there, or when the project's `.worktreeinclude` copies the file.
-5. Tell the user to run `/permissions` to see the active rules.
+5. Name the enabled stack layers (or "none"). When a layer plugin is not installed (check with
+   `claude plugin list`), give the command: `claude plugin install devkit-cloudflare@devkit
+   --scope local`. The `enabledPlugins` entry only turns an installed plugin on. Also list any
+   stack key set to `unknown` and the default you used.
+6. Tell the user to run `/permissions` to see the active rules.
