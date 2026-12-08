@@ -512,11 +512,350 @@ class InstallTest(unittest.TestCase):
     # ---- arguments ---------------------------------------------------------------
 
     def test_unknown_harness_fails(self):
-        r = subprocess.run([sys.executable, INSTALL, "--harness", "opencode"], env=self.env,
+        r = subprocess.run([sys.executable, INSTALL, "--harness", "nonesuch"], env=self.env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(os.path.exists(self.kiro))
+
+
+OC_SRC = os.path.join(REPO, "opencode")
+OC_SKILLS = sorted(n for n in os.listdir(os.path.join(OC_SRC, "skills")) if n.startswith("devkit-"))
+OC_AGENTS = sorted(n for n in os.listdir(os.path.join(OC_SRC, "agents")) if n.endswith(".md"))
+FAKE_MODELS = """\
+opencode/big-pickle
+github-copilot/claude-haiku-4.5
+github-copilot/claude-sonnet-4
+github-copilot/claude-sonnet-4.5
+github-copilot/claude-opus-4.1
+github-copilot/gpt-5
+anthropic/claude-sonnet-4-5
+anthropic/claude-sonnet-4-20250514
+"""
+
+
+class OpenCodeInstallTest(unittest.TestCase):
+    """--harness opencode. The OpenCode folder is XDG_CONFIG_HOME/opencode in a temp dir."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devkit-install-oc-")
+        self.home = os.path.join(self.tmp, "home")
+        self.xdg = os.path.join(self.tmp, "xdg")
+        self.oc = os.path.join(self.xdg, "opencode")
+        os.makedirs(self.home)
+        self.env = dict(os.environ, HOME=self.home, XDG_CONFIG_HOME=self.xdg)
+        for name in ("DEVKIT_HOME", "OPENCODE_CONFIG_DIR", "DEVKIT_OPENCODE_MODELS"):
+            self.env.pop(name, None)
+        self.env["DEVKIT_OPENCODE_BIN"] = os.path.join(self.tmp, "no-such-opencode")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def fake_opencode(self, output=FAKE_MODELS, code=0):
+        """A fake opencode command that prints output for `models`; logs its arguments."""
+        path = os.path.join(self.tmp, "fake-opencode")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\necho \"$@\" >> %s/fake-opencode.log\n"
+                    "if [ \"$1\" = models ]; then cat <<'EOT'\n%sEOT\nexit %d; fi\nexit 3\n"
+                    % (self.tmp, output, code))
+        os.chmod(path, 0o755)
+        self.env["DEVKIT_OPENCODE_BIN"] = path
+        return path
+
+    def run_install(self, *args, env=None):
+        return subprocess.run([sys.executable, INSTALL, "--harness", "opencode"] + list(args),
+                              env=env or self.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=60)
+
+    def ok(self, *args, env=None):
+        r = self.run_install(*args, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def o(self, *parts):
+        return os.path.join(self.oc, *parts)
+
+    def models(self):
+        with open(self.o("devkit", "models.json")) as f:
+            return json.load(f)
+
+    def manifest(self):
+        with open(self.o("devkit", "install-manifest.json")) as f:
+            return json.load(f)
+
+    def write_global_rules(self, text):
+        d = os.path.join(self.home, ".devkit", "rules")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "global.md"), "w") as f:
+            f.write(text)
+
+    def test_install_puts_parts_into_the_opencode_folder(self):
+        self.ok()
+        for name in OC_SKILLS:
+            self.assertTrue(os.path.isfile(self.o("skills", name, "SKILL.md")), name)
+        for name in OC_AGENTS:
+            self.assertTrue(os.path.isfile(self.o("agents", name)), name)
+        self.assertTrue(os.path.isfile(self.o("plugins", "devkit", "index.js")))
+        self.assertTrue(os.path.isfile(self.o("plugins", "devkit", "package.json")))
+        self.assertTrue(os.path.isfile(self.o("devkit", "hooks", "rules.py")))
+        self.assertTrue(os.path.isfile(self.o("devkit", "hooks", "session_guide.py")))
+        self.assertTrue(os.path.isfile(self.o("devkit", "references", "routing.md")))
+        self.assertFalse(os.path.lexists(self.o("opencode.json")))
+        self.assertFalse(os.path.lexists(self.o("opencode.jsonc")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".devkit")))
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".config")))
+
+    def test_manifest_lists_owned_paths(self):
+        self.ok()
+        m = self.manifest()
+        self.assertEqual(m["harness"], "opencode")
+        self.assertEqual(m["mode"], "copy")
+        self.assertEqual(m["source"], OC_SRC)
+        want = (["devkit/hooks", "devkit/references", "devkit/models.json", "plugins/devkit"]
+                + ["skills/" + n for n in OC_SKILLS] + ["agents/" + n for n in OC_AGENTS])
+        self.assertEqual(sorted(m["paths"]), sorted(want))
+
+    def test_opencode_config_dir_wins(self):
+        env = dict(self.env, OPENCODE_CONFIG_DIR=os.path.join(self.tmp, "other"))
+        self.ok(env=env)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "other", "plugins", "devkit",
+                                                    "index.js")))
+        self.assertFalse(os.path.exists(self.oc))
+
+    def test_default_folder_is_home_dot_config_opencode(self):
+        env = dict(self.env)
+        env.pop("XDG_CONFIG_HOME")
+        self.ok(env=env)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, ".config", "opencode", "plugins",
+                                                    "devkit", "index.js")))
+
+    def test_models_json_maps_tiers_from_the_models_command(self):
+        self.fake_opencode()
+        r = self.ok()
+        self.assertEqual(self.models(), {"haiku": "github-copilot/claude-haiku-4.5",
+                                         "sonnet": "anthropic/claude-sonnet-4-5",
+                                         "opus": "github-copilot/claude-opus-4.1"})
+        self.assertIn("haiku -> github-copilot/claude-haiku-4.5", r.stdout)
+        with open(os.path.join(self.tmp, "fake-opencode.log")) as f:
+            self.assertIn("models", f.read())
+
+    def test_no_opencode_command_gives_empty_mapping_and_note(self):
+        r = self.ok()
+        self.assertEqual(self.models(), {})
+        self.assertIn("router leaves the model unchanged", r.stdout)
+
+    def test_failing_models_command_gives_empty_mapping(self):
+        self.fake_opencode(code=1)
+        r = self.ok()
+        self.assertEqual(self.models(), {})
+        self.assertIn("router leaves the model unchanged", r.stdout)
+
+    def test_models_without_a_match_stay_unmapped(self):
+        self.fake_opencode("opencode/big-pickle\ngithub-copilot/claude-haiku-4.5\n")
+        self.ok()
+        self.assertEqual(self.models(), {"haiku": "github-copilot/claude-haiku-4.5"})
+
+    def test_model_flag_overrides_and_skips_the_command_for_that_tier(self):
+        self.fake_opencode()
+        self.ok("--model", "opus=my/big", "--model", "haiku=my/small")
+        self.assertEqual(self.models(), {"haiku": "my/small", "opus": "my/big",
+                                         "sonnet": "anthropic/claude-sonnet-4-5"})
+
+    def test_model_env_overrides(self):
+        self.fake_opencode()
+        env = dict(self.env, DEVKIT_OPENCODE_MODELS="sonnet=x/y,opus=x/z,haiku=x/w")
+        self.ok(env=env)
+        self.assertEqual(self.models(), {"haiku": "x/w", "sonnet": "x/y", "opus": "x/z"})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "fake-opencode.log")))
+
+    def test_bad_model_override_stops_before_any_write(self):
+        for bad in ("opus", "gpt=a/b", "opus=nogroup", "opus=a/b c"):
+            r = self.run_install("--model", bad)
+            self.assertEqual(r.returncode, 2, bad + r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(self.oc), bad)
+
+    def test_dev_makes_symlinks_and_a_copied_models_file(self):
+        self.ok("--dev")
+        self.assertEqual(os.readlink(self.o("plugins", "devkit")),
+                         os.path.join(OC_SRC, "plugins", "devkit"))
+        self.assertEqual(os.readlink(self.o("devkit", "hooks")), os.path.join(OC_SRC, "hooks"))
+        self.assertEqual(os.readlink(self.o("skills", OC_SKILLS[0])),
+                         os.path.join(OC_SRC, "skills", OC_SKILLS[0]))
+        self.assertEqual(os.readlink(self.o("agents", OC_AGENTS[0])),
+                         os.path.join(OC_SRC, "agents", OC_AGENTS[0]))
+        self.assertFalse(os.path.islink(self.o("devkit", "models.json")))
+        self.assertEqual(self.manifest()["mode"], "dev")
+
+    def test_switch_between_copy_and_dev(self):
+        self.ok()
+        self.ok("--dev")
+        self.assertTrue(os.path.islink(self.o("plugins", "devkit")))
+        self.ok()
+        self.assertFalse(os.path.islink(self.o("plugins", "devkit")))
+        self.assertTrue(os.path.isfile(self.o("plugins", "devkit", "index.js")))
+
+    def test_second_run_is_idempotent(self):
+        self.fake_opencode()
+        self.ok()
+        before = tree(self.oc)
+        self.ok()
+        self.assertEqual(tree(self.oc), before)
+
+    def test_rerun_without_models_flag_keeps_nothing_stale(self):
+        self.ok("--model", "opus=a/b")
+        self.ok()
+        self.assertEqual(self.models(), {})
+
+    def test_uninstall_removes_only_owned_paths(self):
+        self.ok()
+        os.makedirs(self.o("skills", "mine"))
+        with open(self.o("skills", "mine", "SKILL.md"), "w") as f:
+            f.write("mine")
+        with open(self.o("opencode.jsonc"), "w") as f:
+            f.write("{ // mine\n}\n")
+        r = self.ok("--uninstall")
+        self.assertIn("removed", r.stdout)
+        self.assertEqual(sorted(os.listdir(self.oc)), ["agents", "opencode.jsonc", "plugins",
+                                                       "skills"])
+        self.assertEqual(os.listdir(self.o("agents")), [])
+        self.assertEqual(os.listdir(self.o("plugins")), [])
+        self.assertEqual(os.listdir(self.o("skills")), ["mine"])
+
+    def test_uninstall_dev_keeps_checkout(self):
+        self.ok("--dev")
+        self.ok("--uninstall")
+        self.assertTrue(os.path.isfile(os.path.join(OC_SRC, "plugins", "devkit", "index.js")))
+        self.assertFalse(os.path.lexists(self.o("plugins", "devkit")))
+
+    def test_uninstall_without_install_is_a_no_op(self):
+        r = self.ok("--uninstall")
+        self.assertIn("nothing to uninstall", r.stdout)
+        self.assertFalse(os.path.exists(self.oc))
+
+    def test_uninstall_keeps_rule_files(self):
+        self.write_global_rules("# devkit global rules\n\n## Permissions\n\n"
+                                "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n")
+        self.ok()
+        self.ok("--uninstall")
+        self.assertTrue(os.path.isfile(self.o("opencode.json")))
+
+    def test_foreign_plugin_dir_is_not_touched(self):
+        os.makedirs(self.o("plugins", "devkit"))
+        with open(self.o("plugins", "devkit", "index.js"), "w") as f:
+            f.write("mine")
+        r = self.run_install()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(self.o("plugins", "devkit"), r.stderr)
+        with open(self.o("plugins", "devkit", "index.js")) as f:
+            self.assertEqual(f.read(), "mine")
+        self.assertFalse(os.path.exists(self.o("skills")))
+        self.assertFalse(os.path.exists(self.o("devkit", "install-manifest.json")))
+
+    def test_foreign_skill_dir_is_not_touched(self):
+        os.makedirs(self.o("skills", OC_SKILLS[0]))
+        r = self.run_install("--dev")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(os.listdir(self.o("skills", OC_SKILLS[0])), [])
+        self.assertFalse(os.path.exists(self.o("plugins")))
+
+    def test_foreign_models_file_is_not_touched(self):
+        os.makedirs(self.o("devkit"))
+        with open(self.o("devkit", "models.json"), "w") as f:
+            f.write("{}")
+        r = self.run_install()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(self.o("plugins")))
+
+    def test_uninstall_refuses_entries_that_are_not_devkit_shapes(self):
+        self.ok()
+        data = self.manifest()
+        for bad in ("opencode.json", "../x", "/etc/passwd", "skills/mine", "plugins/other"):
+            data["paths"] = data["paths"] + [bad]
+            with open(self.o("devkit", "install-manifest.json"), "w") as f:
+                json.dump(data, f)
+            r = self.run_install("--uninstall")
+            self.assertEqual(r.returncode, 1, bad + r.stdout + r.stderr)
+            self.assertTrue(os.path.isfile(self.o("plugins", "devkit", "index.js")), bad)
+            data["paths"].remove(bad)
+
+    def test_uninstall_refuses_a_foreign_symlink_entry(self):
+        self.ok()
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        shutil.rmtree(self.o("plugins", "devkit"))
+        os.symlink(elsewhere, self.o("plugins", "devkit"))
+        r = self.run_install("--uninstall")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(os.path.isdir(elsewhere))
+        self.assertTrue(os.path.islink(self.o("plugins", "devkit")))
+
+    def test_symlinked_plugins_folder_is_refused_on_uninstall(self):
+        self.ok()
+        real = os.path.join(self.tmp, "real-plugins")
+        shutil.move(self.o("plugins"), real)
+        os.symlink(real, self.o("plugins"))
+        r = self.run_install("--uninstall")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(real, "devkit", "index.js")))
+
+    def test_stale_owned_path_is_removed(self):
+        self.ok()
+        data = self.manifest()
+        stale = "skills/devkit-gone"
+        os.makedirs(self.o(stale))
+        data["paths"].append(stale)
+        with open(self.o("devkit", "install-manifest.json"), "w") as f:
+            json.dump(data, f)
+        self.ok()
+        self.assertFalse(os.path.exists(self.o(stale)))
+
+    def test_opencode_config_is_not_edited_without_global_rules(self):
+        os.makedirs(self.oc)
+        text = '{\n  // mine\n  "theme": "x",\n}\n'
+        with open(self.o("opencode.jsonc"), "w") as f:
+            f.write(text)
+        self.ok()
+        with open(self.o("opencode.jsonc")) as f:
+            self.assertEqual(f.read(), text)
+        self.assertFalse(os.path.exists(self.o("opencode.json")))
+
+    def test_install_applies_global_rules_for_opencode(self):
+        self.write_global_rules(
+            "# devkit global rules\n\n## Permissions\n\n"
+            "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n\n"
+            "## Guards\n\n## Lines\n\n- Use short sentences.\n")
+        r = self.ok()
+        with open(self.o("opencode.json")) as f:
+            self.assertIn("rm -rf *", f.read())
+        with open(self.o("AGENTS.md")) as f:
+            self.assertIn("Use short sentences.", f.read())
+        self.assertIn("opencode.json", r.stdout)
+
+    def test_global_rules_keep_comments_in_opencode_jsonc(self):
+        os.makedirs(self.oc)
+        with open(self.o("opencode.jsonc"), "w") as f:
+            f.write('{\n  // keep me\n  "theme": "x"\n}\n')
+        self.write_global_rules("# devkit global rules\n\n## Permissions\n\n"
+                                "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n")
+        self.ok()
+        with open(self.o("opencode.jsonc")) as f:
+            text = f.read()
+        self.assertIn("// keep me", text)
+        self.assertIn("rm -rf *", text)
+
+    def test_global_rules_refusal_is_reported(self):
+        os.makedirs(self.oc)
+        with open(self.o("opencode.json"), "w") as f:
+            f.write("{ not json")
+        self.write_global_rules("# devkit global rules\n\n## Permissions\n\n"
+                                "- deny: `Bash(rm -rf *)` (2026-12-08: test.)\n")
+        r = self.run_install()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rules.py apply failed", r.stderr)
+        with open(self.o("opencode.json")) as f:
+            self.assertEqual(f.read(), "{ not json")
+        self.assertTrue(os.path.isfile(self.o("plugins", "devkit", "index.js")))
 
 
 if __name__ == "__main__":

@@ -46,6 +46,28 @@ claude plugin marketplace add andmev/devkit
 claude plugin install devkit@devkit
 ```
 
+### OpenCode (v2.4.5)
+
+OpenCode has a native install for a plugin alone (`opencode plugin add <npm or git spec>`). It
+does not install the skills, the agents or the Python hooks that the plugin calls, so use the
+installer in a checkout:
+
+```bash
+python3.12 tools/build.py --harness opencode     # only if opencode/ is not built yet
+python3 tools/install.py --harness opencode          # copies into ~/.config/opencode
+python3 tools/install.py --harness opencode --dev    # symlinks into this checkout
+python3 tools/install.py --harness opencode --uninstall
+```
+
+The folder is `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`, else
+`~/.config/opencode`. The installer writes only devkit paths (listed in
+`devkit/install-manifest.json`) and stops if a path of that name already exists. OpenCode finds
+the plugin directory by itself, so `opencode.json` needs no entry. When `~/.devkit/rules/global.md`
+exists, the install also applies the global rules (comments in `opencode.jsonc` stay). The model
+router uses `devkit/models.json`, built from `opencode models`; set a tier by hand with
+`--model haiku=provider/model` or `DEVKIT_OPENCODE_MODELS`. A tier with no model stays unchanged.
+Call a skill with `@devkit-plan` (OpenCode skills are not slash commands).
+
 ## Flow
 
 1. `/devkit:setup` once per project: one question (personal or work), then a permissions preset

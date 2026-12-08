@@ -1,7 +1,26 @@
 #!/usr/bin/env python3
 """Install the generated devkit output of one harness into its global folders.
 
-Usage: python3 tools/install.py --harness kiro [--dev] [--uninstall]
+Usage: python3 tools/install.py --harness kiro|opencode [--dev] [--uninstall]
+                                [--model TIER=PROVIDER/MODEL ...]   (opencode only)
+
+OpenCode (OC = $OPENCODE_CONFIG_DIR, else $XDG_CONFIG_HOME/opencode, else ~/.config/opencode):
+- opencode/skills/devkit-*      -> OC/skills/devkit-*
+- opencode/agents/devkit-*.md   -> OC/agents/
+- opencode/plugins/devkit       -> OC/plugins/devkit (a directory plugin)
+- opencode/hooks, opencode/references -> OC/devkit/hooks, OC/devkit/references (the devkit root
+  that the plugin and the skill text name)
+- OC/devkit/models.json (generated): maps haiku, sonnet and opus to "providerID/modelID" for
+  the model router. Source: --model flags, the env var DEVKIT_OPENCODE_MODELS
+  ("haiku=a/b,opus=c/d"), then the best match in the output of `opencode models` (the command
+  is $DEVKIT_OPENCODE_BIN, else opencode). Never guessed: a tier with no source stays out and
+  the router leaves the model unchanged. Each run writes the file again.
+No entry in opencode.json is needed: OpenCode v2.4.5 finds a directory below OC/plugins on its
+own (packages/core/src/plugin/source-directory.ts, names "plugin" and "plugins"), follows a
+symlink to a directory there and in OC/skills (skill-scan.ts), so --dev links work for all
+parts. The installer never edits opencode.json(c) itself; after the install it runs the
+installed rules.py (global rules: comments in opencode.jsonc stay, or rules.py refuses).
+The safety design below is the same for both harnesses.
 
 Kiro CLI (KIRO = $KIRO_HOME, else ~/.kiro):
 - kiro/skills/devkit-*      -> KIRO/skills/devkit-*
@@ -43,17 +62,22 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HARNESSES = ("kiro",)
+HARNESSES = ("kiro", "opencode")
 MANIFEST = "devkit/install-manifest.json"
 LOCK = ".install.lock"
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
-# The only path shapes that devkit owns below KIRO_HOME (a manifest entry must match one).
-OWNED = re.compile(r"^(devkit/hooks|devkit/references|hooks/devkit\.json"
+# The only path shapes that devkit owns below the harness home (a manifest entry must match one).
+KIRO_OWNED = re.compile(r"^(devkit/hooks|devkit/references|hooks/devkit\.json"
                    r"|skills/devkit-[A-Za-z0-9_.-]+|agents/devkit-[A-Za-z0-9_.-]+\.json)$")
 DEFAULT_SKILL_URI = "skill://~/.kiro/"
 # Kiro CLI 3.8.2 does not load a hook file that is a symlink (smoke run 2026-12-08: kiro.log
 # "hooks.reload.loaded {read:1}" with a linked hooks/devkit.json), so --dev copies this file.
 HOOK_FILE = "hooks/devkit.json"
+OC_OWNED = re.compile(r"^(devkit/hooks|devkit/references|devkit/models\.json|plugins/devkit"
+                      r"|skills/devkit-[A-Za-z0-9_.-]+|agents/devkit-[A-Za-z0-9_.-]+\.md)$")
+OC_MODELS_FILE = "devkit/models.json"
+TIERS = ("haiku", "sonnet", "opus")
+MODEL_ID = re.compile(r"^[A-Za-z0-9._-]+/\S+$")
 
 
 class InstallError(Exception):
@@ -67,6 +91,37 @@ def kiro_home() -> str:
 
 def devkit_home() -> str:
     return os.environ.get("DEVKIT_HOME") or os.path.join(os.path.expanduser("~"), ".devkit")
+
+
+def opencode_home() -> str:
+    """Same rule as core/hooks/rules.py opencode_home(): an empty variable counts as not set."""
+    configured = os.environ.get("OPENCODE_CONFIG_DIR")
+    if configured:
+        return os.path.abspath(configured)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return os.path.abspath(os.path.join(xdg if xdg else os.path.join(
+        os.path.expanduser("~"), ".config"), "opencode"))
+
+
+def opencode_targets(src: str) -> list:
+    """(relative target path, absolute source path) for every owned OpenCode path. The
+    models file is generated: its source is the folder itself (only checked to exist)."""
+    if not os.path.isdir(src):
+        raise InstallError("no OpenCode output at %s; run python3.12 tools/build.py "
+                           "--harness opencode" % src)
+    out = [("devkit/hooks", os.path.join(src, "hooks")),
+           ("devkit/references", os.path.join(src, "references")),
+           (OC_MODELS_FILE, src),
+           ("plugins/devkit", os.path.join(src, "plugins", "devkit"))]
+    for folder in ("skills", "agents"):
+        base = os.path.join(src, folder)
+        for name in sorted(os.listdir(base)):
+            if name.startswith("devkit-"):
+                out.append(("%s/%s" % (folder, name), os.path.join(base, name)))
+    for _, path in out:
+        if not os.path.exists(path):
+            raise InstallError("missing source: %s" % path)
+    return out
 
 
 def kiro_targets(src: str) -> list:
@@ -95,7 +150,7 @@ def _safe(root: str, rel: str) -> str:
     norm = os.path.normpath(rel)
     if norm == "." or norm.startswith(".." + os.sep) or norm == "..":
         raise InstallError("manifest entry %r is outside %s; nothing was changed" % (rel, root))
-    if norm != rel or not OWNED.match(rel):
+    if norm != rel or not SPEC.owned.match(rel):
         raise InstallError("manifest entry %r is not a devkit-owned path; nothing was changed"
                            % rel)
     return os.path.join(root, norm)
@@ -169,7 +224,7 @@ def write_manifest(root: str, mode: str, source: str, paths: list, previous=None
                                dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w") as f:
-            data = {"harness": "kiro", "mode": mode, "source": source, "paths": paths}
+            data = {"harness": SPEC.name, "mode": mode, "source": source, "paths": paths}
             if previous:
                 data["previous"] = list(previous)
             json.dump(data, f, indent=2)
@@ -284,9 +339,10 @@ def agent_for_home(src: str, root: str):
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
-def install(dev: bool, src: str = os.path.join(REPO, "kiro")) -> list:
-    root = kiro_home()
-    targets = kiro_targets(src)
+def install(dev: bool, src=None) -> list:
+    src = src or SPEC.src
+    root = SPEC.home()
+    targets = SPEC.targets(src)
     _check_devkit_folder(root)
     _refuse_foreign(root, targets, read_manifest(root))   # before the lock: no write at all
     with locked(root):
@@ -327,10 +383,7 @@ def _install(root: str, targets: list, dev: bool, src: str) -> list:
         dst = _checked(root, rel, sources)
         if rel in owned:
             remove(dst)
-        text = agent_for_home(path, root) if rel.startswith("agents/") else None
-        if rel == HOOK_FILE:                    # Kiro skips a symlinked hook file: copy it
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
+        text = SPEC.text(rel, path, root)
         try:
             create(os.path.abspath(path), dst, dev, text)
         except FileExistsError:
@@ -348,7 +401,7 @@ def _install(root: str, targets: list, dev: bool, src: str) -> list:
 
 
 def uninstall() -> list:
-    root = kiro_home()
+    root = SPEC.home()
     _check_devkit_folder(root)
     if read_manifest(root) is None:
         return []
@@ -376,41 +429,163 @@ def uninstall() -> list:
 
 
 def apply_rules() -> int:
-    """Run the installed rules.py for the global Kiro rules, only when global rules exist."""
+    """Run the installed rules.py for the global rules, only when global rules exist."""
     if not os.path.isfile(os.path.join(devkit_home(), "rules", "global.md")):
-        print("kiro rules: no global rules (%s); skipped"
-              % os.path.join(devkit_home(), "rules", "global.md"))
+        print("%s rules: no global rules (%s); skipped"
+              % (SPEC.name, os.path.join(devkit_home(), "rules", "global.md")))
         return 0
-    root = kiro_home()
-    env = dict(os.environ, KIRO_HOME=root, PYTHONDONTWRITEBYTECODE="1")
+    root = SPEC.home()
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env[SPEC.home_var] = root
     script = os.path.join(root, "devkit", "hooks", "rules.py")
-    r = subprocess.run([sys.executable, script, "apply", "--harness", "kiro", "--scope",
+    r = subprocess.run([sys.executable, script, "apply", "--harness", SPEC.name, "--scope",
                         "global"], env=env, stdin=subprocess.DEVNULL)
     return r.returncode
 
 
+# ---- OpenCode model map ---------------------------------------------------------------
+
+def parse_overrides(text, flags) -> dict:
+    """TIER=PROVIDER/MODEL items: from the env text (comma list) then the flags (win)."""
+    items = [x for x in (text or "").split(",") if x.strip()] + list(flags or [])
+    out = {}
+    for item in items:
+        tier, _, model = item.strip().partition("=")
+        if tier not in TIERS or not MODEL_ID.match(model):
+            raise ValueError("model override %r must be TIER=PROVIDER/MODEL with TIER one of %s"
+                             % (item, ", ".join(TIERS)))
+        out[tier] = model
+    return out
+
+
+def list_models():
+    """Model IDs from `opencode models` (read-only), or None with the reason as a second
+    value when the command is missing or fails."""
+    cmd = os.environ.get("DEVKIT_OPENCODE_BIN") or "opencode"
+    if not shutil.which(cmd):
+        return None, "command %r not found" % cmd
+    try:
+        r = subprocess.run([cmd, "models", "--standalone"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "command %r failed: %s" % (cmd, e)
+    if r.returncode != 0:
+        return None, "command %r exited with %d" % (cmd, r.returncode)
+    return [x.strip() for x in r.stdout.splitlines() if MODEL_ID.match(x.strip())], None
+
+
+def pick_model(tier: str, ids: list):
+    """The best listed ID that names the tier: provider anthropic first, then the highest
+    version (numbers of up to 3 digits; a date like 20250514 does not count), then the
+    shortest ID."""
+    word = re.compile(r"(^|[/._-])%s($|[._-])" % tier)
+    best = [i for i in ids if word.search(i.lower())]
+    if not best:
+        return None
+
+    def key(i):
+        name = i.split("/", 1)[1]
+        version = tuple(int(n) for n in re.findall(r"(?<!\d)\d{1,3}(?!\d)", name))
+        return (i.startswith("anthropic/"), version, -len(i), i)
+    return max(best, key=key)
+
+
+def resolve_models(flags=None) -> dict:
+    """The tier map for models.json; prints the mapping and a note for each tier left out."""
+    mapping = parse_overrides(os.environ.get("DEVKIT_OPENCODE_MODELS"), flags)
+    reason = None
+    if any(t not in mapping for t in TIERS):
+        ids, reason = list_models()
+        for tier in TIERS:
+            if tier not in mapping and ids:
+                found = pick_model(tier, ids)
+                if found:
+                    mapping[tier] = found
+    mapping = {t: mapping[t] for t in TIERS if t in mapping}
+    for tier in TIERS:
+        print("opencode models: %s -> %s" % (tier, mapping.get(tier, "(none)")))
+    if len(mapping) < len(TIERS):
+        print("opencode models: %s; for a tier with no model the router leaves the model "
+              "unchanged (set one with --model TIER=PROVIDER/MODEL or DEVKIT_OPENCODE_MODELS)"
+              % (reason or "no listed model matches the tier"))
+    return mapping
+
+
+OC_MODELS = None        # set by main; install() through the module API resolves it itself
+
+
+def _kiro_text(rel: str, path: str, root: str):
+    text = agent_for_home(path, root) if rel.startswith("agents/") else None
+    if rel == HOOK_FILE:                        # Kiro skips a symlinked hook file: copy it
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    return text
+
+
+def _opencode_text(rel: str, path: str, root: str):
+    if rel != OC_MODELS_FILE:
+        return None
+    mapping = OC_MODELS if OC_MODELS is not None else resolve_models()
+    return json.dumps(mapping, indent=2) + "\n"
+
+
+class Spec:
+    def __init__(self, name, home, home_var, src, targets, owned, text):
+        self.name, self.home, self.home_var = name, home, home_var
+        self.src, self.targets, self.owned, self.text = src, targets, owned, text
+
+
+SPECS = {
+    "kiro": Spec("kiro", kiro_home, "KIRO_HOME", os.path.join(REPO, "kiro"), kiro_targets,
+                 KIRO_OWNED, _kiro_text),
+    "opencode": Spec("opencode", opencode_home, "OPENCODE_CONFIG_DIR",
+                     os.path.join(REPO, "opencode"), opencode_targets, OC_OWNED,
+                     _opencode_text),
+}
+SPEC = SPECS["kiro"]
+
+
 def main(argv=None) -> int:
+    global SPEC, OC_MODELS
     p = argparse.ArgumentParser(prog="install.py",
                                 description="Install devkit into a harness's global folders")
     p.add_argument("--harness", required=True)
     p.add_argument("--dev", action="store_true", help="symlink into this checkout")
     p.add_argument("--uninstall", action="store_true", help="remove the devkit-owned paths")
+    p.add_argument("--model", action="append", default=[], metavar="TIER=PROVIDER/MODEL",
+                   help="opencode: model for haiku, sonnet or opus (repeatable)")
     args = p.parse_args(argv)
     if args.harness not in HARNESSES:
         sys.stderr.write("install.py: harness %r is not supported yet (supported: %s)\n"
                          % (args.harness, ", ".join(HARNESSES)))
         return 2
+    SPEC = SPECS[args.harness]
+    name, root = SPEC.name, SPEC.home()
+    if args.model and name != "opencode":
+        sys.stderr.write("install.py: --model is for --harness opencode only\n")
+        return 2
     try:
         if args.uninstall:
             removed = uninstall()
             if not removed:
-                print("kiro: nothing to uninstall (no %s)" % os.path.join(kiro_home(), MANIFEST))
+                print("%s: nothing to uninstall (no %s)" % (name, os.path.join(root, MANIFEST)))
             else:
-                print("kiro: removed %d devkit path(s) from %s" % (len(removed), kiro_home()))
+                print("%s: removed %d devkit path(s) from %s" % (name, len(removed), root))
             return 0
+        if name == "opencode":
+            try:
+                parse_overrides(os.environ.get("DEVKIT_OPENCODE_MODELS"), args.model)
+            except ValueError as e:
+                sys.stderr.write("install.py: %s\n" % e)
+                return 2
+            targets = opencode_targets(SPEC.src)     # source check before any command
+            _check_devkit_folder(root)
+            _refuse_foreign(root, targets, read_manifest(root))   # no foreign path: go on
+            OC_MODELS = resolve_models(args.model)
         paths = install(args.dev)
-        print("kiro: installed %d path(s) into %s (%s)"
-              % (len(paths), kiro_home(), "symlinks" if args.dev else "copies"))
+        print("%s: installed %d path(s) into %s (%s)"
+              % (name, len(paths), root, "symlinks" if args.dev else "copies"))
     except InstallError as e:
         sys.stderr.write("install.py: %s\n" % e)
         return 1
