@@ -270,19 +270,48 @@ covers every built-in tool that edits files, Write included; a `Write(...)` rule
    `git -C <main checkout root> check-ignore -q .claude/settings.local.json`. If git does not
    ignore it, do not write any ignore file: tell the user, propose the line `.claude/settings.local.json` for the global
    gitignore (`git config --get core.excludesFile`, else `~/.config/git/ignore`), and write it
-   there only after the user's yes. Then read the JSON (no file: `{}`). Remove the old setup
-   rules (see "Rerun"), add the new rules to `permissions.deny` and `permissions.ask`, and for
-   each picked stack layer set `enabledPlugins["devkit-cloudflare@devkit"]` to `true` (use the
-   plugin name from step 2.7). For each layer in the old `stacks:` line that the user did not
-   pick this time, set its `enabledPlugins` entry to `false`. Keep every other key and rule, no
-   duplicates. Write the whole file in ONE Write call: after it the
-   self-protect deny rule is active. Validate it with `python3 -m json.tool`.
+   there only after the user's yes.
 
-Rerun. Find the old setup rules on the old `setup rules` line of project.md (no line: make them
-from the old values with the table in step 4). Remove only these from settings.local.json, then
-add the new rules. Keep the self-protect rules and all other rules. If a deny rule blocks the
-write (the file is protected by the self-protect rule), do not try other write paths: show the
-full new merged JSON, including `enabledPlugins`, and tell the user to paste it.
+   Stack layers first. For each picked stack layer, set
+   `enabledPlugins["devkit-cloudflare@devkit"]` to `true` (use the plugin name from step 2.7).
+   For each layer in the old `stacks:` line that the user did not pick this time, set its
+   `enabledPlugins` entry to `false`. Make this change with one Edit tool call (one
+   Write tool call with `{"enabledPlugins": {...}}` when the file is new), before the rules
+   renderer runs: after the renderer the self-protect deny rule is active. Keep every other key.
+   No layer to change: skip this edit.
+
+   Then let the devkit rules renderer plan the file from the `setup rules` line of project.md:
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py" apply --harness all-installed --current claude --scope project --project "<main checkout root>"
+   ```
+
+   It never writes a Claude Code file. It prints a `claude plan` for
+   `.claude/settings.local.json`: the rules to add and to remove, then the exact `old_string`
+   and `new_string` for one Edit tool call (or the full `content` for one Write tool
+   call when the file is new). The plan adds the rules to `permissions.deny` and
+   `permissions.ask`, keeps every other key and rule, adds no duplicates and never makes a
+   rule weaker. Make the planned change with exactly that tool and text (read the file
+   first), so Claude Code's own deny rules apply. After it the self-protect deny rule is
+   active. Run the command again: it must print no `claude plan`. Validate the file with
+   `python3 -m json.tool`. The command also writes the same rules into every other installed
+   harness (Kiro CLI, when devkit is installed there: a file outside the repository), and
+   prints the harnesses (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no
+   Kiro form"); name these in the report. Exit 1: a file is not valid JSON or has a form that
+   the renderer does not understand; nothing changed. Show the error and stop. If a deny rule
+   blocks the edit (the self-protect rule `Edit(/.claude/settings.local.json)` or a broader
+   rule), do not try other write paths: run the same command again with `--dry-run`, show the
+   full new JSON and the rules of the plan, and tell the user to paste it.
+
+Rerun. Before step 5.2 overwrites project.md, copy the value of the old `setup rules` line (no
+line: make the value from the old values with the table in step 4, same format). Add it to the
+apply command in single quotes: `--previous-setup-rules '<old value>'`. The renderer then
+computes the removal of only the old setup rules that the new line does not have, and of an old
+`Write(/.claude/settings.local.json)` rule. It keeps the self-protect rules and all other rules.
+After the first run the file has the self-protect rule, so the planned edit of a rerun that
+changes rules is blocked (see above). If the command is blocked, do the same: do not try other
+write paths. A blocked stack layer edit is the same: show the full new merged JSON, including
+`enabledPlugins`, and tell the user to paste it.
 Never write `.claude/settings.json`: `enabledPlugins` goes only to `.claude/settings.local.json`
 (local scope: https://code.claude.com/docs/en/plugins/install).
 

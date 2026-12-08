@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0  # the parity test reads an old commit (c985257)
+          fetch-depth: 0  # the Claude regression and behaviour tests read an old commit (c985257)
 
       - uses: actions/setup-python@v5
         with:
@@ -32,7 +32,7 @@ jobs:
           if [ -n "$files" ]; then shellcheck $files; else echo "no shell scripts"; fi
 
       - name: Generated outputs are current
-        run: python3 tools/build.py --check --harness claude
+        run: python3 tools/build.py --check --harness claude,kiro
 
       - name: Build tests
         run: python3 -m unittest discover -s tools/tests -v
@@ -49,6 +49,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # the hook behaviour tests read an old commit (c985257)
 
       - uses: actions/setup-python@v5
         with:

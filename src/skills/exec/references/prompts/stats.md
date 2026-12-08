@@ -1,26 +1,44 @@
 <!-- Source: umputun/cc-thingz plugins/planning/skills/exec/references/prompts/stats.md @ 4dda38e, MIT. Changed: phases match the cut exec (one review, external review, CI fix); finalize and hg removed. -->
 # Stats summary prompt
 
+{{if:claude}}
 Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH` and `PROGRESS_FILE_PATH`):
+{{end}}
+{{if:kiro}}
+Use this for the stats agent after the reviews and the plan move complete (replace `DEFAULT_BRANCH`, `PROGRESS_FILE_PATH`, `SESSION_CWD`, `SESSION_ID` and `WORKTREE_PATH`):
+{{end}}
 
 ```
 You are a stats-summary agent for a {{skill:exec}} run that just finished. Read this session's log files, the progress file, and git state to produce a concise markdown summary of the run.
 
 ## Find the session log
 
+Read the logs only through the session reader. `S` is `python3 "{{devkit_root}}/hooks/sessions.py"`; it prints JSON lines.
+
+{{if:claude}}
 1. Run `pwd` to get the cwd.
-2. Encode the path for the projects directory: replace each `/` with `-` and prefix with `-`. Example: `/private/tmp/foo` → `-private-tmp-foo`.
-3. Find the current session's main log: list `~/.claude/projects/<encoded>/*.jsonl` and pick the newest by mtime — that's THIS session's main log.
-4. Derive the session id from the filename (`<session-id>.jsonl`). Subagent logs live at `~/.claude/projects/<encoded>/<session-id>/subagents/*.jsonl` paired with `*.meta.json`.
+{{end}}
+{{if:kiro}}
+1. Use `SESSION_CWD` as `<cwd>`. It is the folder where this Kiro CLI session started; Kiro CLI keeps the session logs under a hash of that folder, also when the run works in a worktree. Do not use `pwd` for it: the worktree path finds no session or another one.
+{{end}}
+{{if:claude}}
+2. Run `S show --harness {{harness_id}} --cwd <cwd> --latest --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
+3. Run `S subagents --harness {{harness_id}} --cwd <cwd> --latest`. It prints one record per subagent.
+{{end}}
+{{if:kiro}}
+2. Select THIS session by an exact key, never by the newest file (two Kiro CLI sessions can run in one folder). `<select>` is `--session SESSION_ID` when `SESSION_ID` is not empty, else `--match "WORKTREE_PATH"` (the one session log that names the worktree of this run). Never use `--latest`.
+3. Run `S show --harness {{harness_id}} --cwd <cwd> <select> --prompts-only`. This is THIS session's main log. Read `session_id`, `started`, `ended` and `usage` from it.
+4. Run `S subagents --harness {{harness_id}} --cwd <cwd> <select>`. It prints one record per subagent.
+5. If `S` exits 3 (`ambiguous`: more than one session matches) or 1 (no session), do not pick a session. Write "n/a (session log ambiguous)" or "n/a (no session log)" for the session numbers (wall-clock, credits, agents, tool uses, per-phase table) and still give the progress-file and git sections.
+{{end}}
 
 ## Aggregate per-subagent metrics
 
-For each `agent-*.meta.json` + `agent-*.jsonl` pair in the subagents directory:
+For each subagent record:
 
-- Read the meta file for `agentType` and `description`.
-- Use the meta file's mtime as the spawn timestamp (close approximation; the file is created when the subagent is spawned).
-- Read the LAST event in the corresponding `.jsonl` for finish time and final `usage` block.
-- The usage block contains `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`. Sum them per-subagent for a "tokens used" approximation. Count tool_use events in the jsonl for `tool_uses`.
+- `agent_type` and `description` name the subagent. Use `started` as the spawn time and `ended` as the finish time.
+- `usage` is the sum for that subagent. For Claude it has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` and `total_tokens`: use `total_tokens` as the "tokens used" approximation. If `usage` is `null`, write "n/a". If it has `credits` (Kiro), report credits instead of tokens.
+- `tool_uses` is the number of tool calls.
 
 Group subagents by phase using the `description` field:
 - "Execute task" / "Execute Task" → Task loop
@@ -29,7 +47,11 @@ Group subagents by phase using the `description` field:
 - "Fixer - external review", "Fixer - codex", "Codex fixer" → External review fixer
 - "CI fix" → CI fix
 
-A phase's parallel execution detection: if all agents within a phase have meta mtimes within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
+{{if:kiro}}
+In Kiro CLI `description` is the `explanation` that exec gave the subagent (the labels above). A record whose `description` is not one of these labels (it is the agent name or a prompt text) goes into the phase "Other", named by its `agent_type`.
+
+{{end}}
+A phase's parallel execution detection: if all agents within a phase have `started` times within ~10s of each other, mark "parallel". Otherwise "sequential" with the total spread.
 
 ## Read the progress file
 
@@ -41,7 +63,12 @@ Read `PROGRESS_FILE_PATH` for:
 
 ## Git stats
 
+{{if:claude}}
 Run from cwd:
+{{end}}
+{{if:kiro}}
+Run from the worktree: start each git command with `cd "WORKTREE_PATH" &&`.
+{{end}}
 - `git diff --shortstat origin/DEFAULT_BRANCH...HEAD` for total +/- and files-changed count
 - `git diff --stat origin/DEFAULT_BRANCH...HEAD | head -10` and pick top 5 files by churn
 - `git log --oneline DEFAULT_BRANCH..HEAD | wc -l` for commit count on branch

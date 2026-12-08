@@ -27,15 +27,19 @@ Kept from jev_unhappy.py:
 
 Slash commands (prompts that start with "/") get no route line and no Jev call: they are a
 manual override. All errors are silent; the hook always exits 0.
-The API key comes from $TYPESAFE_API_KEY or from the macOS Keychain item "typesafe-api-key".
+The API key comes from $TYPESAFE_API_KEY, from the file named by $TYPESAFE_API_KEY_FILE, or
+from the macOS Keychain item "typesafe-api-key".
 """
 import hashlib, json, os, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
+import harness_io  # noqa: E402
 
 THRESHOLD = 0.8
 LOG_DIR = os.path.expanduser("~/.claude/feedback")
+# The log path as the learn skill of each harness names it (main() sets LOG_DIR per harness).
+LOG_SHOWN = {"claude": "~/.claude/feedback", "kiro": "~/.kiro/feedback"}
 MAX_CHARS = 4000
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0          # seconds for the whole Jev call; the hook limit is 5 s
@@ -94,6 +98,15 @@ def api_key() -> str:
     key = os.environ.get("TYPESAFE_API_KEY", "")
     if key:
         return key
+    # A file that holds only the key (for example a 0600 file of the Kiro smoke test), so
+    # that the key is not in the env of the agent and its shell commands.
+    path = os.environ.get("TYPESAFE_API_KEY_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError:
+            return ""
     try:
         return subprocess.run(
             ["security", "find-generic-password", "-s", "typesafe-api-key", "-w"],
@@ -180,6 +193,14 @@ def with_deadline(fn, seconds: float):
     raise box.get("error") or TimeoutError("Jev took more than %.1f s" % seconds)
 
 
+def log_dir(harness: str) -> str:
+    """Folder of unhappy.jsonl and handled.jsonl: below the harness home (Kiro: KIRO_HOME)."""
+    if harness == "kiro":
+        return os.path.join(os.environ.get("KIRO_HOME") or os.path.expanduser("~/.kiro"),
+                            "feedback")
+    return os.path.expanduser("~/.claude/feedback")
+
+
 def log_unhappy(event: dict, clean: str, answers: dict) -> None:
     """Append a record when the "unhappy" answer is THRESHOLD or more. May raise."""
     p = float(answers["unhappy"]["noul"])
@@ -258,7 +279,7 @@ def unhandled_count() -> int:
     return n
 
 
-def remind() -> None:
+def remind(harness: str = "claude") -> None:
     """Plain stdout of a UserPromptSubmit hook becomes context for Claude
     (https://code.claude.com/docs/en/hooks). Tell Claude to run the learn skill (D25)."""
     try:
@@ -266,24 +287,31 @@ def remind() -> None:
     except Exception:
         return
     if n:
-        print(f"devkit: {n} unhandled unhappy-user event(s) in ~/.claude/feedback/unhappy.jsonl. "
+        shown = LOG_SHOWN.get(harness, LOG_SHOWN["claude"])
+        if harness == "kiro" and os.environ.get("KIRO_HOME"):
+            shown = LOG_DIR                 # a custom Kiro profile: name its real folder
+        mild = "note" if harness == "kiro" else "memory"
+        print(f"devkit: {n} unhandled unhappy-user event(s) in {shown}/unhappy.jsonl. "
               "Before other work, run the devkit learn skill on them: find what went wrong and add "
-              "the rule by strength (strong = deny/hook, medium = dated rule, mild = memory).")
+              f"the rule by strength (strong = deny/hook, medium = dated rule, mild = {mild}).")
 
 
 def main() -> None:
-    try:
-        event = json.load(sys.stdin)
-    except Exception:
-        return
-    if not isinstance(event, dict):
+    # Claude and Kiro both send the prompt in the stdin field "prompt" and take plain stdout
+    # as context, so the printed lines are the same (harness_io.py).
+    global LOG_DIR
+    harness = harness_io.harness_from_argv()
+    if harness != "claude":
+        LOG_DIR = log_dir(harness)
+    event = harness_io.read_event(harness)
+    if not event:
         return
     if not devkitlib.devkit_active(event.get("cwd") or os.getcwd()):
         return                  # devkit is not set up in this project (D27)
     prompt = (event.get("prompt") or "").strip()
     if not prompt or prompt.startswith("/"):
         return                  # slash command: a manual override, no route
-    remind()                    # events logged by earlier prompts (one prompt later than the event)
+    remind(harness)             # events logged by earlier prompts (one prompt later than the event)
     if len(prompt) < 4:
         print(UNKNOWN)          # too short to classify, for example "ok"
         return

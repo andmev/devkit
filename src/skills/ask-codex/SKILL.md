@@ -45,19 +45,38 @@ Gather context from the current conversation:
 3. **What we tried** — approaches attempted and why they failed (if applicable)
 4. **Specific question** — what exactly codex should analyze or answer
 
+{{if:claude}}
 Codex does NOT auto-load Claude Code's memory files — it only reads `AGENTS.md`. To give Codex the same project context Claude follows, prepend the memory-load preamble described in Step 3.
+{{end}}
+{{if:kiro}}
+Codex does NOT auto-load Kiro CLI's steering files — it only reads `AGENTS.md`. To give Codex the same project context Kiro follows, prepend the memory-load preamble described in Step 3.
+{{end}}
 
 ### Step 3: Construct Prompt
 
 Build a focused prompt. Do NOT dump entire files — codex has full project access and can read them itself. Provide file paths and line references so codex knows where to look.
 
+{{if:claude}}
 **Prepend a memory-load preamble.** Codex auto-loads only `AGENTS.md`; it does NOT read Claude Code's memory files (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/rules/`, `~/.claude/CLAUDE.md`), so the project conventions Claude follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
 ```
 First read these project guidance files if present: <ABS_HOME>/.claude/CLAUDE.md, CLAUDE.md, CLAUDE.local.md, .claude/rules/
 ```
+{{end}}
+{{if:kiro}}
+**Prepend a memory-load preamble.** Codex auto-loads only `AGENTS.md`; it does NOT read Kiro CLI's steering files (`.kiro/steering/*.md` in the project, `~/.kiro/steering/*.md` for the user; `$KIRO_HOME/steering/` when `KIRO_HOME` is set), so the project conventions Kiro follows are invisible to Codex unless you tell it to read them. Prepend this line to the prompt:
 
+```
+First read these project guidance files if present: <ABS_KIRO_HOME>/steering/, .kiro/steering/
+```
+{{end}}
+
+{{if:claude}}
 - Resolve `<ABS_HOME>` to the **absolute** home path (run `echo $HOME`, e.g. `/home/<user>`) and write the literal path — do NOT leave the string `$HOME` in the prompt. Whether `$HOME` expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+{{end}}
+{{if:kiro}}
+- Resolve `<ABS_KIRO_HOME>` to the **absolute** Kiro CLI profile folder: `$KIRO_HOME` when it is set, else `<home>/.kiro` (run `echo "${KIRO_HOME:-$HOME/.kiro}"`, e.g. `/home/<user>/.kiro`; Kiro CLI moves steering, settings and sessions to `KIRO_HOME`: https://kiro.dev/docs/reference/settings.md). Write the literal path — do NOT leave `$KIRO_HOME` or `$HOME` in the prompt. Whether a variable expands depends on how the prompt is passed to Codex, and Codex may open the file with a non-shell tool that never expands it, so only a literal absolute path is reliable.
+{{end}}
 - No `@` prefix — `@file` is inert in `codex exec` (literal text, not an import).
 - The project-relative paths resolve against Codex's working directory; Codex skips any that don't exist.
 
@@ -172,7 +191,7 @@ Use "approve" only if you cannot support any substantive finding.
 
 ### Step 4: Execute Codex
 
-Write the prompt to a file with the Write tool (for example `/tmp/ask-codex-<slug>.txt`). Never put
+Write the prompt to a file with the {{write_tool}} (for example `/tmp/ask-codex-<slug>.txt`). Never put
 the prompt text in the shell command: backticks or `$(...)` in it would run in the host shell,
 outside the Codex sandbox. Then run codex in background (it takes 2-5 minutes for complex analysis):
 
@@ -260,7 +279,12 @@ Parse the JSON output and present findings sorted by severity, filtered by confi
 
 - Simple questions you already know the answer to
 - Tasks where the solution is clear and just needs implementation
+{{if:claude}}
 - File searches or codebase navigation (use Grep/Glob instead)
+{{end}}
+{{if:kiro}}
+- File searches or codebase navigation (use `read_file`, or `execute_bash` with `find` or `grep`, instead)
+{{end}}
 
 ## Troubleshooting
 

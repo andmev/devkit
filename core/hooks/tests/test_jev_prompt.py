@@ -299,6 +299,19 @@ class UnhappyTest(unittest.TestCase):
             self.assertEqual(jev_prompt.api_key(), KEY)
         self.assertIn("typesafe-api-key", run.call_args[0][0])
 
+    def test_key_file(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "key")
+        with open(path, "w") as handle:
+            handle.write(KEY + "\n")
+        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "", "TYPESAFE_API_KEY_FILE": path}), \
+                mock.patch.object(jev_prompt.subprocess, "run") as run:
+            self.assertEqual(jev_prompt.api_key(), KEY)
+            os.remove(path)
+            self.assertEqual(jev_prompt.api_key(), "")   # a missing file: no keychain read
+        run.assert_not_called()
+
     def test_network_error_gives_unknown(self):
         out = io.StringIO()
         with mock.patch.object(jev_prompt.urllib.request, "urlopen", side_effect=OSError("no net")):
@@ -394,6 +407,42 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].startswith("devkit: 1 unhandled unhappy-user event(s)"))
         self.assertEqual(lines[1], "devkit route: unknown")
+
+    def test_kiro_uses_kiro_feedback_folder(self):
+        home = tempfile.mkdtemp(prefix="devkit-home-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        kiro = os.path.join(home, "kiro-home")
+        record = json.dumps({"ts": "2026-12-01T10:00:00", "prompt": "a"}) + "\n"
+        os.makedirs(os.path.join(home, ".claude", "feedback"))
+        with open(os.path.join(home, ".claude", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(record)                      # a Claude record: Kiro does not count it
+        env = dict(os.environ, HOME=home, KIRO_HOME=kiro, TYPESAFE_API_KEY="short key")
+        cmd = [sys.executable, os.path.join(HOOKS, "jev_prompt.py"), "--harness", "kiro"]
+        event = json.dumps({"prompt": "hello there", "cwd": self.proj})
+        p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
+        self.assertEqual(p.stdout, "devkit route: unknown\n")
+        os.makedirs(os.path.join(kiro, "feedback"))
+        with open(os.path.join(kiro, "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(record)
+        p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
+        lines = p.stdout.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("in %s/unhappy.jsonl" % os.path.join(kiro, "feedback"), lines[0])
+        self.assertNotIn(".claude", lines[0])
+        env.pop("KIRO_HOME")                     # the default profile keeps the short form
+        os.makedirs(os.path.join(home, ".kiro", "feedback"))
+        with open(os.path.join(home, ".kiro", "feedback", "unhappy.jsonl"), "w") as f:
+            f.write(record)
+        p = subprocess.run(cmd, input=event, capture_output=True, text=True, timeout=5, env=env)
+        self.assertIn("in ~/.kiro/feedback/unhappy.jsonl", p.stdout.splitlines()[0])
+
+    def test_log_dir_per_harness(self):
+        with mock.patch.dict(os.environ, {"KIRO_HOME": "/k"}):
+            self.assertEqual(jev_prompt.log_dir("kiro"), "/k/feedback")
+        with mock.patch.dict(os.environ, {"HOME": "/h"}):
+            os.environ.pop("KIRO_HOME", None)
+            self.assertEqual(jev_prompt.log_dir("kiro"), "/h/.kiro/feedback")
+            self.assertEqual(jev_prompt.log_dir("claude"), "/h/.claude/feedback")
 
 
 if __name__ == "__main__":

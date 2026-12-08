@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,74 @@ class PlaceholderTests(BuildCase):
         with self.assertRaises(build.BuildError) as cm:
             build.build(self.root, ["opencode"])
         self.assertIn("opencode.toml", str(cm.exception))
+
+
+class HarnessBlockTests(BuildCase):
+    """{{if:<harness>[,<harness>]}} ... {{end}} on their own lines: the lines between them go
+    only into the named harnesses. The marker lines never go into an output."""
+
+    def write(self, text):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\ndescription: Demo skill\n---\n" + text)
+        return p
+
+    def body(self, harness):
+        build.build(self.root, [harness])
+        text = self.read("skills/demo/SKILL.md", harness).split("\n---\n", 1)[1]
+        return text.split("-->\n", 1)[1] if text.startswith("<!-- GENERATED") else text
+
+    def test_block_kept_only_for_its_harness(self):
+        self.write("a\n{{if:claude}}\nclaude {{ask}}\n{{end}}\n{{if:kiro}}\nkiro {{ask}}\n{{end}}\nz\n")
+        self.assertEqual(self.body("claude"), "a\nclaude AskUserQuestion\nz\n")
+        self.assertEqual(self.body("kiro"),
+                         "a\nkiro ask in plain text with numbered options, then stop and wait for the reply\nz\n")
+
+    def test_block_with_harness_list_and_indented_markers(self):
+        self.write("- item\n  {{if:claude,kiro}}\n  both\n  {{end}}\nz\n")
+        self.assertEqual(self.body("claude"), "- item\n  both\nz\n")
+        self.assertEqual(self.body("kiro"), "- item\n  both\nz\n")
+
+    def test_block_in_frontmatter(self):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\n{{if:claude}}\ndescription: C\n{{end}}\n{{if:kiro}}\n"
+                     "description: K\n{{end}}\n---\nbody\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertTrue(self.read("skills/demo/SKILL.md").startswith("---\nname: demo\ndescription: C\n---\n"))
+        self.assertIn("description: K\n", self.read("skills/demo/SKILL.md", "kiro"))
+
+    def test_comment_markers_keep_frontmatter_yaml(self):
+        p = self.root / "src/skills/demo/SKILL.md"
+        p.write_text("---\nname: demo\n# {{if:claude}}\ndescription: C\n# {{end}}\n#{{if:kiro}}\n"
+                     "description: K\n  # {{end}}\n---\nbody\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertTrue(self.read("skills/demo/SKILL.md").startswith("---\nname: demo\ndescription: C\n---\n"))
+        kiro = self.read("skills/demo/SKILL.md", "kiro")
+        self.assertIn("description: K\n", kiro)
+        self.assertNotIn("{{", kiro)
+
+    def test_blocks_alone_add_no_header(self):
+        p = self.root / "src/references/note.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("a\n{{if:kiro}}\nk\n{{end}}\nz\n")
+        build.build(self.root, ["claude", "kiro"])
+        self.assertEqual(self.read("references/note.md"), "a\nz\n")
+        self.assertEqual(self.read("references/note.md", "kiro"), "a\nk\nz\n")
+
+    def test_errors_name_file_and_line(self):
+        cases = {
+            "x\n{{if:claude}}\na\n": ("SKILL.md:6", "not closed"),
+            "x\n{{end}}\n": ("SKILL.md:6", "without"),
+            "{{if:claude}}\n{{if:kiro}}\n{{end}}\n": ("SKILL.md:6", "nested"),
+            "{{if:claud}}\n{{end}}\n": ("SKILL.md:5", "unknown harness"),
+            "text {{if:claude}} more\n": ("SKILL.md:5", "own line"),
+        }
+        for text, (where, words) in cases.items():
+            with self.subTest(text=text):
+                self.write(text)
+                with self.assertRaises(build.BuildError) as cm:
+                    build.build(self.root, ["claude"])
+                self.assertIn(where, str(cm.exception))
+                self.assertIn(words, str(cm.exception))
 
 
 class HeaderTests(BuildCase):
@@ -265,6 +334,124 @@ class AdapterTests(BuildCase):
     def test_check_clean_with_adapters(self):
         build.build(self.root, ["claude"])
         self.assertEqual(build.check(self.root, ["claude"]), [])
+
+
+class HarnessShapeTests(BuildCase):
+    """[build] options of a harness toml: skill rename, frontmatter drop, agent JSON, skip."""
+
+    TOML = """
+[placeholders]
+ask = "plain question"
+todo = "a checklist"
+[placeholders.subagent]
+template = "agent devkit-{arg}"
+[placeholders.skill]
+template = "/devkit-{arg}"
+[build]
+skip = ["agents/skipped.md"]
+skill_prefix = "devkit-"
+drop_frontmatter = ["allowed-tools", "argument-hint"]
+agent_format = "kiro-json"
+agent_prefix = "devkit-"
+agent_default_tools = ["*"]
+agent_resources = ["skill://~/.kiro/skills/devkit-*/SKILL.md"]
+[build.agent_tools]
+Read = "read"
+Glob = "read"
+Bash = "shell"
+[build.agent_models]
+opus = "model-opus"
+sonnet = "model-sonnet"
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "harness" / "kiro.toml").write_text(self.TOML)
+        skill = self.root / "src/skills/demo"
+        (skill / "SKILL.md").write_text(
+            '---\nname: demo\ndescription: "Demo, {{skill:plan}}"\n'
+            'allowed-tools: Read, {{ask}}\n  - continued\nargument-hint: x\n---\n\nBody {{ask}}.\n')
+        (skill / "plain.md").write_text("no placeholder\n")
+        (self.root / "src/skills/bare").mkdir()
+        (self.root / "src/skills/bare/SKILL.md").write_text(
+            "---\nname: bare\ndescription: d\nallowed-tools: Bash\n---\nText.\n")
+        agents = self.root / "src/agents"
+        (agents / "reviewer.md").write_text(
+            '---\nname: reviewer\ndescription: "Say \\"hi\\" {{skill:plan}}"\nmodel: opus\n'
+            "tools: Read, Glob, Bash\n---\nBody {{todo}}.\n")
+        (agents / "worker.md").write_text(
+            "---\nname: worker\ndescription: w\nmodel: sonnet\n---\nWork.\n")
+        (agents / "skipped.md").write_text("---\nname: skipped\ndescription: s\n---\nx\n")
+        adapter = self.root / "adapters/kiro"
+        adapter.mkdir(parents=True, exist_ok=True)
+        (adapter / "hooks.json").write_text('{"version": "v1", "hooks": []}\n')
+
+    def build(self):
+        build.build(self.root, ["kiro"])
+
+    def test_skill_folder_and_name_get_the_prefix(self):
+        self.build()
+        self.assertTrue((self.out("kiro") / "skills/devkit-demo/SKILL.md").is_file())
+        self.assertFalse((self.out("kiro") / "skills/demo").exists())
+        text = self.read("skills/devkit-demo/SKILL.md", "kiro")
+        self.assertIn("\nname: devkit-demo\n", text)
+        self.assertEqual(self.read("skills/devkit-demo/plain.md", "kiro"), "no placeholder\n")
+
+    def test_dropped_frontmatter_keys_and_continuation_lines(self):
+        self.build()
+        text = self.read("skills/devkit-demo/SKILL.md", "kiro")
+        self.assertNotIn("allowed-tools", text)
+        self.assertNotIn("argument-hint", text)
+        self.assertNotIn("continued", text)
+        self.assertIn('description: "Demo, /devkit-plan"', text)
+        self.assertIn("Body plain question.", text)
+
+    def test_skill_without_placeholder_is_still_transformed(self):
+        self.build()
+        text = self.read("skills/devkit-bare/SKILL.md", "kiro")
+        self.assertIn("name: devkit-bare", text)
+        self.assertNotIn("allowed-tools", text)
+        self.assertIn("GENERATED by tools/build.py from src/skills/bare/SKILL.md", text)
+
+    def test_agent_json(self):
+        self.build()
+        data = json.loads(self.read("agents/devkit-reviewer.json", "kiro"))
+        self.assertEqual(data["name"], "devkit-reviewer")
+        self.assertEqual(data["description"], 'Say "hi" /devkit-plan')
+        self.assertEqual(data["tools"], ["read", "shell"])
+        self.assertEqual(data["model"], "model-opus")
+        self.assertEqual(data["resources"], ["skill://~/.kiro/skills/devkit-*/SKILL.md"])
+        self.assertIn("Body a checklist.", data["prompt"])
+        self.assertFalse((self.out("kiro") / "agents/reviewer.md").exists())
+
+    def test_agent_without_tools_gets_the_default(self):
+        self.build()
+        data = json.loads(self.read("agents/devkit-worker.json", "kiro"))
+        self.assertEqual(data["tools"], ["*"])
+        self.assertEqual(data["model"], "model-sonnet")
+
+    def test_skip_list(self):
+        self.build()
+        self.assertFalse((self.out("kiro") / "agents/devkit-skipped.json").exists())
+        self.assertFalse((self.out("kiro") / "agents/skipped.md").exists())
+
+    def test_unknown_tool_or_model_fails(self):
+        (self.root / "src/agents/bad.md").write_text(
+            "---\nname: bad\ndescription: d\ntools: Write\n---\nx\n")
+        with self.assertRaises(build.BuildError):
+            build.render(self.root, "kiro")
+        (self.root / "src/agents/bad.md").write_text(
+            "---\nname: bad\ndescription: d\nmodel: other\n---\nx\n")
+        with self.assertRaises(build.BuildError):
+            build.render(self.root, "kiro")
+
+    def test_check_clean_and_adapter(self):
+        self.build()
+        self.assertEqual(build.check(self.root, ["kiro"]), [])
+        self.assertEqual(self.read("hooks/devkit.json", "kiro"), '{"version": "v1", "hooks": []}\n')
+
+    def test_comma_list(self):
+        self.assertEqual(build.parse_harnesses("claude,kiro"), ["claude", "kiro"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,68 @@
+# Kiro CLI (V3): placeholder -> exact native text. Read by tools/build.py.
+# Facts: notes/20261208-harness-facts.md (tool IDs confirmed on kiro-cli 3.8.2).
+# Kiro CLI has no ask-user tool and no todo tool; invoke_sub_agent has no model field.
+[placeholders]
+ask = "a plain-text question with numbered options, then stop and wait for the answer"
+ask_tool = "plain-text question with numbered options (stop and wait for the answer)"
+todo = "a checklist in your reply"
+todo_update = "update the checklist"
+worktree = "git worktree add"
+# Where the installer puts the devkit folder (hooks/, references/). The shell expands it.
+devkit_root = "${KIRO_HOME:-$HOME/.kiro}/devkit"
+agent_tool = "invoke_sub_agent tool"
+subagent_param = "name"
+worker = "devkit-worker"
+harness_id = "kiro"
+# Kiro V3 tool IDs (facts note 1.1): fs_write creates a file, str_replace edits one.
+write_tool = "fs_write tool"
+edit_tool = "str_replace tool"
+agent_calls = "invoke_sub_agent calls"
+list_files = "List"
+harness_name = "Kiro CLI"
+subagent_label = "explanation"
+skill_any = "/devkit-..."
+todo_task = "- [ ] Task N: <title> - <checkbox items>"
+todo_review = "- [ ] Review - one fresh review agent + fixer"
+todo_external = "- [ ] External review - adversarial external review loop"
+todo_move = "- [ ] Move plan - move plan to completed/"
+todo_stats = "- [ ] Stats summary - aggregate credit/duration/git stats from session log"
+todo_pr = "- [ ] PR and CI - push branch, open PR, watch CI"
+todo_progress = "change `[ ]` to `[~]` when a line starts and to `[x]` when it is done, and show the checklist again in your reply."
+worktree_step = '''**Isolation guard** — Kiro CLI has no worktree tool, so run the guard now. Check that `git -C "$main_tree" branch --show-current` still equals `main_branch`. If it changed, STOP and report the isolation breach. Then enter the new worktree: start every shell command with `cd "<worktree>" &&`, and capture its absolute path as `worktree_path`. Never edit files or run git in the main checkout.'''
+
+[placeholders.subagent]   # {{subagent:plan-review}}: invoke_sub_agent takes the agent name
+template = "invoke_sub_agent with name: devkit-{arg}"
+
+[placeholders.skill]      # {{skill:exec}}: how the user calls a skill
+template = "/devkit-{arg}"
+
+[placeholders.skill_dir]  # {{skill_dir:exec}}: folder of a skill (folder name = skill name)
+template = "${KIRO_HOME:-$HOME/.kiro}/skills/devkit-{arg}"
+
+[build]
+# https://kiro.dev/docs/skills.md: name = folder name; only name, description, license,
+# compatibility, metadata are documented, so the Claude-only keys are dropped.
+skill_prefix = "devkit-"
+drop_frontmatter = ["allowed-tools", "argument-hint"]
+# https://kiro.dev/docs/custom-agents/configuration-reference.md
+agent_format = "kiro-json"
+agent_prefix = "devkit-"
+agent_default_tools = ["*"]
+# A custom agent sees skills only through resources (doc: skill:// accepts ~).
+agent_resources = ["skill://~/.kiro/skills/devkit-*/SKILL.md"]
+
+[build.agent_tools]       # Claude tool -> Kiro tool selector (doc: read, write, shell, ...)
+Read = "read"
+Glob = "read"
+Grep = "read"
+Bash = "shell"
+Write = "write"
+Edit = "write"
+
+# Static model per agent: invoke_sub_agent has no model field (Task 1, refuted). IDs are from
+# `kiro-cli chat --list-models` on 2026-12-08 (account dependent); the doc example format is
+# https://kiro.dev/docs/custom-agents/configuration-reference.md#model-field
+[build.agent_models]
+opus = "claude-opus-5.5"
+sonnet = "claude-sonnet-5.5"
+haiku = "claude-haiku-5.5"

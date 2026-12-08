@@ -12,7 +12,7 @@ user: ~/.devkit/projects/<key>/ (tests set DEVKIT_HOME). See "Project store" bel
 
 The functions here never raise for bad input: they return safe defaults.
 
-CLI (skills call it as python3 "${CLAUDE_PLUGIN_ROOT}/hooks/devkitlib.py" <command>):
+CLI (skills call it as python3 "<devkit root>/hooks/devkitlib.py" <command>):
     project-dir             print the project folder. Exit 0 if devkit is active (project.md
                             exists); else print the folder that setup would use and exit 3.
     project-dir --create    make the folder and plans/, plans/completed/, backlog/, runs/;

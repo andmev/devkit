@@ -2,23 +2,28 @@
 """SessionStart hook: print the devkit routing guide (references/routing.md) and the
 project rules (<project_dir>/rules.md).
 
-Claude Code adds the plain stdout of a SessionStart hook to Claude's context
-(https://code.claude.com/docs/en/hooks). The guide tells Claude how to use the
-"devkit route:" line that jev_prompt.py prints for each prompt (D28, D31). In the guide,
-${CLAUDE_PLUGIN_ROOT} becomes the real plugin folder, and a last line gives the project
-folder in the devkit store. The rules are
+Claude Code and Kiro CLI add the plain stdout of a SessionStart hook to the agent context
+(https://code.claude.com/docs/en/hooks, https://kiro.dev/docs/hooks.md). The guide tells the
+agent how to use the "devkit route:" line that jev_prompt.py prints for each prompt (D28,
+D31). In the guide, the devkit root token of the harness (the Claude plugin root variable or
+the Kiro devkit folder expression) becomes the real folder, and a last line gives the project
+folder in the devkit store (Kiro: also the session ID). The rules are
 the dated lessons of this project; they are in the devkit store, not in the repository.
 The output stays under MAX_CHARS: the hook output has a cap of 10000 characters.
 No network. All errors are silent; the hook always exits 0.
 """
-import json, os, sys
+import os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
+import harness_io  # noqa: E402
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(PLUGIN_ROOT, "references", "routing.md")
 MAX_CHARS = 9000
+# The root token that the build wrote into the guide: Claude "${..._PLUGIN_ROOT}", Kiro
+# "${KIRO_HOME:-$HOME/.kiro}/devkit".
+ROOT_TOKEN = re.compile(r"\$\{[A-Z_]*PLUGIN_ROOT\}|\$\{KIRO_HOME:-\$HOME/\.kiro\}/devkit")
 
 
 def read(path: str) -> str:
@@ -45,25 +50,25 @@ def rules_part(folder: str, room: int) -> str:
 
 
 def main() -> None:
-    event = {}
-    try:
-        if not sys.stdin.isatty():          # never wait for input from a terminal
-            event = json.load(sys.stdin)
-    except Exception:
-        event = {}
-    cwd = (event.get("cwd") if isinstance(event, dict) else "") or os.getcwd()
+    harness = harness_io.harness_from_argv()
+    event = harness_io.read_event(harness)      # {} on a terminal or bad input
+    cwd = event.get("cwd") or os.getcwd()
     if not devkitlib.devkit_active(cwd):
         return                  # devkit is not set up for this project (D27)
     folder = devkitlib.project_dir(cwd)
-    # The Bash tool can lack $CLAUDE_PLUGIN_ROOT, so give the real path and the folder.
-    text = read(GUIDE).replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN_ROOT)
+    # The shell tool can lack the root variable, so give the real path and the folder.
+    text = ROOT_TOKEN.sub(lambda m: PLUGIN_ROOT, read(GUIDE))
     if text:
         text += "\n\ndevkit project folder: %s" % folder
+        sid = event.get("session_id")
+        if harness == "kiro" and isinstance(sid, str) and sid:
+            # Kiro: hooks get the session ID, the agent does not; exec stats need it to pick
+            # this session's log (sessions.py --session), not the newest one.
+            text += "\ndevkit session id: %s" % sid
     text = text[:MAX_CHARS]
     rules = rules_part(folder, MAX_CHARS - len(text) - 4)   # "\n\n" between, "\n" at the end, total < MAX_CHARS
     out = "\n\n".join(p for p in (text, rules) if p)
-    if out:
-        print(out)
+    harness_io.write_result(harness, text=out)
 
 
 if __name__ == "__main__":

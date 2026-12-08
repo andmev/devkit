@@ -1,0 +1,399 @@
+"""Tests for sessions.py: one reader for the session logs of every harness.
+
+The fixtures in fixtures/sessions are small synthetic files in the real formats (Claude
+JSONL, Kiro V3 messages.jsonl). No test reads the real ~/.claude or ~/.kiro: every test uses
+temporary CLAUDE_CONFIG_DIR and KIRO_HOME folders.
+"""
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+from _util import HOOKS
+import sessions
+
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sessions")
+CWD = "/work/proj"
+SCRIPT = os.path.join(HOOKS, "sessions.py")
+
+
+def kiro_hash(path):
+    return hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="devkit-sessions-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.claude = os.path.join(self.tmp, "claude")
+        self.kiro = os.path.join(self.tmp, "kiro")
+        shutil.copytree(os.path.join(FIX, "claude"), os.path.join(self.claude, "projects"))
+        ws = os.path.join(self.kiro, "sessions", kiro_hash(CWD))
+        os.makedirs(ws)
+        for name in ("sess_abc", "sess_nousage"):
+            shutil.copytree(os.path.join(FIX, "kiro", name), os.path.join(ws, name))
+        # sess_abc is the newest session of the workspace
+        os.utime(os.path.join(ws, "sess_nousage", "messages.jsonl"), (1000, 1000))
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.claude, "KIRO_HOME": self.kiro})
+        env.start()
+        self.addCleanup(env.stop)
+        self.cpath = os.path.join(self.claude, "projects", "-work-proj", "sess-1.jsonl")
+        self.kpath = os.path.join(ws, "sess_abc", "messages.jsonl")
+
+
+class ClaudeReader(Base):
+    def test_common_record(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual(r["harness"], "claude")
+        self.assertEqual(r["session_id"], "sess-1")
+        self.assertEqual(r["cwd"], CWD)
+        self.assertEqual(r["started"], "2026-01-01T10:00:00.000Z")
+        self.assertEqual(r["ended"], "2026-01-01T10:05:00.000Z")
+
+    def test_prompts_skip_meta_and_tool_results(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual([p["text"] for p in r["prompts"]], ["first prompt", "second prompt"])
+        self.assertEqual(r["prompts"][0]["ts"], "2026-01-01T10:00:00.000Z")
+
+    def test_actions(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual(len(r["actions"]), 1)
+        self.assertEqual(r["actions"][0]["tool"], "Bash")
+        self.assertIn("echo hi", r["actions"][0]["input"])
+        self.assertEqual(r["tool_uses"], 1)
+
+    def test_usage_counts_each_api_message_once(self):
+        u = sessions.read_session("claude", self.cpath)["usage"]
+        self.assertEqual(u["input_tokens"], 5)
+        self.assertEqual(u["cache_creation_input_tokens"], 100)
+        self.assertEqual(u["cache_read_input_tokens"], 200)
+        self.assertEqual(u["output_tokens"], 30)
+        self.assertEqual(u["total_tokens"], 335)
+
+    def test_bad_line_is_skipped(self):
+        self.assertEqual(len(sessions.read_session("claude", self.cpath)["prompts"]), 2)
+
+    def test_find_by_cwd_newest_first(self):
+        found = sessions.find_sessions("claude", CWD)
+        self.assertEqual([f["session_id"] for f in found], ["sess-1"])
+        self.assertEqual(found[0]["path"], self.cpath)
+
+    def test_find_other_cwd_is_empty(self):
+        self.assertEqual(sessions.find_sessions("claude", "/other"), [])
+
+    def test_subagents(self):
+        subs = sessions.read_subagents("claude", self.cpath)
+        self.assertEqual(len(subs), 1)
+        s = subs[0]
+        self.assertEqual(s["agent_type"], "general-purpose")
+        self.assertEqual(s["description"], "Execute task 1")
+        self.assertEqual(s["started"], "2026-01-01T10:01:00.000Z")
+        self.assertEqual(s["ended"], "2026-01-01T10:01:09.000Z")
+        self.assertEqual(s["tool_uses"], 1)
+        self.assertEqual(s["usage"]["total_tokens"], 2 + 10 + 50 + 12)
+
+    def test_no_assistant_records_gives_null_usage(self):
+        p = os.path.join(self.tmp, "x.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": CWD, "timestamp": "t",
+                                "message": {"content": "hi"}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertIsNone(r["usage"])
+        self.assertEqual(len(r["prompts"]), 1)
+
+
+class KiroReader(Base):
+    def test_common_record(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual(r["harness"], "kiro")
+        self.assertEqual(r["session_id"], "sess_abc")
+        self.assertEqual(r["started"], "2026-01-01T10:00:00.000Z")
+        self.assertEqual(r["ended"], "2026-01-01T10:01:05.000Z")
+
+    def test_prompts_and_actions(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual([p["text"] for p in r["prompts"]], ["kiro prompt", "second kiro prompt"])
+        self.assertEqual(r["actions"][0]["tool"], "execute_bash")
+        self.assertIn("echo hi", r["actions"][0]["input"])
+        self.assertEqual(r["tool_uses"], 1)
+
+    def test_usage_in_credits(self):
+        u = sessions.read_session("kiro", self.kpath)["usage"]
+        self.assertEqual(u, {"credits": 0.75, "unit": "credit"})
+
+    def test_no_usage_summary_gives_null_usage_not_error(self):
+        p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
+        r = sessions.read_session("kiro", os.path.normpath(p))
+        self.assertIsNone(r["usage"])
+        self.assertEqual(r["prompts"][0]["text"], "no usage prompt")
+
+    def test_find_by_cwd_newest_first(self):
+        found = sessions.find_sessions("kiro", CWD)
+        self.assertEqual([f["session_id"] for f in found], ["sess_abc", "sess_nousage"])
+
+    def test_subagents_from_sub_executions(self):
+        subs = sessions.read_subagents("kiro", self.kpath)
+        self.assertEqual(len(subs), 1)
+        self.assertEqual(subs[0]["session_id"], "x1")
+        self.assertEqual(subs[0]["usage"], {"credits": 0.1, "unit": "credit"})
+        self.assertEqual(subs[0]["tool_uses"], 1)
+
+    def test_subagent_identity_from_the_tool_call(self):
+        sess = os.path.join(self.tmp, "kiro-ident", "sess_x")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+        brief = "First read RULES_FILE and PERMISSIONS_FILE (if they exist) and obey them. "
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:0%sZ" % i,
+                               "payload": payload}) + "\n"
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            f.write(line(1, {"type": "tool_call", "toolCallId": "call-1",
+                             "toolName": "invoke_sub_agent",
+                             "args": {"name": "devkit-worker", "prompt": brief + "task 1",
+                                      "explanation": "Execute task 1"}}))
+            f.write(line(2, {"type": "tool_call", "toolCallId": "call-2",
+                             "toolName": "invoke_sub_agent",
+                             "args": {"name": "devkit-worker", "prompt": brief + "review"}}))
+        # one log has the tool call ID as its name, the other one only the same prompt
+        with open(os.path.join(sess, "sub-executions", "call-1.jsonl"), "w") as f:
+            f.write(line(3, {"type": "user", "content": "other text"}))
+        with open(os.path.join(sess, "sub-executions", "zz.jsonl"), "w") as f:
+            f.write(line(4, {"type": "user", "content": brief + "review"}))
+        with open(os.path.join(sess, "sub-executions", "zzz.jsonl"), "w") as f:
+            f.write(line(5, {"type": "user", "content": brief + "unknown"}))
+        subs = sessions.read_subagents("kiro", os.path.join(sess, "messages.jsonl"))
+        got = [(s["session_id"], s["agent_type"], s["description"]) for s in subs]
+        self.assertEqual(got, [("call-1", "devkit-worker", "Execute task 1"),
+                               ("zz", "devkit-worker", "devkit-worker"),
+                               ("zzz", None, (brief + "unknown")[:120])])
+
+    def test_subagent_prompt_fallback_skips_an_ambiguous_prefix(self):
+        """Two briefs with the same first MAX_CHARS characters: no label, never a swap."""
+        sess = os.path.join(self.tmp, "kiro-prefix", "sess_y")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+        head = "x" * sessions.MAX_CHARS
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:0%sZ" % i,
+                               "payload": payload}) + "\n"
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            for i, label in ((1, "execution"), (2, "review")):
+                f.write(line(i, {"type": "tool_call", "toolCallId": "c%d" % i,
+                                 "toolName": "invoke_sub_agent",
+                                 "args": {"name": "w", "prompt": head + label,
+                                          "explanation": label}}))
+        for name, label in (("a", "review"), ("b", "execution")):
+            with open(os.path.join(sess, "sub-executions", name + ".jsonl"), "w") as f:
+                f.write(line(3, {"type": "user", "content": head + label}))
+        subs = sessions.read_subagents("kiro", os.path.join(sess, "messages.jsonl"))
+        self.assertEqual([s["agent_type"] for s in subs], [None, None])
+
+    def test_subagent_identity_from_sub_agent_start(self):
+        # Synthetic: record form from
+        # https://skywalking.apache.org/docs/skywalking-ai-sessionizer/latest/en/adapters/kiro/
+        # (sub_agent_start in the parent, child log sub-executions/<subSessionId>.jsonl).
+        sess = os.path.join(self.tmp, "kiro-start", "sess_y")
+        os.makedirs(os.path.join(sess, "sub-executions"))
+
+        def line(i, payload):
+            return json.dumps({"id": i, "timestamp": "2026-01-01T10:00:0%sZ" % i,
+                               "payload": payload}) + "\n"
+        with open(os.path.join(sess, "messages.jsonl"), "w") as f:
+            f.write(line("call-a", {"type": "tool_call", "toolCallId": "call-a",
+                                    "toolName": "invoke_sub_agent",
+                                    "args": {"name": "devkit-worker", "prompt": "do it"}}))
+            f.write(line("sub-1", {"type": "sub_agent_start", "subSessionId": "sub-1",
+                                   "subAgentName": "devkit-reviewer",
+                                   "explanation": "Review task 2"}))
+            f.write(line("sub-2", {"type": "sub_agent_start", "subAgentName": "devkit-worker"}))
+            f.write(line("sub-1-done", {"type": "sub_agent_complete"}))
+        with open(os.path.join(sess, "sub-executions", "sub-1.jsonl"), "w") as f:
+            f.write(line(3, {"type": "user", "content": "review brief"}))
+        with open(os.path.join(sess, "sub-executions", "sub-2.jsonl"), "w") as f:
+            f.write(line(4, {"type": "user", "content": "other brief"}))
+        subs = sessions.read_subagents("kiro", os.path.join(sess, "messages.jsonl"))
+        got = [(s["session_id"], s["agent_type"], s["description"]) for s in subs]
+        self.assertEqual(got, [("sub-1", "devkit-reviewer", "Review task 2"),
+                               ("sub-2", "devkit-worker", "devkit-worker")])
+
+    def test_session_without_sub_executions(self):
+        p = os.path.join(os.path.dirname(self.kpath), "..", "sess_nousage", "messages.jsonl")
+        self.assertEqual(sessions.read_subagents("kiro", os.path.normpath(p)), [])
+
+
+class General(Base):
+    def test_unknown_harness(self):
+        with self.assertRaises(ValueError):
+            sessions.find_sessions("nope", CWD)
+        with self.assertRaises(ValueError):
+            sessions.read_session("nope", self.cpath)
+
+    def test_missing_file_is_an_error_for_the_caller(self):
+        with self.assertRaises(OSError):
+            sessions.read_session("claude", os.path.join(self.tmp, "none.jsonl"))
+
+    def test_long_text_is_cut(self):
+        p = os.path.join(self.tmp, "long.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "t",
+                                "message": {"content": "x" * 5000}}) + "\n")
+        r = sessions.read_session("claude", p, max_chars=100)
+        self.assertLessEqual(len(r["prompts"][0]["text"]), 101)
+
+
+class RepliesAndResults(Base):
+    """learn checks complaints about wrong answers and false success claims: the record
+    keeps the assistant text and the tool results."""
+
+    def test_claude_replies_and_results(self):
+        r = sessions.read_session("claude", self.cpath)
+        self.assertEqual([x["text"] for x in r["replies"]], ["streamed twin of m1", "done"])
+        self.assertEqual(r["results"], [{"ts": "2026-01-01T10:00:03.000Z", "id": "t1",
+                                         "tool": "Bash", "error": False, "text": "hi"}])
+
+    def test_kiro_replies_and_results(self):
+        r = sessions.read_session("kiro", self.kpath)
+        self.assertEqual([x["text"] for x in r["replies"]], ["answer"])
+        self.assertEqual(r["results"], [{"ts": "2026-01-01T10:00:03.000Z", "id": "t1",
+                                         "tool": "execute_bash", "error": False, "text": "hi"}])
+
+    def test_error_results_and_block_content(self):
+        p = os.path.join(self.tmp, "err.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "t1", "message": {
+                "content": [{"type": "tool_use", "id": "u", "name": "Edit", "input": {}}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "t2", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u", "is_error": True,
+                 "content": [{"type": "text", "text": "no such file"}]}]}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertEqual(r["results"][0]["tool"], "Edit")
+        self.assertTrue(r["results"][0]["error"])
+        self.assertEqual(r["results"][0]["text"], "no such file")
+        k = os.path.join(self.tmp, "messages.jsonl")
+        with open(k, "w") as f:
+            f.write(json.dumps({"timestamp": "t", "payload": {
+                "type": "tool_result", "toolCallId": "x", "content": {"err": 1},
+                "success": False}}) + "\n")
+        r = sessions.read_session("kiro", k)
+        self.assertEqual(r["results"][0]["error"], True)
+        self.assertIsNone(r["results"][0]["tool"])
+        self.assertEqual(json.loads(r["results"][0]["text"]), {"err": 1})
+
+    def test_long_reply_and_result_are_cut_and_marked(self):
+        p = os.path.join(self.tmp, "long.jsonl")
+        with open(p, "w") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": "t", "message": {
+                "content": [{"type": "text", "text": "r" * 5000}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": "t", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "u", "content": "o" * 4500}]}}) + "\n")
+        r = sessions.read_session("claude", p)
+        self.assertEqual(r["replies"][0]["text"],
+                         "r" * 4000 + "… [cut: 1000 more characters]")
+        self.assertEqual(r["results"][0]["text"], "o" * 4000 + "… [cut: 500 more characters]")
+
+    def test_prompts_only_leaves_them_out(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sessions.main(["show", "--harness", "claude", "--file", self.cpath])
+        rec = json.loads(out.getvalue())
+        self.assertIn("replies", rec)
+        self.assertIn("results", rec)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sessions.main(["show", "--harness", "claude", "--file", self.cpath, "--prompts-only"])
+        rec = json.loads(out.getvalue())
+        self.assertNotIn("replies", rec)
+        self.assertNotIn("results", rec)
+
+
+class Cli(Base):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = sessions.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_list(self):
+        code, out, _ = self.run_cli("list", "--harness", "kiro", "--cwd", CWD)
+        self.assertEqual(code, 0)
+        rows = [json.loads(x) for x in out.splitlines()]
+        self.assertEqual(rows[0]["session_id"], "sess_abc")
+
+    def test_show_latest(self):
+        code, out, _ = self.run_cli("show", "--harness", "claude", "--cwd", CWD, "--latest")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_id"], "sess-1")
+
+    def test_show_file_and_prompts_only(self):
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--file", self.kpath,
+                                    "--prompts-only")
+        rec = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertNotIn("actions", rec)
+        self.assertEqual(len(rec["prompts"]), 2)
+
+    def test_subagents_command(self):
+        code, out, _ = self.run_cli("subagents", "--harness", "claude", "--cwd", CWD, "--latest")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.splitlines()[0])["agent_type"], "general-purpose")
+
+    def test_no_session_exits_1(self):
+        code, out, err = self.run_cli("show", "--harness", "claude", "--cwd", "/other", "--latest")
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertTrue(err)
+
+    def test_show_by_session_id(self):
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD,
+                                    "--session", "sess_nousage", "--prompts-only")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["session_id"], "sess_nousage")    # not the newest
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", "/other",
+                                    "--session", "sess_nousage")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "sess_nousage"))
+        code, out, err = self.run_cli("subagents", "--harness", "kiro", "--cwd", CWD,
+                                      "--session", "sess_missing")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("sess_missing", err)
+
+    def test_match_picks_the_one_session_or_reports_ambiguous(self):
+        ws = os.path.dirname(os.path.dirname(self.kpath))
+        marker = "/wt/run-a"
+        with open(os.path.join(ws, "sess_nousage", "messages.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "m", "timestamp": "2026-12-08T00:00:00Z",
+                                "payload": {"type": "user", "content": "cd %s" % marker}}) + "\n")
+        os.utime(os.path.join(ws, "sess_nousage", "messages.jsonl"), (1000, 1000))
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD,
+                                    "--match", marker, "--prompts-only")
+        self.assertEqual((code, json.loads(out)["session_id"]), (0, "sess_nousage"))
+        with open(self.kpath, "a", encoding="utf-8") as f:              # a second run names it too
+            f.write(json.dumps({"id": "n", "timestamp": "2026-12-08T00:00:01Z",
+                                "payload": {"type": "user", "content": "cd %s" % marker}}) + "\n")
+        for cmd in ("show", "subagents"):
+            code, out, err = self.run_cli(cmd, "--harness", "kiro", "--cwd", CWD, "--match", marker)
+            self.assertEqual((code, out), (3, ""), cmd)
+            self.assertIn("ambiguous", err)
+        code, out, _ = self.run_cli("show", "--harness", "kiro", "--cwd", CWD, "--match", "nowhere")
+        self.assertEqual((code, out), (1, ""))
+
+    def test_bad_harness_exits_2(self):
+        with self.assertRaises(SystemExit) as cm, redirect_stderr(io.StringIO()):
+            sessions.main(["list", "--harness", "nope", "--cwd", CWD])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_script_runs_with_python3(self):
+        r = subprocess.run([sys.executable, SCRIPT, "list", "--harness", "claude", "--cwd", CWD],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout.splitlines()[0])["session_id"], "sess-1")
+
+
+if __name__ == "__main__":
+    unittest.main()

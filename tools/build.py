@@ -4,9 +4,13 @@
 Sources: src/skills, src/agents, src/references, core/hooks (without core/hooks/tests),
 plus harness-only files from adapters/<harness>/ (see ADAPTERS).
 Placeholders {{name}} or {{name:arg}} are replaced with the text from harness/<h>.toml.
+Harness blocks: a line {{if:kiro}} (or {{if:claude,kiro}}) up to a line {{end}} goes only into
+the named harnesses; the two marker lines go into no output. No nesting.
+A marker line may start with "# " (# {{if:kiro}}, # {{end}}) so that frontmatter stays valid YAML.
 Needs Python 3.11+ (tomllib). Standard library only.
 """
 import argparse
+import json
 import os
 import shutil
 import re
@@ -33,10 +37,16 @@ ADAPTERS = {
         ("adapters/claude/plugin.json", ".claude-plugin/plugin.json"),
         ("adapters/claude/hooks.json", "hooks/hooks.json"),
     ),
+    "kiro": (
+        ("adapters/kiro/hooks.json", "hooks/devkit.json"),
+    ),
 }
 # Dev-only source folders that never go into an output
 EXCLUDED = ("core/hooks/tests",)
 PLACEHOLDER = re.compile(r"\{\{([a-z_]+)(?::([a-z0-9-]+))?\}\}")
+BLOCK_OPEN = re.compile(r"^[ \t]*(?:#[ \t]*)?\{\{if:([a-z]+(?:,[a-z]+)*)\}\}[ \t]*$")
+BLOCK_END = re.compile(r"^[ \t]*(?:#[ \t]*)?\{\{end\}\}[ \t]*$")
+BLOCK_ANY = re.compile(r"\{\{(if:[a-z,]*|end)\}\}")
 IGNORED = {"__pycache__", ".DS_Store"}
 # Source files that never go into an output: dot-folders and dot-files (.pytest_cache,
 # .swp), editor backups.
@@ -60,13 +70,141 @@ class BuildError(Exception):
     pass
 
 
-def load_placeholders(root, harness):
+def load_harness(root, harness):
+    """Return (placeholder table, [build] options) of harness/<harness>.toml."""
     path = root / "harness" / f"{harness}.toml"
     if not path.is_file():
         raise BuildError(f"missing harness file: {path}")
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    return data.get("placeholders", {})
+    return data.get("placeholders", {}), data.get("build", {})
+
+
+def load_placeholders(root, harness):
+    return load_harness(root, harness)[0]
+
+
+# ---- Harness-specific shapes ([build] in harness/<h>.toml) ----------------------
+#   skip = ["agents/worker.md"]        output paths that this harness does not get
+#   skill_prefix = "devkit-"           skills/<n>/ -> skills/<prefix><n>/ and name: <prefix><n>
+#   drop_frontmatter = ["allowed-tools"]  skill frontmatter keys that the harness does not know
+#   agent_format = "kiro-json"         agents/<n>.md -> agents/<agent_prefix><n>.json
+#   agent_prefix, agent_tools (Claude tool -> harness tool), agent_default_tools,
+#   agent_models (Claude model alias -> model ID), agent_resources
+
+
+def split_frontmatter(text):
+    """Return (list of frontmatter lines, body) or (None, text)."""
+    if not text.startswith("---\n"):
+        return None, text
+    end = text.find("\n---\n", 3)
+    if end == -1:
+        return None, text
+    return text[4:end].split("\n"), text[end + len("\n---\n"):]
+
+
+def fm_value(raw):
+    raw = raw.strip()
+    if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw[1:-1]
+    return raw
+
+
+def fm_get(lines, key):
+    for line in lines:
+        if line.startswith(key + ":"):
+            return fm_value(line[len(key) + 1:])
+    return None
+
+
+def skill_name_of(rel):
+    """Return the skill name for skills/<name>/..., else None."""
+    parts = Path(rel).parts
+    return parts[1] if len(parts) >= 3 and parts[0] == "skills" else None
+
+
+def transform_skill_md(text, cfg, name):
+    """Set name: to the prefixed name and drop the keys the harness does not know."""
+    lines, body = split_frontmatter(text)
+    if lines is None:
+        return text
+    drop = set(cfg.get("drop_frontmatter", ()))
+    out, dropping = [], False
+    for line in lines:
+        key = re.match(r"^([A-Za-z][A-Za-z0-9_-]*):", line)
+        if key:
+            dropping = key.group(1) in drop
+            if not dropping and key.group(1) == "name" and cfg.get("skill_prefix"):
+                line = f"name: {cfg['skill_prefix']}{name}"
+        if not dropping:
+            out.append(line)
+    return "---\n" + "\n".join(out) + "\n---\n" + body
+
+
+def agent_json(text, cfg, label):
+    """Build the harness agent JSON from an agent Markdown source (already expanded)."""
+    lines, body = split_frontmatter(text)
+    if lines is None:
+        raise BuildError(f"{label}: an agent file needs frontmatter")
+    name = fm_get(lines, "name")
+    if not name:
+        raise BuildError(f"{label}: agent frontmatter needs name")
+    tools_map = cfg.get("agent_tools", {})
+    tools_src = fm_get(lines, "tools")
+    if tools_src is None:
+        tools = list(cfg.get("agent_default_tools", ["*"]))
+    else:
+        tools = []
+        for tool in (t.strip() for t in tools_src.split(",") if t.strip()):
+            if tool not in tools_map:
+                raise BuildError(f"{label}: no harness tool for {tool}")
+            if tools_map[tool] not in tools:
+                tools.append(tools_map[tool])
+    data = {"name": cfg.get("agent_prefix", "") + name,
+            "description": fm_get(lines, "description") or "",
+            "prompt": body.strip() + "\n"}
+    data["tools"] = tools
+    if cfg.get("agent_resources"):
+        data["resources"] = list(cfg["agent_resources"])
+    model = fm_get(lines, "model")
+    if model:
+        models = cfg.get("agent_models", {})
+        if model not in models:
+            raise BuildError(f"{label}: no harness model for {model}")
+        data["model"] = models[model]
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def select_blocks(text, harness, label):
+    """Keep the lines of {{if:...}} blocks that name this harness; drop the marker lines."""
+    if not BLOCK_ANY.search(text):
+        return text
+    out, open_line, keep = [], None, True
+    for number, line in enumerate(text.split("\n"), 1):
+        where = f"{label}:{number}"
+        start, end = BLOCK_OPEN.match(line), BLOCK_END.match(line)
+        if start:
+            if open_line is not None:
+                raise BuildError(f"{where}: nested {{{{if:...}}}} (block opened at line {open_line})")
+            names = start.group(1).split(",")
+            unknown = [n for n in names if n not in HARNESSES]
+            if unknown:
+                raise BuildError(f"{where}: unknown harness {', '.join(unknown)} in {line.strip()}")
+            open_line, keep = number, harness in names
+        elif end:
+            if open_line is None:
+                raise BuildError(f"{where}: {{{{end}}}} without {{{{if:...}}}}")
+            open_line, keep = None, True
+        elif BLOCK_ANY.search(line):
+            raise BuildError(f"{where}: a block marker must be on its own line")
+        elif keep:
+            out.append(line)
+    if open_line is not None:
+        raise BuildError(f"{label}:{open_line}: block {{{{if:...}}}} is not closed")
+    return "\n".join(out)
 
 
 def expand(text, table, label):
@@ -144,18 +282,37 @@ def iter_sources(root, harness):
 
 def render(root, harness):
     """Return {relative output path: (bytes, executable)} for one harness."""
-    table = load_placeholders(root, harness)
+    table, cfg = load_harness(root, harness)
+    skip = set(cfg.get("skip", ()))
+    prefix = cfg.get("skill_prefix", "")
     result = {}
     for path, rel in iter_sources(root, harness):
+        if rel in skip:
+            continue
         raw = path.read_bytes()
         label = path.relative_to(root).as_posix()
+        skill = skill_name_of(rel)
+        if skill and prefix:
+            rel = f"skills/{prefix}{skill}/" + Path(*Path(rel).parts[2:]).as_posix()
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             result[rel] = (raw, os.access(path, os.X_OK))
             continue
-        if PLACEHOLDER.search(text):
-            text = add_header(expand(text, table, label), rel, label)
+        is_skill_md = skill is not None and rel.endswith("/SKILL.md") and (prefix or cfg.get("drop_frontmatter"))
+        is_agent = cfg.get("agent_format") == "kiro-json" and rel.startswith("agents/") and rel.endswith(".md")
+        # Harness blocks alone change no wording, so they add no GENERATED header.
+        has_placeholder = bool(PLACEHOLDER.search(BLOCK_ANY.sub("", text)))
+        if has_placeholder or is_skill_md or is_agent or BLOCK_ANY.search(text):
+            text = expand(select_blocks(text, harness, label), table, label)
+            if is_agent:
+                result[f"agents/{cfg.get('agent_prefix', '')}{Path(rel).stem}.json"] = (
+                    agent_json(text, cfg, label), False)
+                continue
+            if is_skill_md:
+                text = transform_skill_md(text, cfg, skill)
+            if has_placeholder or is_skill_md:
+                text = add_header(text, rel, label)
             raw = text.encode("utf-8")
         result[rel] = (raw, os.access(path, os.X_OK))
     return result

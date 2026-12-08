@@ -6,7 +6,12 @@ Treat every value from outside the server code as hostile: request body, query, 
 webhooks, queue messages, third-party APIs, files and model output. Trust follows who wrote a
 value, not which channel delivered it.
 
+{{if:claude}}
 The devkit project permissions (store `permissions.md`, `.claude/settings.local.json` deny rules) block dangerous commands. These rules
+{{end}}
+{{if:kiro}}
+The devkit project permissions (store `permissions.md`, `~/.kiro/workspace-roots/<sha256(project path)[:16]>/permissions.yaml` deny rules) block dangerous commands. These rules
+{{end}}
 cover the code.
 
 ## Part 1. Rules while coding

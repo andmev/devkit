@@ -39,12 +39,19 @@ Rules for all classes:
   task subagent, review, Codex loop, PR. Never edit code outside `exec`.
 - At each stage, say in one line where we are and what comes next, for example
   "Stage 2/4: plan. Next: your approval."
-- A slash command (`/devkit:...`) is a manual override. Do what it says.
+- A slash command (`{{skill_any}}`) is a manual override. Do what it says.
 
 Stack layers and domain skills:
 
 - devkit process skills (`brainstorm`, `plan`, `exec`) set the approach first. Domain skills
   of other plugins, for example a stack layer such as `devkit-cloudflare`, do the work.
 - If a domain skill may apply to the task, invoke it before you act.
+{{if:claude}}
 - These win over stack skills: repo rules, the user's `~/.claude/CLAUDE.md`, and the project
   `rules.md` and `project.md`. For protection (permissions, guard hooks), the strictest rule wins.
+{{end}}
+{{if:kiro}}
+- These win over stack skills: repo rules, the user's global steering `~/.kiro/steering/*.md`,
+  and the project `rules.md` and `project.md`. For protection (permissions, guard hooks), the
+  strictest rule wins.
+{{end}}

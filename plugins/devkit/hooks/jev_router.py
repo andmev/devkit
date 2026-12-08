@@ -34,6 +34,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devkitlib  # noqa: E402
+import harness_io  # noqa: E402
 
 ALLOWLIST = {"general-purpose", "Explore"}
 MODELS = ("haiku", "sonnet", "opus")
@@ -150,9 +151,10 @@ def decide(event: dict, ask=None) -> dict:
 def main() -> int:
     """Return the exit code. Errors give exit 0 and no output (fail open)."""
     try:
-        out = decide(devkitlib.read_event())
+        harness = harness_io.harness_from_argv()
+        out = decide(harness_io.read_event(harness))
         if out:
-            devkitlib.emit(out)
+            harness_io.write_result(harness, output=out)
     except Exception:
         pass
     return 0

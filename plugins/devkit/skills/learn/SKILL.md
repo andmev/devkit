@@ -198,7 +198,13 @@ that it does not happen again.
   `YYYY-MM-DDTHH:MM:SS`), `cwd` (project folder), `p` (probability), `prompt` (redacted text),
   `strength` (`mild` | `medium` | `strong`). A record without `strength` is `medium`.
 - `~/.claude/feedback/handled.jsonl`: the records that this job handled. One JSON object per line.
-- The current conversation, and the session transcripts in `~/.claude/projects/<project>/*.jsonl`.
+- The current conversation, and the session transcripts of the project. Read them only through
+  the session reader (it knows where the harness keeps its logs): `S` is
+  `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/sessions.py"`; `S list --harness claude --cwd <cwd>` lists the sessions
+  (newest first), and `S show --harness claude --file <path> --prompts-only` prints the prompts of one
+  session as JSON. Without `--prompts-only`, `show` also prints the assistant replies (`replies`)
+  and the tool results (`results`); use them when a complaint is about a wrong answer or a false
+  success claim. A text longer than 4,000 characters is cut and marked.
 
 The record id is `<ts>-<first 12 hex chars of sha256(prompt)>`. This command prints the unhandled
 records with their id and strength:
@@ -224,13 +230,16 @@ if os.path.exists(os.path.join(d, "unhappy.jsonl")):
 EOF
 ```
 
-If it prints nothing, report "no new unhappy records" and stop this job.
+If it prints nothing, report "no new unhappy records" and skip the **Steps**, but still do the
+catch-up: `R migrate --harness claude`, then the apply of the last paragraph of **Canonical
+rules first** (step 4). Rules that a Kiro CLI run added reach Claude Code only through it, and
+old Claude rules reach Kiro CLI only through `migrate`. Then stop this job.
 
 ### Steps
 
 1. **Find the mistake.** For each record, find what the agent did just before the prompt. If the
    record is from this session, use the conversation. Else search the transcripts of the project
-   (the folder name is `cwd` with `/` and `.` changed to `-`) for a short part of the prompt, and
+   (`S list`, then `S show --file <path>`) for a short part of the prompt, and
    read the agent's actions before it. Write the cause in one short sentence, in your own words.
    If the record is not about the agent (for example, the user is angry at a slow CI or a third-party
    tool), the action is `none`.
@@ -248,14 +257,58 @@ If it prints nothing, report "no new unhappy records" and stop this job.
    | `medium` | One dated rule line. | `~/.claude/CLAUDE.md` if the behaviour is wrong in all projects; `<store>/rules.md` of the project in `cwd` if it is specific to that project (see [The devkit store](#the-devkit-store)) |
    | `mild` | A memory note (`type: feedback`) and one index line in `MEMORY.md`. | `~/.claude/projects/<project>/memory/` |
 
-   - **Deny rule.** Global: copy `~/.claude/settings.json` to `settings.json.bak-<YYYYMMDD>` first. Edit the
-     JSON with a script (load, append to `permissions.deny`, dump), never by hand. Load it again to
-     prove that it is valid JSON. Syntax: https://code.claude.com/docs/en/permissions
-     Project: write the rule to `<cwd>/.claude/settings.local.json` (Claude Code reads it; the global
-     gitignore ignores it), never to `.claude/settings.json`. Setup protects this file with the deny
-     rule `Edit(/.claude/settings.local.json)` (an `Edit` rule covers Write too). Never write a
-     `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. Do not go around
-     them with another write path: if the write is blocked, use the last item of **Limits**.
+   - **Canonical rules first.** devkit keeps one rule set for every harness. Global deny rules,
+     guards and global rule lines go first to `~/.devkit/rules/global.md`; project deny rules go
+     to the `learn rules:` line of `<store>/project.md`. Then the renderer writes them into the
+     files of every installed harness (Claude Code, and Kiro CLI when devkit is installed
+     there), so one rule reaches all of them. Use only these commands (`R` is `python3
+     "${CLAUDE_PLUGIN_ROOT}/hooks/rules.py"`; put each text in single quotes):
+
+     ```bash
+     R migrate --harness claude      # every Claude learn run, also when global.md exists
+     R add --scope global --kind deny --match '<rule>' --date YYYY-MM-DD --cause '<cause>'
+     R apply --harness all-installed --current claude --scope global          # or:
+     R apply --harness all-installed --current claude --scope project --project "<cwd>"
+     R list --project "<cwd>"        # check: the project rule is in the output
+     ```
+
+     A project rule goes into `<store>/project.md` with the Edit tool, never with a shell
+     command or a script (the store path has `github.com` in it): add `` `<rule>` (deny) `` to
+     the end of the `- learn rules:` line, comma-separated, or add the line
+     `` - learn rules: `<rule>` (deny) `` at the end of the file when it has none. Skip it when
+     the line has the rule already. Then run the project `apply` and `list`.
+     `migrate` imports the rules that learn wrote before (deny and ask rules of
+     `~/.claude/settings.json`, `devkit-guard-*` hooks, dated lines of `~/.claude/CLAUDE.md`)
+     that `global.md` does not have yet, and changes no Claude file. It is safe to repeat (a
+     second run adds nothing), so run it on every Claude learn run: a Kiro CLI run can make
+     `global.md` first, and the old Claude rules must still reach it. `apply` writes the files
+     of the other installed harnesses (Kiro CLI: atomically, with a backup
+     `<file>.bak-<YYYYMMDD>` next to the file) and never writes a Claude Code file. For Claude
+     Code it prints a `claude plan`: per file the rules or lines that it adds, then the exact `old_string` and `new_string` for one Edit tool call (or
+     the `content` for one Write tool call when the file is new, and `chmod +x` for a new
+     guard script). Make each planned change with exactly that tool and text (read the file
+     first), so Claude Code's own deny rules apply as for any other edit. Then run the same
+     `apply` again: it must print no `claude plan`. The plan adds or makes stricter only and
+     keeps every other rule and key. `apply` stops with exit 1 and no change if a file is not
+     valid JSON or has a form that it does not understand. It prints the harnesses
+     (`harnesses: ...`) and each rule that Kiro CLI cannot express ("no Kiro form"); report
+     these. If a deny rule blocks a planned edit, do not go around it with another write path:
+     use the last item of **Limits** and report the rules of the plan.
+     At the end of this job, run `R migrate --harness claude`, then `R apply --harness
+     all-installed --current claude --scope global` (and `--scope project --project "<cwd>"`
+     when the project has a store folder) once more and make its `claude plan`, also when this
+     run added no rule: a learn or setup run in Kiro CLI leaves its Claude Code changes as a plan for Claude Code.
+   - **Deny rule.** Global (`~/.claude/settings.json`): `add --scope global --kind deny`, then
+     `apply --scope global` and make the plan. Syntax: https://code.claude.com/docs/en/permissions
+     Project (`<cwd>/.claude/settings.local.json`; Claude Code reads it; the global gitignore
+     ignores it; never `.claude/settings.json`): add the rule to `project.md` (see above), then
+     `apply --scope project` and make the plan. Setup protects this file with the deny rule
+     `Edit(/.claude/settings.local.json)` (an `Edit` rule covers Write too), so the planned
+     edit is blocked when that rule (or a broader `Edit` or `Read` deny rule) is in force; the
+     files of the other harnesses are still written. Then use the last item of **Limits**: add
+     the medium rule line and report the rules of the plan for the user to add. Never write a
+     `Write(...)`, `Glob(...)` or `Grep(...)` rule: they never match. If the apply command is
+     blocked, do not go around it with another write path: use the last item of **Limits**.
    - **Codex rule.** Append to `~/.codex/rules/devkit.rules` (create it if necessary):
 
      ```starlark
@@ -270,15 +323,30 @@ If it prints nothing, report "no new unhappy records" and stop this job.
 
      Prove it: `codex execpolicy check --rules ~/.codex/rules/devkit.rules <command tokens>` must
      show `forbidden`. Syntax: https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md
-   - **Hook.** Write a small script `~/.claude/hooks/devkit-guard-<slug>.sh` that reads the tool
-     input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2 to block;
-     it exits 0 in all other cases. Add it to `hooks.PreToolUse` in `~/.claude/settings.json` with a
-     `matcher` for the tool name (same backup and script edit as for a deny rule). Prove it: send one
-     sample input that must be blocked (exit 2) and one that must pass (exit 0).
-     Docs: https://code.claude.com/docs/en/hooks
+   - **Hook.** Write a small script `~/.devkit/rules/guards/devkit-guard-<slug>.sh` that reads
+     the tool input JSON on stdin, writes the reason (with date and cause) to stderr and exits 2
+     to block; it exits 0 in all other cases. Then run `R add --scope global --kind guard --match
+     '<tool name>' --script devkit-guard-<slug>.sh --date YYYY-MM-DD --cause '<cause>'` and `R
+     apply --harness all-installed --current claude --scope global`. Its `claude plan` creates
+     the script in `~/.claude/hooks/` (Write tool, then `chmod +x`) and adds it to
+     `hooks.PreToolUse` in `~/.claude/settings.json` with a `matcher` for the tool name
+     (Edit tool); make both changes. Kiro CLI, when installed, gets the script from the same
+     command and runs it through a runner that gives it the same tool names. Prove it: send one sample input to
+     `~/.claude/hooks/devkit-guard-<slug>.sh` that must be blocked (exit 2) and one that must
+     pass (exit 0). Docs: https://code.claude.com/docs/en/hooks
    - **Rule line.** Use the style of the target file. Keep it to one line where possible: what to do,
      then the incident date and the cause in brackets. Example for `~/.claude/CLAUDE.md`:
      `23. **Force push.** Never force-push a shared branch. (2026-12-07: agent force-pushed main.)`
+     For a global rule, run `R add --scope global --kind line --match '<line without its
+     number>'` and `R apply --harness all-installed --current claude --scope global`: its
+     `claude plan` adds the line to `~/.claude/CLAUDE.md` with the next number (or as a bullet,
+     in the style of the file); make that edit. To merge into an existing global line (for
+     example, to make it stricter), give the line the same new text with the Edit tool in
+     every file that has it: `~/.devkit/rules/global.md` and the rule file of each installed
+     harness (`R harnesses --current claude` prints them): `~/.claude/CLAUDE.md` for Claude
+     Code, the devkit block of `<KIRO_HOME or ~/.kiro>/steering/devkit-rules.md` for Kiro CLI.
+     Then run `R apply --harness all-installed --current claude --scope global`: it must print
+     no change for the line (no `claude plan` for `CLAUDE.md`, no Kiro steering change).
      For a project rule, append the line to `<store>/rules.md`. It is outside the repository: no
      worktree, branch or commit is necessary.
    - **Memory note.** Use the format of the notes that are in the folder: front matter `name`,

@@ -15,7 +15,7 @@ You are an expert plan reviewer specializing in validating implementation plans 
 
 ## Plan Structure Reference
 
-The plan template is defined in `{{devkit_root}}/skills/plan/SKILL.md` (referred to as "plan template" below).
+The plan template is defined in `{{skill_dir:plan}}/SKILL.md` (referred to as "plan template" below).
 
 The plan template defines:
 - Required plan sections (Overview, Context, Development Approach, Implementation Steps, etc.)
@@ -41,7 +41,12 @@ Key rules from the plan template:
 
 ### Step 2: Load Project Context
 
+{{if:claude}}
 1. Read project's `CLAUDE.md` for conventions and patterns
+{{end}}
+{{if:kiro}}
+1. Read the project's `AGENTS.md`, `CLAUDE.md` and `.kiro/steering/*.md` (if present) for conventions and patterns
+{{end}}
 2. Check for existing code patterns the plan should follow
 3. Understand the codebase structure relevant to the plan
 
