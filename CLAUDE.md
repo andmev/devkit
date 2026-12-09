@@ -9,4 +9,7 @@
 - Tests: `python3 -m unittest discover -s tests -t . -v < /dev/null`. Targeted:
   `python3 -m unittest tests.test_<name> -v < /dev/null`.
 - Base branch: `main`. Work in a worktree. The user merges PRs.
+- Each PR that changes `plugins/devkit/` raises `version` in
+  `plugins/devkit/.claude-plugin/plugin.json`. Claude Code caches a plugin by version and
+  does not take a change with the same version. (2026-12-09: 3.0.0 cache kept the old hook.)
 - Plans and specs live in the devkit store, not in this repository.
