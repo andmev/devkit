@@ -3,16 +3,17 @@
   "owner": {
     "name": "andmev"
   },
+  "metadata": {
+    "description": "devkit: a personal layer on top of superpowers."
+  },
+  "allowCrossMarketplaceDependenciesOn": [
+    "anthropic-plugin-directory"
+  ],
   "plugins": [
     {
       "name": "devkit",
       "source": "./plugins/devkit",
-      "description": "Plan with the user, then run the plan alone: Umputun's cycle (cc-thingz, MIT) with Bobuk's discipline and a learning loop"
-    },
-    {
-      "name": "devkit-cloudflare",
-      "source": "./plugins/devkit-cloudflare",
-      "description": "Stack layer for Cloudflare Workers and D1 projects: process skills and a guard hook for risky wrangler commands"
+      "description": "Thin personal layer on top of superpowers: size routing, store outside the repository, Jev unhappy detector, ask-codex, backlog, learn."
     }
   ]
 }

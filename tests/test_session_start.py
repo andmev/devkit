@@ -1,0 +1,107 @@
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from tests import helpers
+from tests.helpers import make_repo, tempdir
+
+SCRIPT = os.path.join(helpers.HOOKS, "session_start.py")
+
+
+class SessionStartTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempdir(self)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(self.home, ".claude"))
+        self.fb = os.path.join(self.tmp, "fb")
+        os.makedirs(self.fb)
+        self.repo = make_repo(self.tmp, remote="git@github.com:Owner/Repo.git")
+        self.store = os.path.join(self.tmp, "dk", "projects", "github.com", "Owner", "Repo")
+
+    def run_hook(self, stdin, copilot=False):
+        env = {k: v for k, v in os.environ.items() if k != "COPILOT_CLI"}
+        env.update(DEVKIT_HOME=os.path.join(self.tmp, "dk"), DEVKIT_FEEDBACK_DIR=self.fb,
+                   HOME=self.home)
+        if copilot:
+            env["COPILOT_CLI"] = "1"
+        p = subprocess.run([sys.executable, SCRIPT], input=stdin, capture_output=True,
+                           text=True, env=env, timeout=20)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr, "")
+        return json.loads(p.stdout)
+
+    def context(self, copilot=False, cwd=None):
+        out = self.run_hook(json.dumps({"cwd": cwd or self.repo}), copilot)
+        if copilot:
+            return out["additionalContext"]
+        return out["hookSpecificOutput"]["additionalContext"]
+
+    def test_claude_output_shape(self):
+        out = self.run_hook(json.dumps({"cwd": self.repo}))
+        self.assertNotIn("additionalContext", out)
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
+
+    def test_copilot_output_shape(self):
+        out = self.run_hook(json.dumps({"cwd": self.repo}), copilot=True)
+        self.assertEqual(list(out), ["additionalContext"])
+        self.assertIn("devkit store: " + self.store, out["additionalContext"])
+
+    def test_rules_md_included(self):
+        os.makedirs(self.store)
+        with open(os.path.join(self.store, "rules.md"), "w") as f:
+            f.write("- rule one.\n")
+        self.assertIn("- rule one.", self.context())
+
+    def test_claude_md_only_in_copilot(self):
+        with open(os.path.join(self.home, ".claude", "CLAUDE.md"), "w") as f:
+            f.write("USERRULE\n")
+        self.assertIn("USERRULE", self.context(copilot=True))
+        self.assertNotIn("USERRULE", self.context())
+
+    def test_claude_md_cap(self):
+        with open(os.path.join(self.home, ".claude", "CLAUDE.md"), "w") as f:
+            f.write("x" * 50000)
+        ctx = self.context(copilot=True)
+        self.assertIn("x" * 40000, ctx)
+        self.assertNotIn("x" * 40001, ctx)
+        self.assertIn("[devkit: cut at 40000 characters]", ctx)
+
+    def test_reminder_line(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-09T10:00:00", "prompt": "p"}) + "\n")
+        self.assertIn("devkit: 1 unhandled unhappy record(s)", self.context())
+
+    def test_bad_record_types_keep_context(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": None, "prompt": "x"}) + "\n")
+        with open(os.path.join(self.fb, "handled.jsonl"), "w") as f:
+            f.write(json.dumps({"id": ["a"]}) + "\n")
+        ctx = self.context()
+        self.assertIn("devkit store: " + self.store, ctx)
+        self.assertIn("superpowers:subagent-driven-development", ctx)
+
+    def test_cut_utf8_line_keeps_context(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "wb") as f:
+            f.write(b'{"ts": "2026-12-09T10:00:00", "prompt": "ok"}\n{"ts": "x", "prompt": "\xd0')
+        ctx = self.context()
+        self.assertIn("superpowers:subagent-driven-development", ctx)
+        self.assertIn("devkit: 1 unhandled unhappy record(s)", ctx)
+
+    def test_no_repo_prints_text_only(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        ctx = self.context(cwd=plain)
+        self.assertIn("superpowers:subagent-driven-development", ctx)
+        self.assertNotIn("devkit store:", ctx)
+        self.assertNotIn("{store}", ctx)
+
+    def test_bad_stdin(self):
+        out = self.run_hook("not json")
+        self.assertIn("hookSpecificOutput", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
