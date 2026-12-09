@@ -1,0 +1,68 @@
+---
+name: ask-codex
+description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
+---
+
+# Ask Codex
+
+Codex reads the project in read-only mode and gives findings. It never changes files. You
+decide what to do with each finding.
+
+## When
+
+- The user asks for it.
+- A risky change: run it on the plan before the user approves the plan.
+- You are stuck: 4 or more failed attempts at the same bug.
+
+Codex is slow (2 to 5 minutes). Do not use it for a small change.
+
+## Limit: 2 rounds
+
+One round = one Codex run and your fixes. Do at most 2 rounds for one change. After round
+2, stop. Put the open findings into the final report or record them with `devkit:backlog`.
+Do not start round 3, also if Codex finds new things.
+
+## Run
+
+1. Get the store path from the line `devkit store: <path>` of your session context. If there
+   is no store, use the scratchpad folder for the output file.
+2. Write the brief (template below).
+3. Run in the background with the Bash tool (`run_in_background: true`):
+
+```bash
+codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
+```
+
+4. Wait for the completion notice. Do not poll with sleep.
+5. Read the `-o` file. It holds the last message of Codex.
+
+If `codex` is not on PATH or the run fails, say so and continue without it.
+
+## Brief template
+
+```text
+You review <a plan | a diff | a bug> in <repo root>. Read-only: do not change files.
+
+Target: <plan file path | `git diff <base>...HEAD` | bug: symptom, what was tried>.
+Goal of the change: <one or two sentences>.
+
+Threat model: personal local tool, one user. No concurrent writers. No attacker in the
+user's home folder. Do not report races between two writers, symlink attacks in the home
+folder, or unusual file encodings that no person writes.
+
+Severity:
+- CRITICAL: normal use breaks, data is lost, or a protection is silently removed.
+- MAJOR: a real case that a normal user meets gives a wrong result.
+- MINOR: everything else.
+
+Reply: one line per finding: SEVERITY: file:line - problem - the case that shows it.
+At most 10 findings, most severe first. If nothing is CRITICAL or MAJOR, say so.
+```
+
+## After the run
+
+1. Check each CRITICAL and MAJOR finding against the code yourself. Codex can be wrong.
+2. Fix the real ones (with a test first when it is code).
+3. Report to the user in short: per finding one line: real or not, fixed or open.
+4. Round 2 only if round 1 had a real CRITICAL or MAJOR finding.
