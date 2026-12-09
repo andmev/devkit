@@ -37,7 +37,10 @@ def build_context(cwd: str, harness: str, home: str) -> str:
         if user.strip():
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
-    n = lib.unhandled_count(lib.feedback_dir())
+    try:  # a bad feedback file must not remove the rest of the context
+        n = lib.unhandled_count(lib.feedback_dir())
+    except Exception:
+        n = 0
     if n:
         parts.append("devkit: %d unhandled unhappy record(s) in %s. Before other work, run "
                      "the devkit learn skill." % (n, os.path.join(lib.feedback_dir(),

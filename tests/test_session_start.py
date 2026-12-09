@@ -74,6 +74,22 @@ class SessionStartTest(unittest.TestCase):
             f.write(json.dumps({"ts": "2026-12-09T10:00:00", "prompt": "p"}) + "\n")
         self.assertIn("devkit: 1 unhandled unhappy record(s)", self.context())
 
+    def test_bad_record_types_keep_context(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": None, "prompt": "x"}) + "\n")
+        with open(os.path.join(self.fb, "handled.jsonl"), "w") as f:
+            f.write(json.dumps({"id": ["a"]}) + "\n")
+        ctx = self.context()
+        self.assertIn("devkit store: " + self.store, ctx)
+        self.assertIn("superpowers:subagent-driven-development", ctx)
+
+    def test_cut_utf8_line_keeps_context(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "wb") as f:
+            f.write(b'{"ts": "2026-12-09T10:00:00", "prompt": "ok"}\n{"ts": "x", "prompt": "\xd0')
+        ctx = self.context()
+        self.assertIn("superpowers:subagent-driven-development", ctx)
+        self.assertIn("devkit: 1 unhandled unhappy record(s)", ctx)
+
     def test_no_repo_prints_text_only(self):
         plain = os.path.join(self.tmp, "plain")
         os.makedirs(plain)

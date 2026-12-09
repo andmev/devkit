@@ -63,8 +63,12 @@ If it prints nothing, say "no new unhappy records" and stop.
      - Wrong only in this project: `<store>/rules.md` (`<store>` from the line
        `devkit store: <path>` of the session context). Append a `- ` line. Create the file
        with the heading `# Project rules` if it does not exist.
-   - **Memory note.** Folder `~/.claude/projects/<project slug>/memory/` (the slug is the
-     project path with `/` replaced by `-`). One file `<name>.md`:
+   - **Memory note.** Folder `~/.claude/projects/<slug>/memory/`. Claude Code keeps memory
+     under the main checkout, also when you work in a worktree. Get the main checkout:
+     `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`. The slug is that
+     path with `/` and `.` changed to `-`. Check that `~/.claude/projects/<slug>/` exists;
+     if not, list `~/.claude/projects/` and use the folder that matches the main checkout.
+     One file `<name>.md`:
 
      ```markdown
      ---

@@ -177,13 +177,14 @@ def feedback_dir() -> str:
 
 def record_id(r: dict) -> str:
     """Same id as the learn skill: <ts>-<first 12 hex chars of sha256(prompt)>."""
-    return r.get("ts", "") + "-" + hashlib.sha256(r.get("prompt", "").encode()).hexdigest()[:12]
+    ts, prompt = str(r.get("ts") or ""), str(r.get("prompt") or "")
+    return ts + "-" + hashlib.sha256(prompt.encode()).hexdigest()[:12]
 
 
 def _records(path: str) -> list:
     out = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     r = json.loads(line)
@@ -197,6 +198,6 @@ def _records(path: str) -> list:
 
 
 def unhandled_count(folder: str) -> int:
-    done = {r.get("id") for r in _records(os.path.join(folder, "handled.jsonl"))}
+    done = {str(r.get("id")) for r in _records(os.path.join(folder, "handled.jsonl"))}
     return sum(1 for r in _records(os.path.join(folder, "unhappy.jsonl"))
                if record_id(r) not in done)

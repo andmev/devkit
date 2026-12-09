@@ -21,6 +21,13 @@ class SkillsTest(unittest.TestCase):
                 self.assertRegex(front, r"(?m)^description: \S")
                 self.assertLessEqual(len(text.splitlines()), 150)
 
+    def test_learn_memory_folder_uses_main_checkout(self):
+        # Claude Code keeps memory under the main checkout, also in a worktree.
+        with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("--git-common-dir", text)
+        self.assertNotIn("replaced by `-`)", text)
+
 
 if __name__ == "__main__":
     unittest.main()
