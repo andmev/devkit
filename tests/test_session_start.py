@@ -97,6 +97,18 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("superpowers:subagent-driven-development", ctx)
         self.assertNotIn("devkit store:", ctx)
         self.assertNotIn("{store}", ctx)
+        self.assertNotIn("## Store", ctx)
+        self.assertNotIn("record it with", ctx)
+
+    def test_harness_error_still_prints_json(self):
+        import io
+        from unittest import mock
+        import session_start
+        out = io.StringIO()
+        with mock.patch.object(session_start.lib, "harness", side_effect=RuntimeError), \
+                mock.patch("sys.stdin", io.StringIO("{}")), mock.patch("sys.stdout", out):
+            session_start.main()
+        self.assertIn("hookSpecificOutput", json.loads(out.getvalue()))
 
     def test_bad_stdin(self):
         out = self.run_hook("not json")
