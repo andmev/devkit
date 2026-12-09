@@ -1,0 +1,19 @@
+{
+  "name": "devkit",
+  "owner": {
+    "name": "andmev"
+  },
+  "metadata": {
+    "description": "devkit: a personal layer on top of superpowers."
+  },
+  "allowCrossMarketplaceDependenciesOn": [
+    "anthropic-plugin-directory"
+  ],
+  "plugins": [
+    {
+      "name": "devkit",
+      "source": "./plugins/devkit",
+      "description": "Thin personal layer on top of superpowers: size routing, store outside the repository, Jev unhappy detector, ask-codex, backlog, learn."
+    }
+  ]
+}

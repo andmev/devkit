@@ -1,0 +1,11 @@
+{
+  "name": "devkit",
+  "version": "3.0.0",
+  "description": "Thin personal layer on top of superpowers for Claude Code and Copilot CLI.",
+  "author": { "name": "andmev" },
+  "repository": "https://github.com/andmev/devkit",
+  "license": "MIT",
+  "dependencies": [
+    { "name": "superpowers", "marketplace": "anthropic-plugin-directory" }
+  ]
+}
