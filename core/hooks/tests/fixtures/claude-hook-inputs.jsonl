@@ -1,6 +1,0 @@
-{"session_id":"sess-claude-1","hook_event_name":"SessionStart","source":"startup","cwd":"__CWD__"}
-{"session_id":"sess-claude-1","hook_event_name":"UserPromptSubmit","cwd":"__CWD__","prompt":"Please rename the helper function in utils.py"}
-{"session_id":"sess-claude-1","hook_event_name":"UserPromptSubmit","cwd":"__CWD__","prompt":"/devkit:plan add a feature"}
-{"session_id":"sess-claude-1","hook_event_name":"UserPromptSubmit","cwd":"__CWD__","prompt":"ok"}
-{"session_id":"sess-claude-1","hook_event_name":"PreToolUse","cwd":"__CWD__","tool_name":"Agent","tool_input":{"description":"Search the code","prompt":"Find all uses of foo","subagent_type":"Explore"}}
-{"session_id":"sess-claude-1","hook_event_name":"PreToolUse","cwd":"__CWD__","tool_name":"Bash","tool_input":{"command":"ls"}}

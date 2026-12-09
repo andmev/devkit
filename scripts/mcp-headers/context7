@@ -1,3 +1,0 @@
-#!/bin/sh
-# MCP headers helper for Context7 (Claude Code `headersHelper`, Codex `http_headers_helper`) (no arguments, so the config value is a plain path).
-exec "$(cd "$(dirname "$0")/.." && pwd)/keychain-header" dev-kit-context7 Authorization

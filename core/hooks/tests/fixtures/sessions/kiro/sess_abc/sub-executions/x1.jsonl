@@ -1,3 +1,0 @@
-{"id":"a","timestamp":"2026-01-01T10:00:10.000Z","payload":{"type":"user","content":"sub prompt"}}
-{"id":"b","timestamp":"2026-01-01T10:00:11.000Z","payload":{"type":"tool_call","toolCallId":"t9","toolName":"fs_read","args":{"path":"a.py"}}}
-{"id":"c","timestamp":"2026-01-01T10:00:12.000Z","payload":{"type":"usage_summary","promptTurnSummaries":[{"unit":"credit","usage":0.1,"usedTools":["fs_read"]}]}}

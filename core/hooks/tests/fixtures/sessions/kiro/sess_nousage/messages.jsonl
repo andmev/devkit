@@ -1,2 +1,0 @@
-{"id":"a","timestamp":"2026-01-01T11:00:00.000Z","payload":{"type":"user","content":"no usage prompt"}}
-{"id":"b","timestamp":"2026-01-01T11:00:01.000Z","payload":{"type":"assistant","content":"x"}}

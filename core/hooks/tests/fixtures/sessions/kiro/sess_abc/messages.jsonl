@@ -1,8 +1,0 @@
-{"id":"a","timestamp":"2026-01-01T10:00:00.000Z","payload":{"type":"session_start"}}
-{"id":"b","timestamp":"2026-01-01T10:00:01.000Z","payload":{"type":"user","content":"kiro prompt","documents":[],"images":[]}}
-{"id":"c","timestamp":"2026-01-01T10:00:02.000Z","payload":{"type":"tool_call","toolCallId":"t1","toolName":"execute_bash","args":{"command":"echo hi"}}}
-{"id":"d","timestamp":"2026-01-01T10:00:03.000Z","payload":{"type":"tool_result","toolCallId":"t1","content":"hi","success":true}}
-{"id":"e","timestamp":"2026-01-01T10:00:04.000Z","payload":{"type":"assistant","content":"answer"}}
-{"id":"f","timestamp":"2026-01-01T10:00:05.000Z","payload":{"type":"usage_summary","promptTurnSummaries":[{"unit":"credit","usage":0.25,"usedTools":["execute_bash"]}]}}
-{"id":"g","timestamp":"2026-01-01T10:01:00.000Z","payload":{"type":"user","content":"second kiro prompt"}}
-{"id":"h","timestamp":"2026-01-01T10:01:05.000Z","payload":{"type":"usage_summary","promptTurnSummaries":[{"unit":"credit","usage":0.5,"usedTools":[]}]}}

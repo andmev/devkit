@@ -1,8 +1,0 @@
-{
-  "name": "devkit-cloudflare",
-  "description": "Stack layer of devkit for Cloudflare Workers and D1 projects: process skills and a guard hook for risky wrangler commands.",
-  "version": "0.2.0",
-  "author": { "name": "andmev" },
-  "repository": "https://github.com/andmev/devkit",
-  "license": "MIT"
-}

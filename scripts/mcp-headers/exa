@@ -1,4 +1,0 @@
-#!/bin/sh
-# MCP headers helper for Exa (Claude Code `headersHelper`, Codex `http_headers_helper`).
-# Prints {"x-api-key": "<key>"} from Keychain item "exa-api-key". No arguments.
-exec "$(cd "$(dirname "$0")/.." && pwd)/keychain-header" exa-api-key x-api-key
