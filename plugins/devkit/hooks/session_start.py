@@ -25,8 +25,14 @@ def build_context(cwd: str, harness: str, home: str) -> str:
     lines = _read(TEXT).splitlines()
     if store:
         text = "\n".join(lines).replace("{store}", store)
-    else:
-        text = "\n".join(l for l in lines if "{store}" not in l)
+    else:  # no store: drop the whole "## Store" section, not only its lines
+        keep, skip = [], False
+        for line in lines:
+            if line.startswith("## "):
+                skip = line.strip() == "## Store"
+            if not skip:
+                keep.append(line)
+        text = "\n".join(keep)
     parts = [text.strip()]
     rules = _read(os.path.join(store, "rules.md")) if store else ""
     if rules.strip():
@@ -49,8 +55,9 @@ def build_context(cwd: str, harness: str, home: str) -> str:
 
 
 def main() -> None:
-    h = lib.harness()
+    h = "claude"
     try:
+        h = lib.harness()
         cwd = lib.read_event().get("cwd") or os.getcwd()
         text = build_context(str(cwd), h, os.path.expanduser("~"))
     except Exception:
