@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart hook: give the agent the devkit text, the project rules, the user rules
-(Copilot CLI only) and a learn reminder. Prints one JSON object. Always exits 0."""
+(Copilot CLI only) and a learn reminder (only the reminder on a Claude Code resume or fork,
+which keeps its old context). Prints one JSON object. Always exits 0."""
 import json
 import os
 import sys
@@ -43,23 +44,28 @@ def build_context(cwd: str, harness: str, home: str) -> str:
         if user.strip():
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
+    return "\n\n".join(parts + [learn_reminder()]).strip()
+
+
+def learn_reminder() -> str:
     try:  # a bad feedback file must not remove the rest of the context
         n = lib.unhandled_count(lib.feedback_dir())
     except Exception:
         n = 0
-    if n:
-        parts.append("devkit: %d unhandled unhappy record(s) in %s. Before other work, run "
-                     "the devkit learn skill." % (n, os.path.join(lib.feedback_dir(),
-                                                                 "unhappy.jsonl")))
-    return "\n\n".join(parts)
+    return ("devkit: %d unhandled unhappy record(s) in %s. Before other work, run the devkit "
+            "learn skill." % (n, os.path.join(lib.feedback_dir(), "unhappy.jsonl"))) if n else ""
 
 
 def main() -> None:
     h = "claude"
     try:
         h = lib.harness()
-        cwd = lib.read_event().get("cwd") or os.getcwd()
-        text = build_context(str(cwd), h, os.path.expanduser("~"))
+        event = lib.read_event()
+        cwd = str(event.get("cwd") or os.getcwd())
+        if h == "claude" and event.get("source") in ("resume", "fork"):  # old context stays
+            text = learn_reminder()
+        else:
+            text = build_context(cwd, h, os.path.expanduser("~"))
     except Exception:
         text = ""
     sys.stdout.write(json.dumps(lib.context_json(text, h)))

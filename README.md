@@ -9,7 +9,9 @@ execute, review). devkit adds only:
   plans, backlog and project rules;
 - model and concurrency rules for subagents;
 - a Jev hook that records when the user is unhappy, and the `learn` skill that turns these
-  records into rules;
+  records into rules. In Claude Code the hook also tells the agent to run `learn` in the
+  same turn (Copilot CLI drops the output of this hook, so there the reminder comes at the
+  next session start);
 - the skills `ask-codex` and `backlog`.
 
 Supported: Claude Code and Copilot CLI (terminal) only. No VS Code, Kiro or OpenCode.
@@ -42,7 +44,8 @@ Claude Code installs `superpowers` by itself (it is a declared dependency). Chec
 claude plugin list    # devkit@devkit and superpowers@... both "enabled", scope user
 ```
 
-Start a **new** session after the install. A resumed session keeps its old context.
+Start a **new** session after the install. A resumed session keeps its old context; on a
+resume or fork, devkit adds only the `learn` reminder.
 
 ## 3. Install in Copilot CLI
 

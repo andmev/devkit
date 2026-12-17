@@ -69,6 +69,34 @@ class SessionStartTest(unittest.TestCase):
         self.assertNotIn("x" * 40001, ctx)
         self.assertIn("[devkit: cut at 40000 characters]", ctx)
 
+    def write_record(self):
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"ts": "2026-12-17T09:47:20", "prompt": "why a patch"}) + "\n")
+
+    def resume_context(self, source, copilot=False):
+        out = self.run_hook(json.dumps({"cwd": self.repo, "source": source}), copilot)
+        return out["additionalContext"] if copilot else out["hookSpecificOutput"]["additionalContext"]
+
+    def test_resume_gives_reminder_only(self):
+        self.write_record()
+        for source in ("resume", "fork"):
+            with self.subTest(source=source):
+                text = self.resume_context(source)
+                self.assertIn("1 unhandled unhappy record", text)
+                self.assertNotIn("devkit store:", text)
+
+    def test_resume_without_records_is_empty(self):
+        self.assertEqual(self.resume_context("resume"), "")
+
+    def test_copilot_resume_keeps_full_context(self):
+        self.assertIn("devkit store: " + self.store, self.resume_context("resume", copilot=True))
+
+    def test_hooks_json_matches_resume_and_fork(self):
+        with open(os.path.join(helpers.HOOKS, "hooks.json")) as f:
+            [group] = json.load(f)["hooks"]["SessionStart"]
+        self.assertEqual(set(group["matcher"].split("|")),
+                         {"startup", "clear", "compact", "resume", "fork"})
+
     def test_reminder_line(self):
         with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
             f.write(json.dumps({"ts": "2026-12-09T10:00:00", "prompt": "p"}) + "\n")

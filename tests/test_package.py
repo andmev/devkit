@@ -15,7 +15,8 @@ JSON_FILES = (
 )
 # Spec: "about 300 lines" of hook code. Counted without blank and comment lines; the Jev
 # question text and the redaction patterns are data, so the limit has a small margin.
-MAX_HOOK_LINES = 350
+# 2026-12-17: 350 -> 360 for the in-turn learn notice and the resume reminder (346 -> 354).
+MAX_HOOK_LINES = 360
 
 
 def load(path):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """UserPromptSubmit hook: ask TypeSafe Jev if the user is unhappy with the agent and how
-strongly. When unhappy, append a record to <feedback>/unhappy.jsonl for the learn skill.
-Prints nothing. Always exits 0.
+strongly. When unhappy, append a record to <feedback>/unhappy.jsonl and (Claude Code) tell
+the agent to run the learn skill in this turn. Always exits 0.
 
 Source: andmev/devkit core/hooks/jev_prompt.py @ 226c5b0 (v2). Cut only: removed the
 route question, the per-project Jev switch, the per-harness log folders and the reminder
@@ -122,6 +122,9 @@ def with_deadline(fn, seconds: float):
     raise box.get("error") or TimeoutError("Jev took more than %.1f s" % seconds)
 
 
+NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now, then answer."
+
+
 def log_unhappy(event: dict, clean: str, answers: dict, harness: str) -> None:
     p = float(answers["unhappy"]["noul"])
     if p < THRESHOLD:
@@ -135,6 +138,9 @@ def log_unhappy(event: dict, clean: str, answers: dict, harness: str) -> None:
             "p": round(p, 3), "prompt": clean, "strength": strength,
             "strength_score": score, "harness": harness,
         }, ensure_ascii=False) + "\n")
+    if harness == "claude":  # Copilot CLI drops the output of this hook
+        print(json.dumps(lib.context_json(NOTICE % (strength or "medium"), harness,
+                                          "UserPromptSubmit")))
 
 
 def handle(event: dict) -> None:

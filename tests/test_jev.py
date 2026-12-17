@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -26,6 +27,9 @@ class JevTest(unittest.TestCase):
         k = mock.patch.object(jev, "api_key", return_value="k" * 30)
         k.start()
         self.addCleanup(k.stop)
+        o = mock.patch("sys.stdout", io.StringIO())
+        o.start()
+        self.addCleanup(o.stop)
 
     def records(self):
         path = os.path.join(self.fb, "unhappy.jsonl")
@@ -75,6 +79,30 @@ class JevTest(unittest.TestCase):
                 mock.patch.object(jev, "ask_jev", return_value=UNHAPPY):
             jev.handle({"prompt": "wrong", "cwd": "/x"})
         self.assertEqual(self.records()[0]["harness"], "copilot")
+
+    def run_handle(self, answers, copilot=False):
+        env = {"COPILOT_CLI": "1"} if copilot else {}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(jev, "ask_jev", return_value=answers), \
+                mock.patch("sys.stdout", out):
+            jev.handle({"prompt": "wrong again", "cwd": "/x"})
+        return out.getvalue()
+
+    def test_unhappy_tells_agent_now(self):
+        out = json.loads(self.run_handle(UNHAPPY))
+        hso = out["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "UserPromptSubmit")
+        self.assertIn("learn", hso["additionalContext"])
+        self.assertIn("medium", hso["additionalContext"])
+        self.assertNotIn("additionalContext", out)
+
+    def test_happy_prints_nothing(self):
+        self.assertEqual(self.run_handle({"unhappy": {"noul": 0.5}}), "")
+
+    def test_copilot_prints_nothing(self):
+        # Copilot CLI drops the output of command userPromptSubmitted hooks.
+        self.assertEqual(self.run_handle(UNHAPPY, copilot=True), "")
+        self.assertEqual(len(self.records()), 1)
 
     def test_bad_stdin(self):
         env = dict(os.environ, TYPESAFE_API_KEY="")
