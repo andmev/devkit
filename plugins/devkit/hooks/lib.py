@@ -31,11 +31,11 @@ def harness() -> str:
     return "copilot" if os.environ.get("COPILOT_CLI") else "claude"
 
 
-def context_json(text: str, harness: str) -> dict:
-    """SessionStart output. Claude Code reads both forms without dedupe, so print one."""
+def context_json(text: str, harness: str, event: str = "SessionStart") -> dict:
+    """Hook output. Claude Code reads both forms without dedupe, so print one."""
     if harness == "copilot":
         return {"additionalContext": text}
-    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
 # ---- Secret redaction (v2, unchanged) ------------------------------------
