@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
+import rexctx  # noqa: E402
 
 CAP = 40000
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devkit-context.md")
@@ -44,7 +45,7 @@ def build_context(cwd: str, harness: str, home: str) -> str:
         if user.strip():
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
-    return "\n\n".join(parts + [learn_reminder()]).strip()
+    return "\n\n".join(parts + [rexctx.rex_context(os.environ), learn_reminder()]).strip()
 
 
 def learn_reminder() -> str:

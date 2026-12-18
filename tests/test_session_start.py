@@ -21,7 +21,7 @@ class SessionStartTest(unittest.TestCase):
         self.store = os.path.join(self.tmp, "dk", "projects", "github.com", "Owner", "Repo")
 
     def run_hook(self, stdin, copilot=False):
-        env = {k: v for k, v in os.environ.items() if k != "COPILOT_CLI"}
+        env = {k: v for k, v in os.environ.items() if k not in ("COPILOT_CLI", "REX_BLOCK")}
         env.update(DEVKIT_HOME=os.path.join(self.tmp, "dk"), DEVKIT_FEEDBACK_DIR=self.fb,
                    HOME=self.home)
         if copilot:
@@ -43,6 +43,9 @@ class SessionStartTest(unittest.TestCase):
         self.assertNotIn("additionalContext", out)
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
+
+    def test_rex_block_only_with_rex_block_env(self):
+        self.assertNotIn("## Rex", self.context())
 
     def test_copilot_output_shape(self):
         out = self.run_hook(json.dumps({"cwd": self.repo}), copilot=True)
