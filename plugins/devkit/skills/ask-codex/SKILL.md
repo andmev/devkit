@@ -37,6 +37,19 @@ codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
 4. Wait for the completion notice. Do not poll with sleep.
 5. Read the `-o` file. It holds the last message of Codex.
 
+In Rex (`REX_BLOCK` is set): load `devkit:rex`, then run step 3 as a tab instead of a
+background Bash job, and wait for it in step 4 with `rex wait`:
+
+```bash
+rex run -c "<repo root>" --label codex-<topic> --keep-open --focus=false --json -- \
+  codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
+rex wait <block> --for 300s --json
+```
+
+A wait timeout is not a failure: wait again. If the tab closed early and the `-o` file is
+missing, say so and do not re-run silently. Without Rex, use the background Bash run above.
+
 If `codex` is not on PATH or the run fails, say so and continue without it.
 
 ## Brief template
