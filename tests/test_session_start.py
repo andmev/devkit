@@ -67,6 +67,9 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("codex-<topic>", ctx)
         self.assertNotIn("## Rex location", ctx)
         self.assertNotIn("agent-<task>", ctx)
+        script = os.path.join(helpers.ROOT, "plugins", "devkit", "bin", "devkit-rex-run")
+        self.assertIn(script, ctx)
+        self.assertNotIn("{rex_run}", ctx)
 
     def test_no_rex_section_without_rex_command(self):
         out = self.run_hook(json.dumps({"cwd": self.repo}), rex_block="block:test",

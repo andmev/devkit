@@ -28,9 +28,11 @@ class SkillsTest(unittest.TestCase):
     def test_ask_codex_has_rex_branch(self):
         with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
-        for needle in ("rex window new codex-<topic>", "--keep-open", "--focus=false",
+        for needle in ('rex split -b "$REX_BLOCK" --split=below --ratio 30', "devkit-rex-run",
+                       "rex block close <block>", "rex window new codex-<topic>",
+                       "--keep-open", "--focus=false",
                        "rex wait <block> --json", "run_in_background",
-                       "rex window close <window_id>", '"$(cat "<brief file>")"', "rex window ls"):
+                       "rex window close <window_id>", '"$(cat "<brief file>")"', "rex block ls"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 

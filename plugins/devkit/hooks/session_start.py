@@ -13,6 +13,7 @@ import rexctx  # noqa: E402
 
 CAP = 40000
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devkit-context.md")
+REX_RUN = os.path.normpath(os.path.join(TEXT, "..", "..", "bin", "devkit-rex-run"))
 
 
 def _read(path: str) -> str:
@@ -35,7 +36,7 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
             skip = line.strip() in drop
         if not skip:
             keep.append(line)
-    text = "\n".join(keep).replace("{store}", store)
+    text = "\n".join(keep).replace("{store}", store).replace("{rex_run}", REX_RUN)
     parts = [text.strip()]
     rules = _read(os.path.join(store, "rules.md")) if store else ""
     if rules.strip():

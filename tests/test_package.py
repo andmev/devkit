@@ -16,8 +16,9 @@ JSON_FILES = (
 # Spec: "about 300 lines" of hook code. Counted without blank and comment lines; the Jev
 # question text and the redaction patterns are data, so the limit has a small margin.
 # 2026-12-17: 350 -> 360 for the in-turn learn notice and the resume reminder (346 -> 354).
-# 2026-12-18: 360 -> 380 for the Rex location block of Copilot CLI (rexctx.py, 354 -> 378).
-MAX_HOOK_LINES = 380
+# 2026-12-18: 360 -> 385 for the Rex location block of Copilot CLI (rexctx.py) and the Rex
+# section filter and devkit-rex-run path in session_start.py (354 -> 381).
+MAX_HOOK_LINES = 385
 
 
 def load(path):

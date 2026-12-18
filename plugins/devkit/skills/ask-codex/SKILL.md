@@ -41,22 +41,28 @@ codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
 
 ### In Rex
 
-When `REX_BLOCK` is set, run Codex in a visible tab, so the user can watch it. Replace
-step 3 with these two commands:
+When `REX_BLOCK` is set, run Codex in a split pane below yours, so the user watches it next
+to the chat. Replace step 3 with these two commands (`devkit-rex-run` is the full path from
+the `## Rex` section of your session context):
 
 ```bash
-rex window new codex-<topic> -c "<repo root>" --keep-open --focus=false --json -- \
+rex split -b "$REX_BLOCK" --split=below --ratio 30 --focus=false --keep-open \
+  --label codex-<topic> --json -- devkit-rex-run codex "Codex review" -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
   -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
 rex wait <block> --json    # Bash tool, run_in_background: true
 ```
 
-- Save `.window_id` and `.block_ids[0]` from the first command. Run the first command in
-  the foreground: it returns at once.
+- Save `.block_ids[0]` (the new pane) from the first command. Run it in the foreground:
+  it returns at once.
+- If a split of yours is still open, use a tab instead: `rex window new codex-<topic>
+  -c "<repo root>" --keep-open --focus=false --json -- <same command>`; save `.window_id`
+  and `.block_ids[0]`.
 - `rex wait` ends when Codex ends and exits with its status. Steps 4 and 5 stay the same.
-- After you read the `-o` file, close the tab: `rex window close <window_id>`. If the run
-  failed, keep the tab open for the user and say so.
-- If `rex window new` fails or times out, first look for the tab (`rex window ls`): it may
+- After you read the `-o` file, close the pane: `rex block close <block>` (or
+  `rex window close <window_id>` for a tab). If the run failed, keep it open for the user
+  and say so.
+- If the first command fails or times out, first look for the pane (`rex block ls`): it may
   have started. Only if there is none, use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it.
