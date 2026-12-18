@@ -37,18 +37,24 @@ codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
 4. Wait for the completion notice. Do not poll with sleep.
 5. Read the `-o` file. It holds the last message of Codex.
 
-In Rex (`REX_BLOCK` is set): load `devkit:rex`, then run step 3 as a tab instead of a
-background Bash job, and wait for it in step 4 with `rex wait`:
+### In Rex
+
+When `REX_BLOCK` is set, run Codex in a visible tab, so the user can watch it. Replace
+step 3 with these two commands:
 
 ```bash
-rex run -c "<repo root>" --label codex-<topic> --keep-open --focus=false --json -- \
+rex window new codex-<topic> -c "<repo root>" --keep-open --focus=false --json -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
   -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
-rex wait <block> --for 100s --json
+rex wait <block> --json    # Bash tool, run_in_background: true
 ```
 
-A wait timeout is not a failure: wait again (keep each wait under your Bash tool timeout). If the tab closed early and the `-o` file is
-missing, say so and do not re-run silently. Without Rex, use the background Bash run above.
+- Save `.window_id` and `.block_ids[0]` from the first command. Run the first command in
+  the foreground: it returns at once.
+- `rex wait` ends when Codex ends and exits with its status. Steps 4 and 5 stay the same.
+- After you read the `-o` file, close the tab: `rex window close <window_id>`. If the run
+  failed, keep the tab open for the user and say so.
+- If `rex window new` fails (Rex is down), use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it.
 
