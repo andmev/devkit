@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SessionStart hook: give the agent the devkit text, the project rules, the user rules
-(Copilot CLI only), the Rex location (Copilot CLI in Rex only) and a learn reminder (only the reminder on a Claude Code resume or fork,
+(Copilot CLI only), the Rex location (Copilot CLI in Rex only), Jev and issue-inbox notes
+and a learn reminder (only the reminder on a Claude Code resume or fork,
 which keeps its old context). Prints one JSON object. Always exits 0."""
 import json
 import os
@@ -47,7 +48,30 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
         if user.strip():
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
-    return "\n\n".join(parts + [rexctx.rex_context(env, harness), learn_reminder()]).strip()
+    return "\n\n".join(parts + [rexctx.rex_context(env, harness), jev_status(),
+                                inbox_reminder(store), learn_reminder()]).strip()
+
+
+def jev_status() -> str:
+    try:
+        with open(os.path.join(lib.feedback_dir(), "jev-status.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        if st.get("state") == "no_key":
+            return ("devkit: Jev is off on this machine: no TypeSafe API key (README, Jev key). "
+                    "Tell the user.")
+        if st.get("state") == "error" and int(st.get("fails", 0)) >= 3:
+            return "devkit: Jev failed on the last %d prompts (%s). Tell the user." % (
+                int(st["fails"]), st.get("error", ""))
+    except Exception:
+        pass
+    return ""
+
+
+def inbox_reminder(store: str) -> str:
+    path = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
+    n = sum(1 for line in _read(path).splitlines() if line.strip()) if path else 0
+    return ("devkit: %d problem(s) that the user reported wait in %s. Sort them with the "
+            "devkit:backlog skill (inbox)." % (n, path)) if n else ""
 
 
 def learn_reminder() -> str:

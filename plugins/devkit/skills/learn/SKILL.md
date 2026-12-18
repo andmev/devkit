@@ -5,15 +5,17 @@ description: Turn the user's recorded frustration (~/.claude/feedback/unhappy.js
 
 # Learn
 
-The devkit Jev hook writes a record when a prompt shows that the user is unhappy with the
-agent. This skill finds what the agent did wrong and writes one rule, so that it does not
+The devkit Jev hook writes a record when a prompt corrects the agent (the user is unhappy
+with it). Disagreement in a discussion (design feedback) and reports of other problems are
+not recorded here. This skill finds what the agent did wrong and writes one rule, so that it does not
 happen again. It does not ask the user. It acts and reports.
 
 ## Input
 
 - `~/.claude/feedback/unhappy.jsonl`: one JSON object per line: `ts`, `cwd`, `p`, `prompt`
-  (secrets removed), `strength` (`mild` | `medium` | `strong`; missing = `medium`),
-  `harness`.
+  (secrets removed, pasted text replaced by `[pasted text]`), `strength` (`mild` | `medium`
+  | `strong`; missing = `medium`), `harness`; newer records also `kind` (`correction`) and
+  `agent` (the end of what the agent said just before, secrets removed).
 - `~/.claude/feedback/handled.jsonl`: the records that this skill handled.
 
 Print the unhandled records with their id:
@@ -41,7 +43,7 @@ If it prints nothing, say "no new unhappy records" and stop.
 ## Steps
 
 1. **Find the mistake.** For each record, find what the agent did just before the prompt:
-   in this conversation, or (Claude Code) in the transcripts of the project in
+   start from `agent` if it is there, then this conversation, or (Claude Code) in the transcripts of the project in
    `~/.claude/projects/`. Write the cause in one short sentence, in your own words. If the
    record is not about the agent (for example slow CI), the action is `none`. If you
    cannot find the cause, do not guess: write a memory note that says what is unknown.

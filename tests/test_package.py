@@ -18,7 +18,9 @@ JSON_FILES = (
 # 2026-12-17: 350 -> 360 for the in-turn learn notice and the resume reminder (346 -> 354).
 # 2026-12-18: 360 -> 385 for the Rex location block of Copilot CLI (rexctx.py) and the Rex
 # section filter and devkit-rex-run path in session_start.py (354 -> 381).
-MAX_HOOK_LINES = 385
+# 2026-12-18: 385 -> 470 for Jev with context: message kinds (question text is data),
+# transcript reading, issue inbox, pasted-text filter, status file and its notes (381 -> 470).
+MAX_HOOK_LINES = 470
 
 
 def load(path):

@@ -1,6 +1,6 @@
 ---
 name: backlog
-description: Read, add, work and close deferred-work items of the project in the devkit store (<store>/backlog/, one file per item, outside the repository). Use when the user says "backlog", "add to backlog", "what is on my backlog", "work the backlog", "clean up the backlog". Use it by yourself when a task finds a problem that is not related to the task and does not block it.
+description: Read, add, work and close deferred-work items of the project in the devkit store (<store>/backlog/, one file per item, outside the repository). Use when the user says "backlog", "add to backlog", "what is on my backlog", "work the backlog", "clean up the backlog". Use it by yourself when a task finds a problem that is not related to the task and does not block it, and when the session context or Jev says that problems the user reported wait in the inbox.
 ---
 
 # Backlog
@@ -49,6 +49,18 @@ Two to five sentences: what is wrong, how it shows, why it was not fixed now.
 **By yourself during a task:** when you find an unrelated problem that does not block the
 task, add the item and continue the task. Do not stop and do not ask. A problem that blocks
 the task is fixed in the task, not recorded.
+
+## Inbox
+
+The Jev hook appends each problem that the user reports (a bug, something that does not
+work) to `<store>/backlog/inbox.jsonl`: one JSON object per line with `ts`, `cwd`, `prompt`
+(secrets removed), `harness`, `p`.
+
+1. Read the inbox. For each line: if the problem is fixed now (in this session, or the code
+   shows it), skip it. If it is a duplicate of an item, add one line to that item. Else add
+   an item (see Add), `worth: yes`, the user's words in your own short sentences.
+2. Then empty the inbox: write it with the Write tool and empty content.
+3. Report one line per line of the inbox: added (path), merged or skipped, and why.
 
 ## List
 
