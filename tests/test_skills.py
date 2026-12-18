@@ -21,6 +21,21 @@ class SkillsTest(unittest.TestCase):
                 self.assertRegex(front, r"(?m)^description: \S")
                 self.assertLessEqual(len(text.splitlines()), 150)
 
+    def test_no_devkit_rex_skill(self):
+        # Rex's own `rex` skill (rex skill setup) teaches the commands in both harnesses.
+        self.assertFalse(os.path.exists(os.path.join(SKILLS, "rex")))
+
+    def test_ask_codex_has_rex_branch(self):
+        with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        for needle in ('rex split -b "$REX_BLOCK" --split=below --ratio 30', "devkit-rex-run",
+                       "rex block close <block>", "rex window new codex-<topic>",
+                       "--keep-open", "--focus=false",
+                       "rex wait <block> --json", "run_in_background",
+                       "rex window close <window_id>", '"$(cat "<brief file>")"', "rex block ls"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+
     def test_learn_memory_folder_uses_main_checkout(self):
         # Claude Code keeps memory under the main checkout, also in a worktree.
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:

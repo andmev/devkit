@@ -1,0 +1,30 @@
+#!/bin/sh
+# devkit-rex-run APP TEXT -- COMMAND...
+# Runs COMMAND in a Rex pane and tells Rex its state with the Program Status Protocol
+# (OSC 7501, https://www.superlogical.com/rex/docs/build/program-status): working while it
+# runs, then done or error (idle when interrupted). The done/error mark stays in the tab
+# bar and session picker.
+# Exits with the status of COMMAND.
+app=$1 text=$2
+shift 2
+[ "$1" = "--" ] && shift
+if [ "$#" -eq 0 ]; then
+  echo "usage: devkit-rex-run APP TEXT -- COMMAND..." >&2
+  exit 2
+fi
+report() {
+  printf '\033]7501;state=%s:app=%s:msg=%s\033\\' "$1" "$app" \
+    "$(printf '%s' "$2" | base64 | tr -d '\n')"
+}
+trap : INT TERM  # outlive an interrupt of COMMAND so the last report is sent
+report working "$text"
+"$@"
+status=$?
+if [ "$status" -eq 0 ]; then
+  report done "$text: done"
+elif [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then  # interrupted or cancelled
+  report idle "$text: stopped"
+else
+  report error "$text: failed (exit $status)"
+fi
+exit "$status"

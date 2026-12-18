@@ -12,7 +12,14 @@ execute, review). devkit adds only:
   records into rules. In Claude Code the hook also tells the agent to run `learn` in the
   same turn (Copilot CLI drops the output of this hook, so there the reminder comes at the
   next session start);
-- the skills `ask-codex` and `backlog`.
+- the skills `ask-codex` and `backlog`;
+- [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
+  and CI watches run in a split pane below the agent (a tab if a split is already open),
+  marked working, then done or failed, in the Rex tab bar; dev servers run in a `server` tab
+  and are ready when Rex sees their port. The agent waits without polling and closes its
+  panes when done (a failed one stays open). Screenshots open with `rex open`. Subagents stay in the session. Rex's own skill
+  and hook (`rex skill setup`) give the commands and, in Claude Code, the pane; devkit adds
+  the pane in Copilot CLI, where Rex has no hook. Without Rex nothing changes.
 
 Supported: Claude Code and Copilot CLI (terminal) only. No VS Code, Kiro or OpenCode.
 
@@ -25,6 +32,7 @@ Supported: Claude Code and Copilot CLI (terminal) only. No VS Code, Kiro or Open
 | Claude Code | harness | `brew install --cask claude-code` |
 | Copilot CLI (optional) | harness; needs a Copilot subscription | `brew install --cask copilot-cli`, then run `copilot` and type `/login` |
 | Codex CLI (optional) | only for the `ask-codex` skill | `brew install --cask codex` or `npm install -g @openai/codex` |
+| Rex (optional) | tabs for Codex, servers and CI | install Rex, then `rex skill setup` |
 | TypeSafe API key (optional) | only for the Jev hook | see [Jev key](#4-jev-key) |
 
 Without Codex or a Jev key, everything else works; those two parts do nothing.
