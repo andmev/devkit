@@ -20,8 +20,10 @@ class SessionStartTest(unittest.TestCase):
         self.repo = make_repo(self.tmp, remote="git@github.com:Owner/Repo.git")
         self.store = os.path.join(self.tmp, "dk", "projects", "github.com", "Owner", "Repo")
 
-    def run_hook(self, stdin, copilot=False):
+    def run_hook(self, stdin, copilot=False, rex_block=None):
         env = {k: v for k, v in os.environ.items() if k not in ("COPILOT_CLI", "REX_BLOCK")}
+        if rex_block:
+            env["REX_BLOCK"] = rex_block
         env.update(DEVKIT_HOME=os.path.join(self.tmp, "dk"), DEVKIT_FEEDBACK_DIR=self.fb,
                    HOME=self.home)
         if copilot:
@@ -32,8 +34,8 @@ class SessionStartTest(unittest.TestCase):
         self.assertEqual(p.stderr, "")
         return json.loads(p.stdout)
 
-    def context(self, copilot=False, cwd=None):
-        out = self.run_hook(json.dumps({"cwd": cwd or self.repo}), copilot)
+    def context(self, copilot=False, cwd=None, rex_block=None):
+        out = self.run_hook(json.dumps({"cwd": cwd or self.repo}), copilot, rex_block)
         if copilot:
             return out["additionalContext"]
         return out["hookSpecificOutput"]["additionalContext"]
@@ -44,13 +46,25 @@ class SessionStartTest(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
 
-    def test_context_mentions_rex_subagents(self):
-        ctx = self.context()
-        self.assertIn("devkit:rex", ctx)
-        self.assertIn("agent-<task>", ctx)
+    def test_no_rex_section_without_rex_block(self):
+        for copilot in (False, True):
+            with self.subTest(copilot=copilot):
+                self.assertNotIn("## Rex", self.context(copilot=copilot))
 
-    def test_rex_block_only_with_rex_block_env(self):
-        self.assertNotIn("## Rex", self.context())
+    def test_claude_in_rex_gets_policy_without_location(self):
+        # Rex's own SessionStart hook gives Claude Code the location; devkit adds the policy.
+        ctx = self.context(rex_block="block:test")
+        self.assertIn("## Rex\n", ctx)
+        self.assertIn("codex-<topic>", ctx)
+        self.assertNotIn("## Rex location", ctx)
+        self.assertNotIn("agent-<task>", ctx)
+
+    def test_rex_section_kept_without_store(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        ctx = self.context(cwd=plain, rex_block="block:test")
+        self.assertNotIn("## Store", ctx)
+        self.assertIn("## Rex\n", ctx)
 
     def test_copilot_output_shape(self):
         out = self.run_hook(json.dumps({"cwd": self.repo}), copilot=True)
