@@ -88,6 +88,37 @@ class SessionStartTest(unittest.TestCase):
         self.assertNotIn("## Store", ctx)
         self.assertIn("## Rex\n", ctx)
 
+    def write_status(self, **row):
+        with open(os.path.join(self.fb, "jev-status.json"), "w") as f:
+            json.dump(row, f)
+
+    def test_jev_no_key_warning(self):
+        self.write_status(state="no_key", fails=1)
+        self.assertIn("Jev is off on this machine: no TypeSafe API key", self.context())
+
+    def test_jev_failing_warning_after_three(self):
+        self.write_status(state="error", error="URLError: offline", fails=2)
+        self.assertNotIn("Jev", self.context())
+        self.write_status(state="error", error="URLError: offline", fails=3)
+        self.assertIn("Jev failed on the last 3 prompts (URLError: offline)", self.context())
+
+    def test_jev_ok_or_missing_status_is_silent(self):
+        self.assertNotIn("Jev is off", self.context())
+        self.write_status(state="ok", fails=0)
+        self.assertNotIn("Jev", self.context())
+
+    def test_issue_inbox_reminder(self):
+        self.context()  # makes the store
+        inbox = os.path.join(self.store, "backlog", "inbox.jsonl")
+        with open(inbox, "w") as f:
+            f.write('{"prompt": "a"}\n{"prompt": "b"}\n\n')
+        ctx = self.context()
+        self.assertIn("2 problem(s) that the user reported wait in " + inbox, ctx)
+        self.assertIn("devkit:backlog", ctx)
+        with open(inbox, "w") as f:
+            f.write("")
+        self.assertNotIn("problem(s) that the user reported", self.context())
+
     def test_copilot_output_shape(self):
         out = self.run_hook(json.dumps({"cwd": self.repo}), copilot=True)
         self.assertEqual(list(out), ["additionalContext"])

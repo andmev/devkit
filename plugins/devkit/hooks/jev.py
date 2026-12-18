@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit hook: ask TypeSafe Jev if the user is unhappy with the agent and how
-strongly. When unhappy, append a record to <feedback>/unhappy.jsonl and (Claude Code) tell
-the agent to run the learn skill in this turn. Always exits 0.
+"""UserPromptSubmit hook: ask TypeSafe Jev what the prompt does, given the agent's last
+message: a correction of the agent (append a record to <feedback>/unhappy.jsonl, tell the
+agent to run learn now), design feedback (nothing), an issue (append it to the project's
+<store>/backlog/inbox.jsonl, tell the agent) or an instruction (nothing). Pasted text is not
+judged. <feedback>/jev-status.json says if Jev works. Always exits 0.
 
 Source: andmev/devkit core/hooks/jev_prompt.py @ 226c5b0 (v2). Cut only: removed the
 route question, the per-project Jev switch, the per-harness log folders and the reminder
@@ -9,6 +11,7 @@ route question, the per-project Jev switch, the per-harness log folders and the 
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -18,27 +21,36 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 
-THRESHOLD = 0.8
+THRESHOLD = 0.8        # correction
+ISSUE_THRESHOLD = 0.5  # issue: Jev's top choice is enough
 MAX_CHARS = 4000
+AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
+TAIL_BYTES = 1 << 20   # read only the end of the transcript
+PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.S)
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0
 STRENGTH_LEVELS = ("mild", "medium", "strong")
+CTX = ("`user_message` is a message from a developer to an AI coding agent. "
+       "`agent_last_message`, if present, is what the agent said just before it. ")
 QUESTIONS = {
-    "unhappy": {
-        "type": "noul",
-        "instructions": (
-            "This is a message from a developer to an AI coding agent. "
-            "Is the developer unhappy, frustrated or correcting a mistake "
-            "that the agent made?"
-        ),
+    "kind": {
+        "type": "choice",
+        "instructions": CTX + "What does `user_message` do?",
+        "criteria": {
+            "correction": "Says the agent made a mistake, broke a rule or did something it "
+                          "was not asked to do; the developer is unhappy with the agent.",
+            "design_feedback": "Disagrees with, rejects or chooses between options or ideas "
+                               "in a discussion; no mistake by the agent.",
+            "issue": "Reports a bug or problem in the project, a tool or a machine, not "
+                     "caused by the agent.",
+            "instruction": "Gives a task, an answer, approval or a question; neutral.",
+        },
     },
     "strength": {
         "type": "score",
-        "instructions": (
-            "This is a message from a developer to an AI coding agent. "
+        "instructions": CTX + (
             "If the developer is unhappy with the agent, how strong is the anger? "
-            "Rate it by how serious the agent's mistake was."
-        ),
+            "Rate it by how serious the agent's mistake was."),
         "criteria": [
             "Mild: style, length of the answer, or a small annoyance.",
             "Medium: a wrong action that can be undone, for example git push --force "
@@ -90,8 +102,28 @@ def parse_strength(ans) -> tuple:
     return STRENGTH_LEVELS[level], round(score, 3)
 
 
-def ask_jev(prompt: str, key: str) -> dict:
-    body = {"model": "jev-latest", "state": prompt, "questions": QUESTIONS}
+def last_agent_message(path: str) -> str:
+    """The end of the last text the agent wrote in the transcript, secrets removed."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - TAIL_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError, ValueError):
+        return ""
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+            blocks = entry["message"]["content"] if entry.get("type") == "assistant" else []
+            texts = [b["text"] for b in blocks if b.get("type") == "text" and b.get("text")]
+        except Exception:
+            continue
+        if texts:
+            return lib.redact_secrets("\n".join(texts).strip())[-AGENT_CHARS:]
+    return ""
+
+
+def ask_jev(state: dict, key: str) -> dict:
+    body = {"model": "jev-latest", "state": state, "questions": QUESTIONS}
     req = urllib.request.Request(
         JEV_URL, data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer %s" % key, "Content-Type": "application/json"},
@@ -123,36 +155,79 @@ def with_deadline(fn, seconds: float):
 
 
 NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now, then answer."
+ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
+         "the devkit:backlog skill (inbox).")
 
 
-def log_unhappy(event: dict, clean: str, answers: dict, harness: str) -> None:
-    p = float(answers["unhappy"]["noul"])
-    if p < THRESHOLD:
-        return
-    strength, score = parse_strength(answers.get("strength"))
-    folder = lib.feedback_dir()
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "unhappy.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps({
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cwd": event.get("cwd", ""),
-            "p": round(p, 3), "prompt": clean, "strength": strength,
-            "strength_score": score, "harness": harness,
-        }, ensure_ascii=False) + "\n")
-    if harness == "claude":  # Copilot CLI drops the output of this hook
-        print(json.dumps(lib.context_json(NOTICE % (strength or "medium"), harness,
-                                          "UserPromptSubmit")))
+def _append(path: str, row: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def set_status(state: str, error: str = "") -> None:
+    path = os.path.join(lib.feedback_dir(), "jev-status.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            fails = int(json.load(f).get("fails", 0))
+    except Exception:
+        fails = 0
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "state": state, "error": error[:200],
+           "fails": 0 if state == "ok" else fails + 1}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(row, f)
+    except OSError:
+        pass
+
+
+def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> None:
+    probs = answers["kind"]["probabilities"]
+    ts, cwd = time.strftime("%Y-%m-%dT%H:%M:%S"), event.get("cwd", "")
+    notice = ""
+    if float(probs.get("correction", 0)) >= THRESHOLD:
+        strength, score = parse_strength(answers.get("strength"))
+        _append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), {
+            "ts": ts, "cwd": cwd, "p": round(float(probs["correction"]), 3), "prompt": clean,
+            "strength": strength, "strength_score": score, "harness": harness,
+            "kind": "correction", "agent": agent[-300:]})
+        notice = NOTICE % (strength or "medium")
+    elif answers["kind"].get("choice") == "issue" and float(probs["issue"]) >= ISSUE_THRESHOLD:
+        store = lib.store_dir(cwd) if cwd else ""
+        inbox = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
+        if inbox:
+            _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
+                            "p": round(float(probs["issue"]), 3)})
+        notice = ISSUE % (" (saved in %s)" % inbox if inbox else "")
+    if notice and harness == "claude":  # Copilot CLI drops the output of this hook
+        print(json.dumps(lib.context_json(notice, harness, "UserPromptSubmit")))
 
 
 def handle(event: dict) -> None:
     """Never raises."""
     try:
         prompt = str(event.get("prompt") or "").strip()
-        key = api_key() if prompt else ""
-        if len(key) < 20 or " " in key:   # no prompt, or not an API key: never send it
+        if not prompt:
             return
-        clean = lib.redact_secrets(prompt)[:MAX_CHARS]
-        answers = with_deadline(lambda: ask_jev(clean, key), JEV_TIMEOUT)
-        log_unhappy(event, clean, answers, lib.harness())
+        key = api_key()
+        if len(key) < 20 or " " in key:   # not an API key: never send it
+            set_status("no_key")
+            return
+        own = PASTED_RE.sub("[pasted text]", prompt)
+        if not own.replace("[pasted text]", "").strip():  # only pasted text: not the user's words
+            return
+        clean = lib.redact_secrets(own)[:MAX_CHARS]
+        agent = last_agent_message(event.get("transcript_path") or "")
+        state = {"agent_last_message": agent, "user_message": clean} if agent else \
+            {"user_message": clean}
+        try:
+            answers = with_deadline(lambda: ask_jev(state, key), JEV_TIMEOUT)
+        except Exception as exc:
+            set_status("error", "%s: %s" % (type(exc).__name__, exc))
+            return
+        set_status("ok")
+        act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass
 

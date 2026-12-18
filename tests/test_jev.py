@@ -12,8 +12,16 @@ from tests.helpers import tempdir
 
 import jev
 
-UNHAPPY = {"unhappy": {"noul": 0.9},
-           "strength": {"score": 1.2, "probabilities": {"0": 0.1, "1": 0.8, "2": 0.1}}}
+STRENGTH = {"score": 1.2, "probabilities": {"0": 0.1, "1": 0.8, "2": 0.1}}
+
+
+def kind(name, p=0.9):
+    probs = {k: 0.0 for k in ("correction", "design_feedback", "issue", "instruction")}
+    probs[name] = p
+    return {"kind": {"choice": name, "probabilities": probs}, "strength": STRENGTH}
+
+
+UNHAPPY = kind("correction")
 
 
 class JevTest(unittest.TestCase):
@@ -43,19 +51,19 @@ class JevTest(unittest.TestCase):
             jev.handle({"prompt": "wrong again", "cwd": "/x"})
         [r] = self.records()
         self.assertEqual(set(r), {"ts", "cwd", "p", "prompt", "strength", "strength_score",
-                                  "harness"})
+                                  "harness", "kind", "agent"})
         self.assertEqual((r["strength"], r["p"], r["harness"], r["cwd"]),
                          ("medium", 0.9, "claude", "/x"))
 
     def test_happy_writes_nothing(self):
-        with mock.patch.object(jev, "ask_jev", return_value={"unhappy": {"noul": 0.5}}):
+        with mock.patch.object(jev, "ask_jev", return_value=kind("correction", 0.5)):
             jev.handle({"prompt": "thanks", "cwd": "/x"})
         self.assertEqual(self.records(), [])
 
     def test_prompt_redacted(self):
         with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY) as ask:
             jev.handle({"prompt": "password=hunter2 why", "cwd": "/x"})
-        self.assertNotIn("hunter2", ask.call_args[0][0])
+        self.assertNotIn("hunter2", json.dumps(ask.call_args[0][0]))
         self.assertNotIn("hunter2", self.records()[0]["prompt"])
 
     def test_no_key_no_request(self):
@@ -97,12 +105,102 @@ class JevTest(unittest.TestCase):
         self.assertNotIn("additionalContext", out)
 
     def test_happy_prints_nothing(self):
-        self.assertEqual(self.run_handle({"unhappy": {"noul": 0.5}}), "")
+        self.assertEqual(self.run_handle(kind("instruction")), "")
 
     def test_copilot_prints_nothing(self):
         # Copilot CLI drops the output of command userPromptSubmitted hooks.
         self.assertEqual(self.run_handle(UNHAPPY, copilot=True), "")
         self.assertEqual(len(self.records()), 1)
+
+    # ---- context, kinds, inbox, status (2026-12-18) ----
+
+    def transcript(self, *texts):
+        path = os.path.join(self.fb, "t.jsonl")
+        with open(path, "w") as f:
+            for t in texts:
+                f.write(json.dumps({"type": "user", "message": {"content": "q"}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "message": {"content": [
+                    {"type": "thinking", "thinking": "hidden"},
+                    {"type": "text", "text": t}]}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "Bash"}]}}) + "\n")
+        return path
+
+    def test_state_has_last_agent_message(self):
+        path = self.transcript("old answer", "Option A or B? I recommend A.")
+        with mock.patch.object(jev, "ask_jev", return_value=kind("design_feedback")) as ask:
+            jev.handle({"prompt": "no, B", "cwd": "/x", "transcript_path": path})
+        self.assertEqual(ask.call_args[0][0], {"agent_last_message": "Option A or B? I recommend A.",
+                                               "user_message": "no, B"})
+
+    def test_state_without_transcript(self):
+        with mock.patch.object(jev, "ask_jev", return_value=kind("instruction")) as ask:
+            jev.handle({"prompt": "go", "cwd": "/x", "transcript_path": "/nope.jsonl"})
+        self.assertEqual(ask.call_args[0][0], {"user_message": "go"})
+
+    def test_last_agent_message_is_cut_and_redacted(self):
+        path = self.transcript("start " * 100 + "middle " * 400 + "Which one?")
+        msg = jev.last_agent_message(path)
+        self.assertLessEqual(len(msg), jev.AGENT_CHARS)
+        self.assertTrue(msg.endswith("Which one?"))
+        self.assertNotIn("start", msg)
+        self.assertNotIn("hunter2", jev.last_agent_message(self.transcript("password=hunter2 ok")))
+
+    def test_design_feedback_writes_nothing(self):
+        self.assertEqual(self.run_handle(kind("design_feedback")), "")
+        self.assertEqual(self.records(), [])
+
+    def test_correction_record_has_kind_and_agent(self):
+        path = self.transcript("I pushed to main.")
+        with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY):
+            jev.handle({"prompt": "I did not ask to push!", "cwd": "/x", "transcript_path": path})
+        r = self.records()[0]
+        self.assertEqual((r["kind"], r["agent"]), ("correction", "I pushed to main."))
+
+    def test_pasted_content_is_not_judged(self):
+        prompt = '<pasted_content id="a1">Codex: FAILED, wrong again</pasted_content>'
+        with mock.patch.object(jev, "ask_jev") as ask:
+            jev.handle({"prompt": prompt, "cwd": "/x"})
+        ask.assert_not_called()
+        with mock.patch.object(jev, "ask_jev", return_value=kind("instruction")) as ask:
+            jev.handle({"prompt": "look at this: " + prompt, "cwd": "/x"})
+        self.assertEqual(ask.call_args[0][0]["user_message"], "look at this: [pasted text]")
+
+    def test_issue_goes_to_inbox_and_tells_agent(self):
+        store = os.path.join(self.fb, "store")
+        with mock.patch.object(jev.lib, "store_dir", return_value=store):
+            out = self.run_handle(kind("issue", 0.7))
+        inbox = os.path.join(store, "backlog", "inbox.jsonl")
+        with open(inbox) as f:
+            [r] = [json.loads(l) for l in f]
+        self.assertEqual((r["prompt"], r["cwd"]), ("wrong again", "/x"))
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("devkit:backlog", ctx)
+        self.assertIn(inbox, ctx)
+        self.assertEqual(self.records(), [])
+
+    def test_issue_without_store_still_tells_agent(self):
+        with mock.patch.object(jev.lib, "store_dir", return_value=""):
+            out = self.run_handle(kind("issue"))
+        self.assertIn("devkit:backlog", json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def status(self):
+        with open(os.path.join(self.fb, "jev-status.json")) as f:
+            return json.load(f)
+
+    def test_status_ok_resets_fails(self):
+        with mock.patch.object(jev, "ask_jev", side_effect=RuntimeError("down")):
+            jev.handle({"prompt": "a", "cwd": "/x"})
+            jev.handle({"prompt": "b", "cwd": "/x"})
+        self.assertEqual((self.status()["state"], self.status()["fails"]), ("error", 2))
+        with mock.patch.object(jev, "ask_jev", return_value=kind("instruction")):
+            jev.handle({"prompt": "c", "cwd": "/x"})
+        self.assertEqual((self.status()["state"], self.status()["fails"]), ("ok", 0))
+
+    def test_status_no_key(self):
+        with mock.patch.object(jev, "api_key", return_value=""):
+            jev.handle({"prompt": "a", "cwd": "/x"})
+        self.assertEqual(self.status()["state"], "no_key")
 
     def test_bad_stdin(self):
         env = dict(os.environ, TYPESAFE_API_KEY="")

@@ -36,6 +36,20 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
+    def test_backlog_has_inbox(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        for needle in ("## Inbox", "inbox.jsonl", "empty the inbox"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+
+    def test_learn_knows_new_fields(self):
+        with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        for needle in ("`kind`", "`agent`", "design feedback"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+
     def test_learn_memory_folder_uses_main_checkout(self):
         # Claude Code keeps memory under the main checkout, also in a worktree.
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:

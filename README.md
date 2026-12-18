@@ -8,10 +8,12 @@ execute, review). devkit adds only:
 - a store outside the repository (`~/.devkit/projects/<host>/<owner>/<repo>/`) for specs,
   plans, backlog and project rules;
 - model and concurrency rules for subagents;
-- a Jev hook that records when the user is unhappy, and the `learn` skill that turns these
-  records into rules. In Claude Code the hook also tells the agent to run `learn` in the
-  same turn (Copilot CLI drops the output of this hook, so there the reminder comes at the
-  next session start);
+- a Jev hook that reads each prompt together with the agent's last message (Claude Code) and
+  sorts it: a **correction** of the agent becomes a record that the `learn` skill turns into
+  a rule; **design feedback** (disagreeing in a brainstorm) is not recorded; an **issue**
+  (a bug you report) goes to the project's backlog inbox; pasted text is not judged. In
+  Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
+  this hook, so there the reminders come at the next session start);
 - the skills `ask-codex` and `backlog`;
 - [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
   and CI watches run in a split pane below the agent (a tab if a split is already open),
@@ -80,8 +82,10 @@ in the macOS Keychain:
 security add-generic-password -s typesafe-api-key -a "$USER" -w
 ```
 
-Or set `TYPESAFE_API_KEY`, or `TYPESAFE_API_KEY_FILE` (a file with only the key). Without a
-key, the hook does nothing.
+Or set `TYPESAFE_API_KEY`, or `TYPESAFE_API_KEY_FILE` (a file with only the key; the only
+way on Linux and Windows, which have no Keychain). Without a key, the hook sends nothing,
+and each session start says that Jev is off on this machine. It also says so when Jev
+failed on the last 3 prompts.
 
 ## 5. Check that it works
 
@@ -99,10 +103,12 @@ without git there is no store, and the agent gets only the routing text.
 | `~/.devkit/projects/<host>/<owner>/<repo>/` | project store (made by the session hook) |
 | `.../specs/`, `.../plans/` | superpowers specs and plans (not in the repository) |
 | `.../backlog/` | `backlog` skill: one file per item |
+| `.../backlog/inbox.jsonl` | problems you reported, written by Jev, sorted by `backlog` |
 | `.../runs/` | `ask-codex` output and other run logs |
 | `.../rules.md` | project rules; the session hook shows them to the agent |
 | `~/.claude/feedback/unhappy.jsonl` | Jev records |
 | `~/.claude/feedback/handled.jsonl` | records that `learn` handled |
+| `~/.claude/feedback/jev-status.json` | result of the last Jev call (ok, no key, error) |
 | `~/.claude/CLAUDE.md` | global rules (`learn` adds lines here); Copilot gets it from the hook |
 | `~/.claude/projects/<main checkout slug>/memory/` | memory notes that `learn` writes for mild records |
 
