@@ -4,6 +4,7 @@
 which keeps its old context). Prints one JSON object. Always exits 0."""
 import json
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,7 +27,7 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
     env = os.environ if env is None else env
     store = lib.store_dir(cwd, create=True) if cwd else ""
     drop = set() if store else {"## Store"}  # drop whole sections, not only their lines
-    if not env.get("REX_BLOCK"):
+    if not (env.get("REX_BLOCK") and shutil.which("rex", path=env.get("PATH"))):
         drop.add("## Rex")
     keep, skip = [], False
     for line in _read(TEXT).splitlines():

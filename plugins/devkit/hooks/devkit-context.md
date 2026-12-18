@@ -28,7 +28,8 @@ If you are not sure about the size, ask the user one time.
 ## Rex
 
 You run in a Rex terminal (`REX_BLOCK` is set). The `rex` skill from Rex (or `rex skill show`)
-has the commands. These are the devkit rules for them:
+has the commands. These are the devkit rules for them. If a `rex` command fails because Rex
+is down, do the work the normal way.
 - Work that runs long or that the user wants to see goes in a Rex tab: open it with
   `--focus=false` and a name: `codex-<topic>`, `server`, `ci`. A file in the devkit store
   holds the result; the tab is for watching.

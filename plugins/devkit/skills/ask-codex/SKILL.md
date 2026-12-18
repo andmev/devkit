@@ -26,12 +26,14 @@ Do not start round 3, also if Codex finds new things.
 
 1. Get the store path from the line `devkit store: <path>` of your session context. If there
    is no store, use the scratchpad folder for the output file.
-2. Write the brief (template below).
+2. Write the brief (template below) to `<store>/runs/codex-<YYYYMMDD-HHMMSS>-brief.md` with
+   the Write tool. Pass it as `"$(cat <file>)"`: a brief typed into the command line runs
+   its backticks as shell commands.
 3. Run in the background with the Bash tool (`run_in_background: true`):
 
 ```bash
 codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
 ```
 
 4. Wait for the completion notice. Do not poll with sleep.
@@ -45,7 +47,7 @@ step 3 with these two commands:
 ```bash
 rex window new codex-<topic> -c "<repo root>" --keep-open --focus=false --json -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
 rex wait <block> --json    # Bash tool, run_in_background: true
 ```
 
@@ -54,7 +56,8 @@ rex wait <block> --json    # Bash tool, run_in_background: true
 - `rex wait` ends when Codex ends and exits with its status. Steps 4 and 5 stay the same.
 - After you read the `-o` file, close the tab: `rex window close <window_id>`. If the run
   failed, keep the tab open for the user and say so.
-- If `rex window new` fails (Rex is down), use the background Bash run above.
+- If `rex window new` fails or times out, first look for the tab (`rex window ls`): it may
+  have started. Only if there is none, use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it.
 

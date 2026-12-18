@@ -30,7 +30,7 @@ class SkillsTest(unittest.TestCase):
             text = f.read()
         for needle in ("rex window new codex-<topic>", "--keep-open", "--focus=false",
                        "rex wait <block> --json", "run_in_background",
-                       "rex window close <window_id>"):
+                       "rex window close <window_id>", '"$(cat "<brief file>")"', "rex window ls"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 

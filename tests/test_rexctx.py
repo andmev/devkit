@@ -57,8 +57,9 @@ class RexCtxTest(unittest.TestCase):
 
     def test_empty_in_claude_code(self):
         # Rex's own hook covers Claude Code; devkit must not call rex there.
-        self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, "claude",
-                                            raising(AssertionError("rex called"))), "")
+        calls = []
+        out = rexctx.rex_context({"REX_BLOCK": "B1"}, "claude", lambda *a, **k: calls.append(a))
+        self.assertEqual((out, calls), ("", []))
 
     def test_empty_on_nonzero(self):
         self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, "copilot", fake(self.ids, 1)), "")

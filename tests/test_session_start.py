@@ -20,8 +20,17 @@ class SessionStartTest(unittest.TestCase):
         self.repo = make_repo(self.tmp, remote="git@github.com:Owner/Repo.git")
         self.store = os.path.join(self.tmp, "dk", "projects", "github.com", "Owner", "Repo")
 
-    def run_hook(self, stdin, copilot=False, rex_block=None):
+    def run_hook(self, stdin, copilot=False, rex_block=None, rex_on_path=True):
         env = {k: v for k, v in os.environ.items() if k not in ("COPILOT_CLI", "REX_BLOCK")}
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + "/usr/bin:/bin"
+        if rex_on_path:  # a fake rex that fails: no real Rex server is used
+            fake = os.path.join(bin_dir, "rex")
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(fake, 0o755)
+            env["PATH"] = bin_dir + os.pathsep + env["PATH"]
         if rex_block:
             env["REX_BLOCK"] = rex_block
         env.update(DEVKIT_HOME=os.path.join(self.tmp, "dk"), DEVKIT_FEEDBACK_DIR=self.fb,
@@ -58,6 +67,16 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("codex-<topic>", ctx)
         self.assertNotIn("## Rex location", ctx)
         self.assertNotIn("agent-<task>", ctx)
+
+    def test_no_rex_section_without_rex_command(self):
+        out = self.run_hook(json.dumps({"cwd": self.repo}), rex_block="block:test",
+                            rex_on_path=False)
+        self.assertNotIn("## Rex", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_copilot_in_rex_with_rex_down_gets_policy_only(self):
+        ctx = self.context(copilot=True, rex_block="block:test")
+        self.assertIn("## Rex\n", ctx)
+        self.assertNotIn("## Rex location", ctx)
 
     def test_rex_section_kept_without_store(self):
         plain = os.path.join(self.tmp, "plain")
