@@ -12,7 +12,10 @@ execute, review). devkit adds only:
   records into rules. In Claude Code the hook also tells the agent to run `learn` in the
   same turn (Copilot CLI drops the output of this hook, so there the reminder comes at the
   next session start);
-- the skills `ask-codex` and `backlog`.
+- the skills `ask-codex` and `backlog`;
+- Rex support: in a Rex terminal the session context shows your Rex session and pane, the
+  `rex` skill holds the rules, and `ask-codex` and long subagent runs can use labelled Rex
+  tabs. Without Rex nothing changes.
 
 Supported: Claude Code and Copilot CLI (terminal) only. No VS Code, Kiro or OpenCode.
 

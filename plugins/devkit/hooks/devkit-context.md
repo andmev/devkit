@@ -25,6 +25,16 @@ If you are not sure about the size, ask the user one time.
 - Final whole-branch review: model Opus.
 - At most 3 subagents at the same time.
 
+## Long work in Rex tabs
+
+Only when `REX_BLOCK` is set (you run in a Rex terminal); otherwise ignore this section.
+- Load `devkit:rex` first.
+- Long implementer or Codex runs may run as separate agent CLIs in tabs labelled
+  `agent-<task>` or `codex-<topic>`, still at most 3 at the same time.
+- Watch with `rex events` and `rex capture`. A run returns its result as a file in the
+  store, not as tab text.
+- Without Rex, use in-process subagents as above.
+
 ## Store
 
 devkit store: {store}

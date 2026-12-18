@@ -44,6 +44,11 @@ class SessionStartTest(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
 
+    def test_context_mentions_rex_subagents(self):
+        ctx = self.context()
+        self.assertIn("devkit:rex", ctx)
+        self.assertIn("agent-<task>", ctx)
+
     def test_rex_block_only_with_rex_block_env(self):
         self.assertNotIn("## Rex", self.context())
 
