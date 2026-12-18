@@ -33,7 +33,7 @@ is down, do the work the normal way.
 - Short jobs that the user wants to watch (Codex review, CI watch): a split pane below your
   pane, so the user sees it next to the chat:
   `rex split -b "$REX_BLOCK" --split=below --ratio 30 --focus=false --keep-open --label <name>
-  --json -- {rex_run} <app> "<text>" -- <command>`. Save `.block_ids[0]`.
+  --json -- "{rex_run}" <app> "<text>" -- <command>`. Save `.block_ids[0]`.
   Only one split of yours at a time: if one is still open, use a tab instead
   (`rex window new <name> --focus=false --keep-open --json -- ...`).
 - The wrapper (`devkit-rex-run`) marks the pane working, then done or failed, in the Rex tab bar and session
@@ -45,8 +45,9 @@ is down, do the work the normal way.
 - `devkit:ask-codex` uses this for Codex (`codex-<topic>`). CI: name `ci`, app `ci`,
   command `gh run watch <id> --exit-status`.
 - Dev servers and watchers: a `server` tab (it runs for hours), with a shell, started with
-  `rex send`. It is ready when `rex block call -b <block> ports` lists its port; then report
-  the port. `rex open http://localhost:<port>` only when the user wants to see it.
+  `rex send`. A server is ready when `rex block call -b <block> ports` lists its port; then
+  report the port. A watcher that opens no port (`tsc --watch`) is ready when its output
+  says so. `rex open http://localhost:<port>` only when the user wants to see it.
 - Targeted tests and short commands: the Bash tool, as usual.
 - Subagents stay in this session (the Agent tool), with the models above. Never start an
   agent CLI (`claude`, `copilot`) in a pane. A Codex pane counts toward the limit of 3.

@@ -14,9 +14,10 @@ execute, review). devkit adds only:
   next session start);
 - the skills `ask-codex` and `backlog`;
 - [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
-  runs in a `codex-<topic>` tab, dev servers in a `server` tab and CI watches in a `ci`
-  tab, so you see them; the agent waits for them without polling and closes its tabs when
-  done. Screenshots open with `rex open`. Subagents stay in the session. Rex's own skill
+  and CI watches run in a split pane below the agent (a tab if a split is already open),
+  marked working, then done or failed, in the Rex tab bar; dev servers run in a `server` tab
+  and are ready when Rex sees their port. The agent waits without polling and closes its
+  panes when done (a failed one stays open). Screenshots open with `rex open`. Subagents stay in the session. Rex's own skill
   and hook (`rex skill setup`) give the commands and, in Claude Code, the pane; devkit adds
   the pane in Copilot CLI, where Rex has no hook. Without Rex nothing changes.
 

@@ -33,6 +33,19 @@ class RexRunTest(unittest.TestCase):
         self.assertEqual(p.returncode, 3)
         self.assertTrue(p.stdout.endswith(osc("error", "Codex review: failed (exit 3)")))
 
+    def test_interrupt_reports_idle(self):
+        # Program Status spec: "When the user interrupts or cancels a program, report idle."
+        p = run("sh", "-c", "exit 130")
+        self.assertEqual(p.returncode, 130)
+        self.assertTrue(p.stdout.endswith(osc("idle", "Codex review: stopped")))
+
+    def test_empty_command_fails_without_report(self):
+        p = subprocess.run([SCRIPT, "ci", "CI", "--"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=10)
+        self.assertEqual(p.returncode, 2)
+        self.assertEqual(p.stdout, "")
+        self.assertIn("usage", p.stderr)
+
     def test_arguments_pass_unchanged(self):
         p = run("printf", "%s|", "a b", "`echo x`", "$HOME")
         self.assertIn("a b|`echo x`|$HOME|", p.stdout)
