@@ -35,8 +35,25 @@ class RexCtxTest(unittest.TestCase):
     def test_empty_on_bad_json(self):
         self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, fake("nope")), "")
 
-    def test_empty_on_missing_ids(self):
-        self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, fake('{"session_id": "S1"}')), "")
+    def test_empty_on_non_object_json(self):
+        self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, fake("[]")), "")
+
+    def test_stale_block_keeps_notice_without_ids(self):
+        # a real server that cannot place REX_BLOCK answers with no session_id/block_id
+        out = rexctx.rex_context({"REX_BLOCK": "B1"}, fake('{"account": "me"}'))
+        self.assertTrue(out.startswith("## Rex"))
+        self.assertIn("Rex cannot tell which pane you are in: pass explicit -s and -b.", out)
+        self.assertIn(SKILL_LINE, out)
+        self.assertNotIn("session:", out)
+
+    def test_never_autostarts_a_server(self):
+        seen = []
+
+        def run(cmd, **k):
+            seen.append(cmd)
+            return SimpleNamespace(returncode=0, stdout=self.ids)
+        rexctx.rex_context({"REX_BLOCK": "B1"}, run)
+        self.assertEqual(seen[0][:3], ["rex", "--autostart=false", "whoami"])
 
     def test_empty_on_nonzero(self):
         self.assertEqual(rexctx.rex_context({"REX_BLOCK": "B1"}, fake(self.ids, 1)), "")

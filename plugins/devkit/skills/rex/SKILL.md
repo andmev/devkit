@@ -56,7 +56,8 @@ One label per kind of work, so the user can read the tab bar: `codex-<topic>` (C
 - `rex open <url|file>` shows a PR, page or file on the user's computer. Use it instead of
   `xdg-open`. Only when the user asks to see it or a sign-in needs their browser.
 - `rex forward open --url-only <block>` reaches a web server running in a tab (the local dev
-  server on port 3030). Stop forwards you start (`rex forward close`).
+  server on port 3030). It runs until interrupted: start it in the background or in its own
+  tab, read the URL from its output, and stop it when done (`rex forward ls`, `rex forward close`).
 - `rex -S <host-label> ...` only when the user names a host. Ask before `rex server install`
   or copying files. `rex -S` ignores `$REX_BLOCK`: name a session on that host with `-s`.
 

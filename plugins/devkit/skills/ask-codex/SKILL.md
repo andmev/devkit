@@ -44,10 +44,10 @@ background Bash job, and wait for it in step 4 with `rex wait`:
 rex run -c "<repo root>" --label codex-<topic> --keep-open --focus=false --json -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
   -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "<brief>"
-rex wait <block> --for 300s --json
+rex wait <block> --for 100s --json
 ```
 
-A wait timeout is not a failure: wait again. If the tab closed early and the `-o` file is
+A wait timeout is not a failure: wait again (keep each wait under your Bash tool timeout). If the tab closed early and the `-o` file is
 missing, say so and do not re-run silently. Without Rex, use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it.

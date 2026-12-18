@@ -25,7 +25,7 @@ class SkillsTest(unittest.TestCase):
         with open(os.path.join(SKILLS, "rex", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
         for needle in ("REX_BLOCK", "--keep-open", "--focus=false", "rex wait", "rex capture",
-                       "rex open", "rex forward", "rex skill show",
+                       "rex open", "rex forward", "rex skill show", "until interrupted",
                        "Never stop or restart the Rex server",
                        "Never send input to your own pane", "codex-<topic>"):
             with self.subTest(needle=needle):
