@@ -37,7 +37,8 @@ STARTED_RE = re.compile(r"\W*(?:type\W+text\W+text\W+)?(?:Command running in bac
                         r"Command did not complete within|Command was (?:manually |moved to the )?background)")
 ID_RE = re.compile(r"toolu_\w+")
 SHORT_RE = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d+)")
-NUMBER_RE = re.compile(r"\bPRs?\s*#?\d+(?:(?:\s*,\s*|\s+(?:and|or|та|і|й)\s+|\s*&\s*)(?:PR\s*)?#?\d+\b)*|(?<![\w/&#])#\d+\b")
+NUMBER_RE = re.compile(r"\b(?:PRs?|pull requests?)\s*#?\d+"
+                       r"(?:(?:\s*(?:[,/+&]|\b(?:and|or|та|і|й)\b))+\s*(?:PR\s*)?#?\d+\b)*", re.I)
 KINDS = ("Codex", "Opus agent")
 REX_RE = re.compile(r"\brex\s+(?:split|window\s+new)\b(?!.*\srex\s+wait\b)(?!.*--wait\b)", re.S)
 CTX = "`agent_message` is the final message of an AI coding agent to its user, at the end of a turn. "
@@ -194,8 +195,11 @@ def pull_requests(message: str, cwd: str) -> dict:
     Size: True = large, "maybe" = few lines, but many files or shared rules, False = small, None = GitHub did
     not answer. The url is "" if it is not known."""
     links = PR_RE.findall(message) + ["https://github.com/%s/pull/%s" % m for m in SHORT_RE.findall(message)]
-    numbers = [n for m in NUMBER_RE.finditer(PR_RE.sub(" ", SHORT_RE.sub(" ", message))) for n in re.findall(r"\d+", m[0])]
-    names = links + [n for n in numbers if not any(u.endswith("/" + n) for u in links)]
+    rest = PR_RE.sub(" ", SHORT_RE.sub(" ", message))
+    names = links + [n for m in NUMBER_RE.finditer(rest) for n in re.findall(r"\d+", m[0])
+                     if not any(u.endswith("/" + n) for u in links)]
+    if not names:  # the branch, and "#n", which can also be an issue
+        names = [""] + re.findall(r"(?<![\w/&#])#(\d+)\b", rest)
 
     def look(name):
         try:
@@ -211,13 +215,18 @@ def pull_requests(message: str, cwd: str) -> dict:
         except Exception:
             return (name if "/" in name else "", None) if name else None
     with ThreadPoolExecutor(8) as pool:
-        return dict(filter(None, pool.map(look, list(dict.fromkeys(names))[:8] or [""])))
+        found = dict(filter(None, pool.map(look, list(dict.fromkeys(names))[:8])))
+    return {u: size for u, size in found.items() if u} or found
+
+
+def short(message: str) -> str:
+    return message if len(message) <= 6000 else message[:4000] + "\n...\n" + message[-2000:]
 
 
 def called_ready(url: str, text: str) -> bool:
     """Does the message call this one of its pull requests ready?"""
-    state = {"agent_message": text, "pull_request": "pull request " + url.rsplit("/", 1)[1]}
     try:
+        state = {"agent_message": text, "pull_request": "pull request " + url.rsplit("/", 1)[1]}
         answers = jev.with_deadline(lambda: jev.ask_jev(state, jev.api_key(), ONE_OF_THEM), 2)
         return jev.answer(answers, "state")[0] == "ready"
     except Exception:
@@ -233,6 +242,9 @@ def not_ready(event: dict, message: str, said: dict, state: dict) -> str:
     need = [u for u, big in prs.items() if big or (big is None and large)] or (large and (list(prs) or [""])) or []
     need = [u for u in need if not (state["explained"].get(u) == "elsewhere"
                                     or state["explained"].get(u) and prs.get(u) == "maybe")]
+    if len(prs) > 1:  # "PR 1 can be merged, PR 2 not yet"
+        with ThreadPoolExecutor(8) as pool:
+            need = [u for u, yes in zip(need, pool.map(lambda u: called_ready(u, short(message)), need)) if yes]
     if event.get("stop_hook_active") and state["stops"]:  # the agent can explain it after a stop
         why = "elsewhere" if said["review"][0] == "elsewhere" else \
             "small" if small and all(prs.get(u) == "maybe" for u in need) else ""
@@ -249,16 +261,12 @@ def not_ready(event: dict, message: str, said: dict, state: dict) -> str:
         return [k for k in KINDS if not any(not used.get(i) or not u or u in used[i] for i in found.get(k, []))]
 
     def known(u):  # an answer with the reviews of this pull request passed before
-        return all(any(u in used[i] if u else used[i] for i in found.get(k, []) if i in used) for k in KINDS)
-    if len(prs) > 1:  # "PR 1 can be merged, PR 2 not yet"
-        with ThreadPoolExecutor(8) as pool:
-            need = [u for u, yes in zip(need, pool.map(lambda u: called_ready(u, message[:6000]), need)) if yes]
-        if not need:
-            return ""
+        return all(any(u in used.get(i, []) for i in found.get(k, [])) for k in KINDS) if u else state["before"]
     lacks = ", ".join(k + (" for " + u if u else "") for u in need for k in missing(u))
     if lacks or review != "done" and not (review == "silent" and all(map(known, need))):
         return (NO_RUN % lacks) if review == "done" else \
             NOT_REVIEWED % (lacks or "nothing, but the answer must name the reviews and their result")
+    state["passed"] = review == "done"
     new = [u for u in need if u and not known(u)]
     for i in sum(found.values(), []) if new else []:
         used[i] = used.get(i) or new
@@ -292,7 +300,8 @@ def handle(event: dict) -> None:
         key = jev.api_key()
         if len(key) < 20 or " " in key:
             return
-        state, active = {"stops": 0, "own": False, "told": 0.0, "used": {}, "explained": {}}, event.get("stop_hook_active")
+        state, active = {"stops": 0, "own": False, "told": 0.0, "used": {}, "explained": {},
+                         "passed": False, "before": False}, event.get("stop_hook_active")
         path = os.path.join(lib.feedback_dir(), "ready", re.sub(r"[^\w-]", "_", str(event.get("session_id"))) + ".json")
         try:
             with open(path, encoding="utf-8") as f:
@@ -301,9 +310,8 @@ def handle(event: dict) -> None:
             if active:  # the number of stops is unknown
                 return
         if not active:  # the end of a new turn
-            state.update(stops=0, own=False)
-        text = message if len(message) <= 6000 else message[:4000] + "\n...\n" + message[-2000:]
-        answers = jev.with_deadline(lambda: jev.ask_jev({"agent_message": text}, key, QUESTIONS), jev.JEV_TIMEOUT)
+            state.update(stops=0, own=False, before=state["passed"], passed=False)
+        answers = jev.with_deadline(lambda: jev.ask_jev({"agent_message": short(message)}, key, QUESTIONS), jev.JEV_TIMEOUT)
         said = {}
         for name in QUESTIONS:
             choice, probs = jev.answer(answers, name)

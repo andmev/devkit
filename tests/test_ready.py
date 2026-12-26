@@ -126,7 +126,12 @@ class ReadyTest(unittest.TestCase):
             self.assertEqual(got, {u % 1: False, u % 2: True, u % 3: "maybe", u % 4: "maybe"})
             self.assertEqual(ready.pull_requests("o/r#3", "/"), {u % 3: "maybe"})
             for text, found in (("PR #4 is ready", {4}), ("PRs 2, 3 and 4 can be merged", {2, 3, 4}), ("PR 2 і 4", {2, 4}),
-                                ("#2 can be merged, it closes #7", {2}), (u % 1 + " and PR 2", {1, 2}),
+                                ("PRs 1, 2, and 3", {1, 2, 3}), ("PR 1/2", {1, 2}), ("PR 1 + 2", {1, 2}),
+                                ("pull requests 1 and 2", {1, 2}), (u % 1 + " and PR 2", {1, 2}),
+                                # "#n" can be an issue or a finding: the branch counts too
+                                ("#2 can be merged, it closes #7", {2, 9}), ("Fixed finding #7. It is ready", {9}),
+                                ("Fixed #1, #2, #3. PR 4 can be merged", {4}),
+                                (u % 1 + " is ready, it builds on PR 8", {1}),  # GitHub did not answer for 8
                                 ("[PR 1](" + u % 1 + ") is ready", {1})):
                 with self.subTest(text=text):
                     self.assertEqual(set(ready.pull_requests(text, "/")), {u % n for n in found})
@@ -256,6 +261,7 @@ class ReadyTest(unittest.TestCase):
             self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
         with mock.patch.object(ready, "pull_requests", return_value={}):  # no pull request in this folder
             self.assertEqual(self.run_hook(silent, [CODEX, OPUS]), "")
+            self.assertTrue(self.run_hook(silent, [CODEX, OPUS]))  # only the next answer, later it is new work
             self.assertTrue(self.run_hook(silent, [CODEX, OPUS], session_id="s2"))
 
     def test_one_is_ready_and_the_other_one_is_not(self):
@@ -271,6 +277,14 @@ class ReadyTest(unittest.TestCase):
             self.assertIn("pull/2", self.run_hook(ask, [CODEX, OPUS]))
             said["2"] = "not_ready"
             self.run_hook(ask, [CODEX, OPUS, CODEX, OPUS])
+            # The explanation for one is no explanation for the other one.
+            said["2"] = "ready"
+            self.assertTrue(self.run_hook(ask, [], session_id="s3"))
+            said["2"], DONE_ELSE = "not_ready", answers("ready", "large", "elsewhere")
+            self.run_hook(lambda s, k, q=None: ask(s, k) if "pull_request" in s else DONE_ELSE, [],
+                          session_id="s3", stop_hook_active=True)
+        with self.prs(pr2=True):
+            self.assertTrue(self.run_hook(answers("ready", "large"), session_id="s3"))
         with self.prs(pr2=True):  # its reviews were not given away
             self.assertEqual(self.run_hook(DONE, [CODEX, OPUS, CODEX, OPUS]), "")
 
@@ -380,6 +394,13 @@ class ReadyTest(unittest.TestCase):
     def test_a_failed_record_does_not_hide_the_ready_check(self):
         with mock.patch.object(jev, "_append", side_effect=OSError):
             self.assertIn("not reviewed", self.run_hook(answers("ready", "large", mistake="own")))
+
+    def test_the_question_about_one_of_them_sees_the_end_too(self):
+        with self.prs(pr1=True, pr2=True):
+            self.run_hook(answers("ready", "large"), message="START " + "x " * 9000 + " END")
+        texts = [c[0][0]["agent_message"] for c in self.ask.call_args_list]
+        self.assertEqual(len(texts), 3)
+        self.assertEqual(len(set(texts)), 1)
 
     def test_a_long_message_keeps_its_start_and_its_end(self):
         self.run_hook(answers(), message="START " + "x " * 9000 + " END")
