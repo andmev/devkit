@@ -14,11 +14,6 @@
       "name": "devkit",
       "source": "./plugins/devkit",
       "description": "Thin personal layer on top of superpowers: size routing, store outside the repository, Jev unhappy detector, ask-codex, backlog, learn."
-    },
-    {
-      "name": "devkit-things",
-      "source": "./plugins/devkit-things",
-      "description": "Start Claude for a Things to-do: worktree, plan mode and a guard. Only for a Mac with Things."
     }
   ]
 }
