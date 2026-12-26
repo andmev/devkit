@@ -21,6 +21,10 @@ execute, review). devkit adds only:
   another pull request. It looks up the size of each open pull request that the message names. It cannot see
   if the review looked at the right diff or if the findings are fixed, and for a change without a pull
   request it knows only the words of the message.
+  It also sends the agent back one time per turn when the answer reports the result of an action on data
+  (mail, files, records, accounts) and does not say that the result was read at its destination. Project work
+  (issues, labels, reviews, deploys, DNS, project settings) is not part of this check.
+  Here it judges only the words: it does not look for a real read in the transcript.
   When the agent reports a real mistake of its own, the hook makes a record and the agent learns from it in
   the background: one rule, and a pull request here if devkit could have stopped the mistake;
 - the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a

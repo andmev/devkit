@@ -24,7 +24,9 @@ JSON_FILES = (
 # answers and the inbox reminder after a resume (470 -> 501).
 # 2026-12-26: 505 -> 860 for ready.py: no "ready" without two finished reviews in the transcript, size of
 # the pull request, learning from own mistakes. About 80 of its lines are question and reason text (501 -> 773).
-MAX_HOOK_LINES = 860
+# 2026-12-27: 860 -> 895 for the check of an action on data: read at its destination, not in a local copy.
+# 24 of its lines are question and reason text (855 -> 890).
+MAX_HOOK_LINES = 895
 
 
 def load(path):
