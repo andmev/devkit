@@ -174,8 +174,9 @@ NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now
 ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
          "the devkit:backlog skill (inbox).")
 
-WORK = ("Jev: this looks like new work with several steps. Follow \"Work in issues\" of the devkit "
-        "context yourself, do not wait for the user to ask: with devkit:backlog, make a parent issue "
+SAVED = "Jev: the user reports a problem (saved in %s). Sort that line after you act on the next note."
+WORK = ("Jev: this looks like new work with several steps. If the user orders this work (not only asks "
+        "about it), follow \"Work in issues\" of the devkit context yourself: with devkit:backlog, make a parent issue "
         "(or add to the open parent that it belongs to), then work its sub-issues one after the other "
         "until the parent is done.")
 
@@ -203,27 +204,34 @@ def set_status(state: str, error: str = "") -> None:
         pass
 
 
+def answer(answers: dict, name: str) -> tuple:
+    """(choice, probabilities) of one question; empty when Jev gave no complete answer."""
+    try:
+        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()}
+    except Exception:
+        return "", {}
+
+
 def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> None:
-    probs = answers["kind"]["probabilities"]
+    choice, probs = answer(answers, "kind")
+    work, work_probs = answer(answers, "work")
     ts, cwd = time.strftime("%Y-%m-%dT%H:%M:%S"), event.get("cwd", "")
-    notice = ""
-    if float(probs.get("correction", 0)) >= THRESHOLD:
+    notice, store = "", lib.store_dir(cwd) if cwd else ""
+    large = store and work == "large" and work_probs.get("large", 0) >= WORK_THRESHOLD
+    if probs.get("correction", 0) >= THRESHOLD:
         strength, score = parse_strength(answers.get("strength"))
         _append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), {
             "ts": ts, "cwd": cwd, "p": round(float(probs["correction"]), 3), "prompt": clean,
             "strength": strength, "strength_score": score, "harness": harness,
             "kind": "correction", "agent": agent[-300:]})
         notice = NOTICE % (strength or "medium")
-    elif answers["kind"].get("choice") == "issue" and float(probs["issue"]) >= ISSUE_THRESHOLD:
-        store = lib.store_dir(cwd) if cwd else ""
+    elif choice == "issue" and probs.get("issue", 0) >= ISSUE_THRESHOLD:
         inbox = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
         if inbox:
             _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
                             "p": round(float(probs["issue"]), 3)})
-        notice = ISSUE % (" (saved in %s)" % inbox if inbox else "")
-    work = answers.get("work") or {}
-    if work.get("choice") == "large" and float(work["probabilities"]["large"]) >= WORK_THRESHOLD \
-            and cwd and lib.store_dir(cwd):
+        notice = (SAVED % inbox) if large else ISSUE % (" (saved in %s)" % inbox if inbox else "")
+    if large:
         notice = (notice + "\n" + WORK).strip()
     if notice and harness == "claude":  # Copilot CLI drops the output of this hook
         print(json.dumps(lib.context_json(notice, harness, "UserPromptSubmit")))
@@ -251,7 +259,7 @@ def handle(event: dict) -> None:
         except Exception as exc:
             set_status("error", "%s: %s" % (type(exc).__name__, exc))
             return
-        set_status("ok")
+        set_status("ok") if answer(answers, "kind")[1] else set_status("error", "incomplete answer")
         act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass

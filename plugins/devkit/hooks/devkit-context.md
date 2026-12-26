@@ -11,6 +11,7 @@ Decide the size of the request first. Then use this path:
 | Request | Path |
 |---|---|
 | Question or talk | Answer. Do not change code. No skill. |
+| "What is next?" | Answer with "What is next" of `devkit:backlog`. Change nothing. |
 | Small change (about 30 min or less, clear result, not risky) | Do it in this session: worktree, targeted tests, PR. No brainstorming, no plan, no subagents. |
 | Unclear or new feature | `superpowers:brainstorming`, then `superpowers:writing-plans`. |
 | Plan with about 3 tasks or fewer | `superpowers:executing-plans` (inline). |
@@ -28,13 +29,17 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
 - Then take the next sub-issue, finish it, close it and take the next one, until the parent is done.
   Do not stop between them and do not ask if you can continue. Stop only when each open sub-issue
   needs the user, or for an action that the user's rules mark "ask".
-- "Continue" or "what is next": first the parent that is in progress.
+- Superpowers asks more than this user wants. Put the open questions, the design and the plan into
+  one approval. The table above chooses the execution method: do not ask for the execution method.
+  At the end do not show the finishing menu: push the branch and open one PR for the parent. CI runs
+  the full suites. You never merge.
+- "Continue": first the work in progress, also when another session started it.
 - A small change needs no issue.
 
 ## Subagents
 
 - Implementer and task reviewer subagents: model Sonnet.
-- Final whole-branch review: model Opus.
+- Final whole-branch review, also after `superpowers:executing-plans`: model Opus.
 - At most 3 subagents at the same time.
 
 ## Rex

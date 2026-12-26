@@ -40,7 +40,7 @@ class SkillsTest(unittest.TestCase):
         with open(os.path.join(SKILLS, "backlog", "references", "files.md"), encoding="utf-8") as f:
             text = f.read()
         # Jev can append while the skill works: move the file first, never clear the live one.
-        for needle in ("## Inbox", "inbox.jsonl", "inbox-work.jsonl", "## Public repository"):
+        for needle in ("## Inbox", "inbox.jsonl", "inbox-<time>.jsonl", "## Public repository"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
@@ -76,6 +76,21 @@ class SkillsTest(unittest.TestCase):
         for line in text.splitlines():
             if line.lstrip().startswith("`gh issue"):
                 self.assertIn("-R <owner>/<repo>", line)
+
+    def test_descriptions_are_valid_yaml(self):
+        # ": " or " #" in a value without quotes breaks the frontmatter, and the skill is not found.
+        for name in os.listdir(SKILLS):
+            with open(os.path.join(SKILLS, name, "SKILL.md"), encoding="utf-8") as f:
+                for line in f.read().split("---")[1].strip().splitlines():
+                    value = line.split(": ", 1)[1]
+                    with self.subTest(skill=name):
+                        self.assertTrue(value[0] in "\"'" or not re.search(r": | #", value), line[:60])
+
+    def test_superpowers_questions_are_answered(self):
+        with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ("do not show the finishing menu", "do not ask for the execution method", "never merge"):
+            self.assertIn(needle, text)
 
     def test_plans_become_issues(self):
         with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
