@@ -22,7 +22,7 @@ say() { echo "things-start: $*"; }
 
 # Print the item with this ID as JSON, or nothing if Things does not have it.
 find_item() {
-  local tmp pid line="" i=0
+  local tmp pid alive line="" i=0
   tmp=$(mktemp -d) || return 1
   mkfifo "$tmp/in" || return 1
   exec 3<>"$tmp/in"
@@ -36,7 +36,10 @@ JSON
   while [ -z "$line" ] && [ $i -lt 100 ]; do
     sleep 0.1
     i=$((i + 1))
+    alive=1
+    kill -0 "$pid" 2>/dev/null || alive=""
     line=$(jq -c 'select(.id == 2)' "$tmp/out" 2>/dev/null)
+    [ -n "$alive" ] || break
   done
   exec 3>&-
   kill "$pid" 2>/dev/null
@@ -64,6 +67,10 @@ copy_local_files() {
       case "$file" in node_modules/* | */node_modules/* | .claude/worktrees/*) continue ;; esac
       git -C "$repo" check-ignore -q -- "$file" || continue
       [ -e "$worktree/$file" ] && continue
+      if [ ! -f "$repo/$file" ]; then
+        say "not copied (not a file or a broken link): $file"
+        continue
+      fi
       mkdir -p "$worktree/$(dirname "$file")" && cp -p "$repo/$file" "$worktree/$file" || exit 1
     done
 }
@@ -101,7 +108,9 @@ project=$(find_item "$project_id") || die "Things does not answer"
 entry=$(jq -c --arg p "$project_id" '.projects[$p] // empty' "$devkit/things.json") || die "things.json is broken"
 [ -n "$entry" ] || die "the project '$(attr "$project" title)' has no repository in $devkit/things.json"
 delivery=$(printf '%s' "$entry" | jq -r '.delivery // "local"')
-repo=$(cd "$(printf '%s' "$entry" | jq -r .path)" 2>/dev/null && pwd -P) || die "the folder of the repository does not exist"
+path=$(printf '%s' "$entry" | jq -r .path)
+case $path in "~/"*) path=$HOME/${path#"~/"} ;; esac
+repo=$(cd "$path" 2>/dev/null && pwd -P) || die "the folder of the repository does not exist: $path"
 want=$(printf '%s' "$entry" | jq -r .repo)
 origin=$(git -C "$repo" config --get remote.origin.url)
 [ "$(repo_key "$origin")" = "$(repo_key "$want")" ] || die "origin of $repo is '$origin', not $want"
@@ -141,6 +150,10 @@ if [ ! -e "$worktree/.git" ]; then
   else
     git -C "$repo" worktree add -q --no-track -b "$branch" "$worktree" "$base" || die "cannot make the worktree"
   fi
+fi
+current=$(git -C "$worktree" symbolic-ref -q --short HEAD)
+if [ "$current" != "$branch" ]; then
+  earlier="$earlier The worktree is on \`${current:-no branch}\` now, not on \`$branch\`: find out why before you change anything."
 fi
 copy_local_files || die "cannot copy the files that .worktreeinclude names"
 

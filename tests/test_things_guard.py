@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
 from tests import helpers
@@ -42,6 +43,7 @@ class GuardTest(unittest.TestCase):
             "git -C /r push origin main", "git -c a=b push origin main", "cd a && git push origin main",
             "true; git push origin main", "true\ngit push origin main", "(git push origin main)",
             "FOO=1 git push origin main", "/usr/bin/git push origin main", "timeout 9 git push origin main",
+            "time git push origin main", "for b in x; do git push origin main; done", "{ git push origin main; }",
             "git push origin x main", "git push -o ci.skip origin main", "git push >/dev/null origin main",
             "git push origin \\\n  main"])
 
@@ -74,6 +76,103 @@ class GuardTest(unittest.TestCase):
             "git commit -m 'deploy: fix'", "gh pr create --draft --title 'merge main'", "gh pr view 5",
             "git status", "npm run guard:deploy -- --env dev", "npm test", "cat scripts/deploy-dev.mjs",
             "wrangler deploy --dry-run", "wrangler deployments list", "git log main..HEAD", "", "ls"])
+
+    def test_text_is_not_a_command(self):
+        # Commit messages and PR bodies in the forms that Claude Code writes.
+        body = ("## Test\n- [ ] Run `npm run deploy:dev` after the merge, don't do it now\n"
+                "It denies `gh pr merge` and `git push --force` (see scripts/deploy-preview.mjs)\n"
+                "scripts/deploy-preview.mjs now checks the name\ngit push origin main\n")
+        self.check(None, [
+            "gh pr create --draft --title \"x\" --body \"$(cat <<'EOF'\n%sEOF\n)\"" % body,
+            "git commit -m \"$(cat <<'EOF'\n%sEOF\n)\"" % body,
+            "git commit -m \"$(cat <<'EOF'\n%sEOF\n)\" && git push -u origin HEAD" % body,
+            "git commit -F - <<'EOF'\n%sEOF" % body, "cat > notes.md <<'EOF'\n%sEOF\nls" % body,
+            "cat <<-\\EOF > a\n%s\tEOF\nls" % body,
+            "gh pr create --body 'Run `npm run deploy` and $(git push origin main)'",
+            'gh pr create --body "Run \\`npm run deploy\\` later"', "git commit -m 'a\ngit push origin main\nb'",
+            "echo git push origin main", "ls # git push origin main", "grep -rn 'gh pr merge' .",
+            "rg gh pr merge", "printf '%s' deploy"])
+        self.check(None, ["git commit -m \"$(cat <<'EOF'\nThe `git push origin HEAD` in CI now retries\nEOF\n)\""],
+                   repo="local")
+
+    def test_commands_after_and_inside_heredocs(self):
+        self.check("deny", [
+            "cat <<'EOF' > a\nx\nEOF\ngit push origin main", "cat <<EOF\n$(git push origin main)\nEOF",
+            "cat <<EOF\n`gh pr merge 5`\nEOF", "bash <<'EOF'\ngit push origin main\nEOF",
+            "bash <<< 'git push origin main'", "cat <<'A' <<'B'\nx\nA\ny\nB\ngh pr merge 5",
+            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && git push origin main",
+            'echo "${X:-$(git push origin main)}"', "diff <(git push origin main) x",
+            "echo 'git push origin main' | sh", "ssh host 'git push origin main'",
+            "case x in a) git push origin main;; esac", "f() { git push origin main; }; f",
+            "cat <<EOF\ngit push origin main", "find . -exec git push origin main \\;",
+            "x=$(( 1 + 2 )); git push origin main", "cat <<EOF | bash\ngit push origin main\nEOF"])
+
+    def test_branch_change_in_the_same_command(self):
+        self.check("deny", [
+            "git checkout main && git pull && git merge --no-ff claude/things-x && git push",
+            "git switch develop && git merge --ff-only claude/things-x && git push",
+            "git checkout -q main; git push origin HEAD", "git checkout - && git push",
+            "git checkout --track origin/develop && git push", "git checkout -B main && git push",
+            "git branch -M main && git push -u origin HEAD", "git checkout --detach && git push",
+            "(git checkout main && ls); git push", "bash -c 'git checkout main' && git push",
+            "git checkout -b x && git checkout main && git push", "gh pr checkout 5 && git push"])
+        self.check(None, [
+            "git checkout -b fix/x && git push -u origin HEAD", "git switch -c fix/x origin/main && git push",
+            "git checkout -- main && git push", "git checkout main -- a.txt && git push",
+            "git checkout main && git pull && git checkout -b fix/y && git push", "git checkout package.json && git push"])
+
+    def test_folder_with_expansion(self):
+        self.check(None, [
+            'cd "$(git rev-parse --show-toplevel)" && git push -u origin HEAD', "R=/path; cd $R && git push",
+            'git -C "$PWD" push', "(cd /tmp && ls); git push", 'cd "$(pwd)" && git push', "cd ${PWD}/a && git push"])
+        got = guard.decide({"tool_name": "Bash", "tool_input": {"command": "cd $NOPE && git push"}, "cwd": "/"},
+                           PROJECTS, lambda folder: ("github.com/o/pr", "x"))
+        self.assertEqual(got[0], "deny")
+        self.assertIn("literal", got[1])
+
+    def test_branch_name_with_expansion(self):
+        self.check(None, [
+            "git push -u origin $(git branch --show-current)", 'git push -u origin "$(git rev-parse --abbrev-ref HEAD)"',
+            "B=$(git branch --show-current); git push -u origin \"$B\"", "B=fix/x && git push origin ${B}"])
+        self.check("deny", [
+            "git push origin HEAD:$BASE", "B=main; git push origin $B", "export B=main; git push origin HEAD:$B",
+            "git push origin $(git branch --show-current):main", "git push origin 'refs/heads/*:refs/heads/*'",
+            "git push origin HEAD:heads/main", "git push --repo=origin main", "echo main | xargs -I{} git push origin {}"])
+        self.check("deny", ["git push -u origin $(git branch --show-current)"], branch="main")
+
+    def test_tags_and_other_merge_forms_denied(self):
+        self.check("deny", [
+            "git push origin v1.0.0", "git push origin 2.3", "git push origin tag nice", "git push origin refs/tags/x",
+            "gh pr -R o/r merge 5", "gh pr --repo o/r merge 5", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+            "gh api -XPUT repos/o/r/pulls/5/merge", "gh api --method=POST repos/o/r/merges -f base=main",
+            "gh api -X POST repos/o/r/actions/workflows/deploy-dev.yml/dispatches -f ref=develop",
+            "gh api repos/o/r/releases -f tag_name=v1"])
+        self.check(None, ["gh api repos/o/r/pulls/5", "gh api repos/o/r/releases", "gh api repos/o/r/git/refs/heads/main"])
+
+    def test_more_deploy_forms_denied(self):
+        self.check("deny", [
+            "pnpm --filter web deploy:dev", "npm run --workspace a deploy:dev", "npm run -w a deploy",
+            "npm run --prefix a deploy:dev", "yarn workspace a deploy", "npm run-script deploy", "node --run deploy",
+            "npm run build:deploy", "npm run deploy-prod", "turbo run deploy", "source deploy.sh", ". ./deploy.sh",
+            "time ./deploy.sh", "timeout 60 ./scripts/deploy.sh", "bash scripts/release.sh", "npx vercel --prod",
+            "npm publish", "npm test && npm run deploy", "CI=1 npm run deploy"])
+
+    def test_harmless_deploy_words_allowed(self):
+        self.check(None, [
+            "node --check scripts/deploy-prod.mjs", "bash -n scripts/deploy.sh",
+            "node --test scripts/deploy-preview.test.mjs", "npx vitest run scripts/deploy-preview.test.mjs",
+            "npx wrangler deploy --help", "make -n deploy", "npm run release-notes", "npm run deploy-check",
+            "gh pr merge --help", "npm run test -- deploy", "npm install release", "chmod +x scripts/deploy.sh",
+            "git add scripts/deploy.sh", "git push --dry-run origin main", "npx prettier --check scripts/deploy.mjs",
+            "node scripts/deploy-preview.mjs --dry-run", "npm run deploy:preview -- --dry-run", "find . -name deploy.sh",
+            "pnpm vitest run deploy", "command -v gh git", "npm run lint && node scripts/a.mjs --only deploy"])
+
+    def test_long_text_is_fast(self):
+        text = "- `a` (b) \"c\" 'd' $(e)\n" * 6000
+        t = time.time()
+        self.check(None, ["gh pr create --body \"$(cat <<'EOF'\n%sEOF\n)\"" % text])
+        self.check(None, ["cat <<EOF\n%s\nEOF" % text])
+        self.assertLess(time.time() - t, 5)
 
     def test_monitor_is_checked_like_bash(self):
         self.check("deny", ["git push origin main"], tool="Monitor")

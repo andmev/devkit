@@ -156,8 +156,10 @@ It needs `jq`, the Things MCP server (`claude mcp get things`) and `~/.devkit/th
 
 ```json
 {"projects": {"<Things project ID>": {"repo": "github.com/<owner>/<repo>",
-                                      "path": "/Users/me/Developer/<repo>", "delivery": "pr"}}}
+                                      "path": "~/Developer/<repo>", "delivery": "pr"}}}
 ```
+
+`path` starts with `/` or `~/`.
 
 | `delivery` | What Claude may do with the finished work |
 |---|---|
@@ -166,8 +168,8 @@ It needs `jq`, the Things MCP server (`claude mcp get things`) and `~/.devkit/th
 | `develop` | commit; after a yes of the user, push to `develop` |
 
 A guard acts in these sessions only. It denies PR merges, pushes to shared branches, force pushes,
-releases, deploys, and completing or deleting Things items. It stops the usual commands, not every
-possible way. If it breaks, the command is blocked.
+tags, releases, deploys, and completing or deleting Things items. It stops the usual commands, not every
+possible way. What it cannot read, such as an unknown variable as the branch of a push, it denies. If it breaks, the command is blocked.
 
 Remove it: `claude plugin uninstall devkit-things@devkit --scope user`, then delete
 `~/.local/bin/things-start`, `~/.devkit/things.json` and `~/.devkit/things-session.json`.

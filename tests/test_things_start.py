@@ -16,6 +16,10 @@ TODO, PROJECT, AREA = "Todo" + "a" * 18, "Proj" + "b" * 18, "Area" + "c" * 18
 FAKE_THINGS = """#!%s
 import json, os, sys
 items = json.load(open(os.environ["FAKE_ITEMS"]))
+late = os.environ.get("FAKE_LATE")
+if late and not os.path.exists(late):  # the first call: not synced yet
+    open(late, "w").close()
+    items = {}
 for line in sys.stdin:
     m = json.loads(line)
     if m.get("method") != "tools/call":
@@ -169,6 +173,21 @@ class ThingsStartTest(unittest.TestCase):
             f.write("p1\nn%s\n" % self.wt)
         self.assertStops("already")
 
+    def test_running_session_stops_before_any_change(self):
+        with open(self.lsof, "w") as f:
+            f.write("n%s\n" % self.wt)
+        self.assertStops("already")
+        self.assertFalse(os.path.exists(self.wt))
+
+    def test_session_that_starts_meanwhile(self):
+        # Two quick taps: the other start opens Claude after the first check of this one.
+        script(os.path.join(self.bin, "lsof"), '#!/bin/sh\n[ -e "$FAKE_LSOF" ] && echo "n%s"\n: >"$FAKE_LSOF"\n' % self.wt)
+        self.assertStops("already")
+
+    def test_things_does_not_answer(self):
+        script(os.path.join(self.bin, "thingscli"), "#!/bin/sh\nexit 1\n")
+        self.assertStops("does not answer")
+
     def test_live_lock_stops(self):
         lock = os.path.join(self.devkit, "things-lock-" + TODO)
         os.makedirs(lock)
@@ -195,6 +214,19 @@ class ThingsStartTest(unittest.TestCase):
         self.assertNotIn("Fix it", prompt)
         self.assertNotIn("earlier", prompt)
         self.assertEqual(os.listdir(self.devkit).count("things-lock-" + TODO), 0)
+
+    def test_todo_under_a_heading(self):
+        # The shape that Things 3.26 returns: `list-id` is still the project.
+        self.items(todo={"list-id": PROJECT, "heading-id": "Head" + "d" * 18}, project={})
+        self.started()
+
+    def test_waits_for_the_sync(self):
+        self.started(THINGS_START_WAIT="1", FAKE_LATE=os.path.join(self.tmp, "late"))
+
+    def test_home_folder_in_path(self):
+        os.symlink(self.repo, os.path.join(self.home, "repo"))
+        self.projects(path="~/repo", delivery="pr")
+        self.assertEqual(self.started()["cwd"], self.wt)
 
     def test_settings_file(self):
         with open(self.started()["args"][5]) as f:
@@ -247,6 +279,32 @@ class ThingsStartTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.wt, "sub dir", ".env.dev")))
         for name in ("node_modules", "notes.txt"):
             self.assertFalse(os.path.exists(os.path.join(self.wt, name)), name)
+
+    def test_only_ignored_files_are_copied(self):
+        for name, text in ((".worktreeinclude", ".env\ndraft.txt\n"), (".env", "A=1"), ("draft.txt", "not ignored")):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write(text)
+        self.started()
+        self.assertTrue(os.path.exists(os.path.join(self.wt, ".env")))
+        self.assertFalse(os.path.exists(os.path.join(self.wt, "draft.txt")))
+
+    def test_broken_link_does_not_stop_the_start(self):
+        with open(os.path.join(self.repo, ".worktreeinclude"), "w") as f:
+            f.write(".env*\n")
+        os.symlink("/does/not/exist", os.path.join(self.repo, ".env"))
+        with open(os.path.join(self.repo, ".env.dev"), "w") as f:
+            f.write("B=2")
+        self.started()
+        self.assertTrue(os.path.exists(os.path.join(self.wt, ".env.dev")))
+
+    def test_other_branch_in_the_worktree_is_named(self):
+        self.assertNotIn("find out why", self.started()["args"][6])
+        git(self.wt, "checkout", "-q", "-b", "renamed")
+        prompt = self.started()["args"][6]
+        self.assertIn("`renamed`", prompt)
+        self.assertIn("find out why", prompt)
+        git(self.wt, "checkout", "-q", "--detach")
+        self.assertIn("`no branch`", self.started()["args"][6])
 
     def test_second_start_keeps_the_work(self):
         self.started()
