@@ -56,9 +56,26 @@ class JevTest(unittest.TestCase):
                          ("medium", 0.9, "claude", "/x"))
 
     def test_happy_writes_nothing(self):
-        with mock.patch.object(jev, "ask_jev", return_value=kind("correction", 0.5)):
+        with mock.patch.object(jev, "ask_jev", return_value=kind("instruction", 0.5)):
             jev.handle({"prompt": "thanks", "cwd": "/x"})
         self.assertEqual(self.records(), [])
+
+    def test_top_choice_is_enough_for_a_correction(self):
+        # Two real complaints of 2026-12-26 had 0.64 and 0.70 and were lost.
+        with mock.patch.object(jev, "ask_jev", return_value=kind("correction", 0.64)):
+            jev.handle({"prompt": "why must I do this", "cwd": "/x"})
+        self.assertEqual(len(self.records()), 1)
+
+    def test_service_text_is_not_the_users_words(self):
+        # The app puts this text before the prompt. With it, Jev gave 0.8 in place of 0.99.
+        note = '<system-reminder id="1">\nThe user forked.\n</system-reminder id="1">\n'
+        with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY) as ask:
+            jev.handle({"prompt": note + "\n<!-- reply 1 -->\nwrong again", "cwd": "/x"})
+            self.assertEqual(ask.call_args[0][0]["user_message"], "wrong again")
+            ask.reset_mock()
+            jev.handle({"prompt": note + "<task-notification>done</task-notification>", "cwd": "/x"})
+            jev.handle({"prompt": "[SYSTEM NOTIFICATION - NOT USER INPUT]\nAn agent stopped.", "cwd": "/x"})
+        ask.assert_not_called()
 
     def test_prompt_redacted(self):
         with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY) as ask:

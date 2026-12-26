@@ -22,12 +22,13 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 
-THRESHOLD = 0.8        # correction
-ISSUE_THRESHOLD = 0.5  # issue: Jev's top choice is enough
+THRESHOLD = 0.5        # correction, issue: Jev's top choice is enough
 WORK_THRESHOLD = 0.6   # large new work
 MAX_CHARS = 4000
 AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
 TAIL_BYTES = 1 << 20   # read only the end of the transcript
+# The app and the harness put this text into the prompt. The user did not write it.
+SERVICE_RE = re.compile(r"<(system-reminder|task-notification)\b[^>]*>.*?</\1\b[^>]*>|<!--.*?-->", re.S)
 PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.S)
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0
@@ -138,8 +139,8 @@ def last_agent_message(path: str) -> str:
     return ""
 
 
-def ask_jev(state: dict, key: str) -> dict:
-    body = {"model": "jev-latest", "state": state, "questions": QUESTIONS}
+def ask_jev(state: dict, key: str, questions: dict = QUESTIONS) -> dict:
+    body = {"model": "jev-latest", "state": state, "questions": questions}
     req = urllib.request.Request(
         JEV_URL, data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer %s" % key, "Content-Type": "application/json"},
@@ -218,14 +219,14 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
     ts, cwd = time.strftime("%Y-%m-%dT%H:%M:%S"), event.get("cwd", "")
     notice, store = "", lib.store_dir(cwd) if cwd else ""
     large = store and work == "large" and work_probs.get("large", 0) >= WORK_THRESHOLD
-    if probs.get("correction", 0) >= THRESHOLD:
+    if choice == "correction" and probs.get("correction", 0) >= THRESHOLD:
         strength, score = parse_strength(answers.get("strength"))
         _append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), {
             "ts": ts, "cwd": cwd, "p": round(float(probs["correction"]), 3), "prompt": clean,
             "strength": strength, "strength_score": score, "harness": harness,
             "kind": "correction", "agent": agent[-300:]})
         notice = NOTICE % (strength or "medium")
-    elif choice == "issue" and probs.get("issue", 0) >= ISSUE_THRESHOLD:
+    elif choice == "issue" and probs.get("issue", 0) >= THRESHOLD:
         inbox = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
         if inbox:
             _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
@@ -240,8 +241,8 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
 def handle(event: dict) -> None:
     """Never raises."""
     try:
-        prompt = str(event.get("prompt") or "").strip()
-        if not prompt:
+        prompt = SERVICE_RE.sub("", str(event.get("prompt") or "")).strip()
+        if not prompt or prompt.startswith("[SYSTEM NOTIFICATION"):
             return
         key = api_key()
         if len(key) < 20 or " " in key:   # not an API key: never send it

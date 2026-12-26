@@ -1,6 +1,6 @@
 ---
 name: ask-codex
-description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
+description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
 ---
 
 # Ask Codex
@@ -12,6 +12,8 @@ decide what to do with each finding.
 
 - The user asks for it.
 - A risky change: run it on the plan before the user approves the plan.
+- A large change (a feature, several tasks, hooks, skills, shared rules): run it on the diff before you
+  say that the change is ready. A fresh Opus subagent reviews the same diff.
 - You are stuck: 4 or more failed attempts at the same bug.
 
 Codex is slow (2 to 5 minutes). Do not use it for a small change.

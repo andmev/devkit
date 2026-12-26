@@ -36,6 +36,23 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
 - "Continue": first the work in progress, also when another session started it.
 - A small change needs no issue.
 
+## Before you say "ready"
+
+"Ready", "works" and "can be merged" are promises. Say them only after the check:
+- Large change (a feature, several tasks, hooks, skills, shared rules, a risky change): two independent
+  reviews of the diff, always, without a request: `devkit:ask-codex` and a fresh Opus subagent
+  (`superpowers:requesting-code-review`). Check each finding yourself, fix the real ones with a test,
+  then say "ready" with the result of the reviews and what changed after the last one.
+- Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review.
+- Small change: targeted tests and CI are enough. Name what you did not check.
+
+## Your own mistakes
+
+A mistake in your own work (you, a review or a test found it) is part of the task:
+- Fix it now, in every place of the project where it occurs. Do not only record it.
+- Then find why devkit let it through: start one background subagent with `devkit:learn`. Do not wait
+  for it and do not wait for a complaint of the user. A Stop hook reminds you if you forget.
+
 ## Subagents
 
 - Implementer and task reviewer subagents: model Sonnet.

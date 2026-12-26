@@ -107,6 +107,20 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
+    def test_learn_fixes_the_cause_in_devkit(self):
+        with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ("kind `self`", "background subagent", "why did devkit let this mistake through",
+                       "claude/learned", "Never merge", "never change the installed plugin"):
+            self.assertIn(needle, text)
+
+    def test_ready_needs_two_reviews(self):
+        with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ('## Before you say "ready"', "two independent reviews", "not reviewed yet, do not merge",
+                       "in every place of the project"):
+            self.assertIn(needle, text)
+
     def test_learn_memory_folder_uses_main_checkout(self):
         # Claude Code keeps memory under the main checkout, also in a worktree.
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:

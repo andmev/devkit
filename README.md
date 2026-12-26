@@ -15,6 +15,11 @@ execute, review). devkit adds only:
   integration) makes the agent create the issues and work them to the end; pasted text is not
   judged. In Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
+- a second Jev hook that reads the agent's final message (Claude Code). It sends the agent back one time
+  when it calls a large change ready without two independent reviews (Codex and a fresh Opus agent), or
+  when it claims a review that did not run in the session. When the agent reports a mistake of its own, the
+  hook makes a record and the agent learns from it in the background: one rule, and a pull request here if
+  devkit could have stopped the mistake;
 - the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a
   parent issue with sub-issues without a request from you, and the agent takes one after the
   other until the parent is done. "Blocked by" and codes in the titles (`E2.1:`) give the order,
@@ -36,7 +41,7 @@ Supported: Claude Code and Copilot CLI (terminal) only. No VS Code, Kiro or Open
 | What | Why | Install (macOS) |
 |---|---|---|
 | `git` | store key, worktrees | `brew install git` |
-| `python3` 3.9 or later | the two hooks (standard library only) | macOS has it; or `brew install python` |
+| `python3` 3.9 or later | the hooks (standard library only) | macOS has it; or `brew install python` |
 | Claude Code | harness | `brew install --cask claude-code` |
 | Copilot CLI (optional) | harness; needs a Copilot subscription | `brew install --cask copilot-cli`, then run `copilot` and type `/login` |
 | Codex CLI (optional) | only for the `ask-codex` skill | `brew install --cask codex` or `npm install -g @openai/codex` |
@@ -61,7 +66,7 @@ claude plugin list    # devkit@devkit and superpowers@... both "enabled", scope 
 ```
 
 Start a **new** session after the install. A resumed session keeps its old context; on a
-resume or fork, devkit adds only the `learn` reminder.
+resume or fork, devkit adds only the reminders (`learn`, inbox, Jev status).
 
 ## 3. Install in Copilot CLI
 
@@ -80,8 +85,9 @@ Copilot session (cut at 40,000 characters), so one file holds your global rules 
 
 ## 4. Jev key
 
-The Jev hook sends each prompt (secrets and e-mail addresses removed) to TypeSafe Jev and
-records it only when you are unhappy with the agent. It runs in every project. Put the key
+The Jev hooks send each prompt and each final message of the agent (secrets and e-mail addresses
+removed) to TypeSafe Jev. They record only a complaint about the agent, a mistake that the agent reports
+itself and a problem that you report. They run in every project. Put the key
 in the macOS Keychain:
 
 ```bash
