@@ -26,8 +26,8 @@ JSON object per line with `ts`, `cwd`, `prompt` (secrets removed), `harness`, `p
 Jev can add a line while you work, and another session can sort at the same time. So never clear the
 live file, and work only on a file that you renamed yourself.
 
-1. Rename it to a new `inbox-<time>.jsonl` that cannot replace a file (one command for each file):
-   `mv -n inbox.jsonl "inbox-$(date +%H%M%S)-$$-$RANDOM.jsonl"`. An `inbox-*.jsonl` that is older than one
+1. Rename it to a new `inbox-<time>.jsonl` that cannot replace a file, and set its time to now (one command
+   for each file): `f="inbox-$(date +%Y%m%d-%H%M%S)-$$-$RANDOM.jsonl"; mv -n inbox.jsonl "$f" && touch "$f"`. An `inbox-*.jsonl` that is older than one
    hour is from a session that stopped: rename it in the same way and do it too.
 2. For each line: if the problem is fixed now, skip it. Else add it (SKILL.md, "Add one issue")
    as `type:bug`, in your own short sentences.

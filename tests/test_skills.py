@@ -92,6 +92,12 @@ class SkillsTest(unittest.TestCase):
         for needle in ("do not show the finishing menu", "do not ask for the execution method", "never merge"):
             self.assertIn(needle, text)
 
+    def test_claims_end_when_the_user_must_answer(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ("Released: waits for the user", "another session works on", "PR of the parent"):
+            self.assertIn(needle, text)
+
     def test_plans_become_issues(self):
         with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
             text = f.read()
