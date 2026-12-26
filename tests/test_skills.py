@@ -37,22 +37,39 @@ class SkillsTest(unittest.TestCase):
                 self.assertIn(needle, text)
 
     def test_backlog_has_inbox(self):
-        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+        with open(os.path.join(SKILLS, "backlog", "references", "files.md"), encoding="utf-8") as f:
             text = f.read()
-        for needle in ("## Inbox", "inbox.jsonl", "empty the inbox"):
+        # Jev can append while the skill works: move the file first, never clear the live one.
+        for needle in ("## Inbox", "inbox.jsonl", "inbox-work.jsonl", "## Public repository"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
     def test_backlog_uses_github_issues(self):
         with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
-        for needle in ("hasIssuesEnabled", "viewerPermission", "`later`", "`needs-me`", "--body-file",
-                       "Fixes #N", "## Public repository", "backlog: files", "gh search issues --author @me"):
+        for needle in ("hasIssuesEnabled", "viewerPermission", "`needs-me`", "`in-progress`",
+                       "`in-review`", "`priority:p2`", "--parent", "--blocked-by", "--body-file", "next.jq",
+                       "references/files.md", "Fixes #N", "backlog: files", "gh search issues --author @me"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
         for line in text.splitlines():  # in a fork, gh without -R can take the upstream repository
             if line.startswith(("gh issue", "gh label")):
                 self.assertIn("-R <owner>/<repo>", line)
+
+    def test_backlog_next_fields_match_the_command(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            line = next(x for x in f if x.startswith("gh issue list") and "next.jq" in x)
+        with open(os.path.join(SKILLS, "backlog", "next.jq"), encoding="utf-8") as f:
+            query = f.read()
+        fields = line.split("--json ")[1].split()[0].split(",")
+        self.assertEqual(sorted(fields), sorted(["number", "title", "url", "labels", "parent", "blockedBy", "subIssues"]))
+        for field in fields:
+            self.assertIn(field, query)
+
+    def test_plans_become_issues(self):
+        with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("one sub-issue per task", text)
 
     def test_learn_knows_new_fields(self):
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:

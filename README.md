@@ -14,8 +14,10 @@ execute, review). devkit adds only:
   (a bug you report) goes to the project's backlog inbox; pasted text is not judged. In
   Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
-- the skills `ask-codex` and `backlog`. The backlog is in GitHub issues with the labels `later` and
-  `needs-me`. It uses files in the store without `gh`, without write access, or with the line
+- the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a
+  parent issue with sub-issues, "blocked by" gives the order, and labels show the kind, the priority
+  (`priority:p0` to `p2`) and the state (`needs-me`, `in-progress`, `in-review`). It
+  uses files in the store without `gh`, without write access, or with the line
   `backlog: files` in the project's `rules.md`. In a public repository Claude asks first;
 - [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
   and CI watches run in a split pane below the agent (a tab if a split is already open),
