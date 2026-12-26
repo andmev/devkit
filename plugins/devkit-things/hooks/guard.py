@@ -20,7 +20,8 @@ PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
 OPERATORS = ";&|()<>\n"
 DEPLOY_SCRIPT = re.compile(r"^deploy([-_.].*)?\.(mjs|cjs|js|ts|sh|py)$")
 DEPLOY_TASK = re.compile(r"^(deploy|release|publish)([:-]|$)")
-DONE_KEYS = {"completed", "canceled", "trashed", "completion-date"}
+# "archived" on a heading completes its open to-dos.
+DONE_KEYS = {"completed", "canceled", "trashed", "archived", "completion-date"}
 
 
 def repo_key(url):

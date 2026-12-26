@@ -108,7 +108,7 @@ class GuardTest(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 self.assertEqual(self.things(prefix + "DeleteItems", items=[]), "deny")
                 for key, value in (("completed", True), ("canceled", True), ("trashed", True),
-                                   ("completion-date", "2026-12-26T10:00:00Z")):
+                                   ("archived", True), ("completion-date", "2026-12-26T10:00:00Z")):
                     item = {"type": "to-do", "operation": "update", "id": "x", "attributes": {key: value}}
                     self.assertEqual(self.things(prefix + "CreateOrUpdateItems", items=[item]), "deny", key)
                 note = {"type": "to-do", "operation": "update", "id": "x",

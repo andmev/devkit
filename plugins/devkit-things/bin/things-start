@@ -1,0 +1,181 @@
+#!/bin/bash
+# things-start <Things to-do ID>   Open Claude in plan mode, in a new worktree of the to-do's repository.
+# things-start guard               The PreToolUse hook of these sessions (hooks/guard.py).
+#
+# The user runs it with the Shortcut "Start" (Things -> Rex) or by hand. Agents never run it.
+# macOS bash 3.2. Settings: ~/.devkit/things.json (see README.md).
+set -u
+plugin=$(cd "$(dirname "$0")/.." && pwd)
+devkit=${DEVKIT_HOME:-$HOME/.devkit}
+cli=${THINGSCLI:-/Applications/Things3.app/Contents/MacOS/thingscli}
+launcher=$HOME/.local/bin/things-start
+
+if [ "${1:-}" = guard ]; then
+  # Not the python3 of the project folder: a version manager could refuse to run there.
+  python=/usr/bin/python3
+  [ -x "$python" ] || python=python3
+  exec "$python" "$plugin/hooks/guard.py"
+fi
+
+die() { echo "things-start: $*" >&2; exit 1; }
+say() { echo "things-start: $*"; }
+
+# Print the item with this ID as JSON, or nothing if Things does not have it.
+find_item() {
+  local tmp pid line="" i=0
+  tmp=$(mktemp -d) || return 1
+  mkfifo "$tmp/in" || return 1
+  exec 3<>"$tmp/in"
+  "$cli" mcp <"$tmp/in" >"$tmp/out" 2>/dev/null 3>&- &
+  pid=$!
+  cat >&3 <<JSON
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"things-start","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"FindItems","arguments":{"ids":["$1"],"status":["open","completed","canceled"]}}}
+JSON
+  while [ -z "$line" ] && [ $i -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+    line=$(jq -c 'select(.id == 2)' "$tmp/out" 2>/dev/null)
+  done
+  exec 3>&-
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  rm -rf "$tmp"
+  [ "$(printf '%s' "$line" | jq -r '.result.structuredContent.items | type' 2>/dev/null)" = array ] || return 1
+  printf '%s' "$line" | jq -c '.result.structuredContent.items[0] // empty'
+}
+
+attr() { printf '%s' "$1" | jq -r --arg k "$2" '.attributes[$k] // empty'; }
+kind() { printf '%s' "$1" | jq -r '.type'; }
+
+# git@github.com:O/r.git -> github.com/o/r
+repo_key() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' |
+    sed -E 's#^[a-z+]+://##; s#^[^@/]*@##; s#:[0-9]+/#/#; s#:#/#; s#/+$##; s#\.git$##'
+}
+
+running() { lsof -a -c claude -d cwd -Fn 2>/dev/null | grep -qxF "n$worktree"; }
+
+copy_local_files() {
+  [ -f "$repo/.worktreeinclude" ] || return 0
+  git -C "$repo" ls-files -z --others --ignored --exclude-from="$repo/.worktreeinclude" |
+    while IFS= read -r -d '' file; do
+      case "$file" in node_modules/* | */node_modules/* | .claude/worktrees/*) continue ;; esac
+      git -C "$repo" check-ignore -q -- "$file" || continue
+      [ -e "$worktree/$file" ] && continue
+      mkdir -p "$worktree/$(dirname "$file")" && cp -p "$repo/$file" "$worktree/$file" || exit 1
+    done
+}
+
+# ---- checks: they change nothing ----
+
+id=${1:-}
+[[ $id =~ ^[A-Za-z0-9]{20,24}$ ]] || die "'$id' is not a Things ID"
+for tool in jq git claude lsof; do
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+done
+[ -x "$cli" ] || die "Things is not installed ($cli)"
+[ -f "$devkit/things.json" ] || die "$devkit/things.json does not exist"
+[ -x "$launcher" ] || die "the launcher $launcher does not exist"
+
+tries=${THINGS_START_WAIT:-5}
+while :; do
+  item=$(find_item "$id") || die "Things does not answer. Open Things on the Mac and try again"
+  [ -n "$item" ] && break
+  [ "$tries" -gt 0 ] || die "the to-do is not found. Is it synced to this Mac?"
+  tries=$((tries - 1))
+  say "the to-do is not on this Mac yet, waiting for the sync"
+  sleep 2
+done
+[ "$(kind "$item")" = to-do ] || die "the item is not a to-do"
+[ -z "$(attr "$item" trashed)" ] || die "the to-do is in the Trash"
+[ -z "$(attr "$item" completed)$(attr "$item" canceled)" ] || die "the to-do is already completed or canceled"
+
+project_id=$(attr "$item" list-id)
+[ -n "$project_id" ] || die "the to-do has no project. Move it to a project first"
+project=$(find_item "$project_id") || die "Things does not answer"
+[ -n "$project" ] && [ "$(kind "$project")" = project ] || die "the to-do has no project. Move it to a project first"
+[ -z "$(attr "$project" trashed)" ] || die "the project of the to-do is in the Trash"
+
+entry=$(jq -c --arg p "$project_id" '.projects[$p] // empty' "$devkit/things.json") || die "things.json is broken"
+[ -n "$entry" ] || die "the project '$(attr "$project" title)' has no repository in $devkit/things.json"
+delivery=$(printf '%s' "$entry" | jq -r '.delivery // "local"')
+repo=$(cd "$(printf '%s' "$entry" | jq -r .path)" 2>/dev/null && pwd -P) || die "the folder of the repository does not exist"
+want=$(printf '%s' "$entry" | jq -r .repo)
+origin=$(git -C "$repo" config --get remote.origin.url)
+[ "$(repo_key "$origin")" = "$(repo_key "$want")" ] || die "origin of $repo is '$origin', not $want"
+
+branch=claude/things-$id
+worktree=$repo/.claude/worktrees/things-$id
+
+# ---- one start at a time for each to-do ----
+
+lock=$devkit/things-lock-$id
+if ! mkdir "$lock" 2>/dev/null; then
+  sleep 1 # the other start may not have written its pid yet
+  kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null && die "this to-do is already starting"
+  rm -f "$lock/pid"
+  rmdir "$lock" 2>/dev/null
+  mkdir "$lock" || die "cannot make $lock"
+fi
+trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null' EXIT
+trap 'exit 130' INT TERM HUP
+echo $$ >"$lock/pid"
+running && die "Claude already works on this to-do. Look for its session in Rex"
+
+# ---- worktree ----
+
+say "$(attr "$item" title)"
+git -C "$repo" fetch -q origin || die "git fetch failed. Nothing was started"
+base=origin/develop
+git -C "$repo" rev-parse -q --verify "refs/remotes/$base" >/dev/null || base=origin/main
+earlier=""
+if [ -e "$worktree/.git" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+  earlier=" It has work from an earlier start: look at \`git log\` and \`git status\` first and continue it."
+fi
+if [ ! -e "$worktree/.git" ]; then
+  git -C "$repo" worktree prune
+  if [ -n "$earlier" ]; then
+    git -C "$repo" worktree add -q "$worktree" "$branch" || die "cannot make the worktree"
+  else
+    git -C "$repo" worktree add -q --no-track -b "$branch" "$worktree" "$base" || die "cannot make the worktree"
+  fi
+fi
+copy_local_files || die "cannot copy the files that .worktreeinclude names"
+
+# ---- guard and settings ----
+
+command_line="$(printf '%q' "$launcher") guard"
+jq -n --arg guard "$command_line" '{
+  useAutoModeDuringPlan: false,
+  inputNeededNotifEnabled: true,
+  permissions: {allow: ["mcp__things__FindItems", "mcp__things__GetListContents"]},
+  hooks: {PreToolUse: [{matcher: "Bash|Monitor|mcp__[Tt]hings.*",
+    hooks: [{type: "command", command: $guard, timeout: 20, onFailure: "block"}]}]}
+}' >"$lock.json" && mv "$lock.json" "$devkit/things-session.json" || die "cannot write the settings file"
+jq -n --arg cwd "$worktree" '{tool_name: "Bash", tool_input: {command: "git push origin main"}, cwd: $cwd}' |
+  "$launcher" guard | grep -q '"deny"' || die "the guard does not work. Nothing was started"
+
+# ---- Claude ----
+
+case $delivery in
+  pr) how="push the branch \`$branch\` and open a draft PR into \`${base#origin/}\`. The user merges it." ;;
+  develop) how="commit on this branch only. When the work is ready, ask the user. After a yes: \`git push origin HEAD:develop\` (it deploys to dev). Push nothing else." ;;
+  *) how="commit on this branch only. Do not push and do not open a PR." ;;
+esac
+prompt=$(cat "$plugin/prompt.md")
+prompt=${prompt//\{ID\}/$id}
+prompt=${prompt//\{BRANCH\}/$branch}
+prompt=${prompt//\{BASE\}/$base}
+prompt=${prompt//\{EARLIER\}/$earlier}
+prompt=${prompt//\{DELIVERY\}/$how}
+name=$(printf '%s' "$item" |
+  jq -r '"Things: " + (.attributes.title // "" | gsub("[^\\p{L}\\p{N} ._-]"; " ") | gsub(" +"; " ") | .[:60])')
+
+cd "$worktree" || die "cannot open the worktree"
+running && die "Claude already works on this to-do. Look for its session in Rex"
+rm -f "$lock/pid"
+rmdir "$lock"
+trap - EXIT
+exec claude --permission-mode plan --remote-control "$name" --settings "$devkit/things-session.json" "$prompt"
