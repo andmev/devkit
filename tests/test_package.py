@@ -55,6 +55,22 @@ class PackageTest(unittest.TestCase):
         deps = load(JSON_FILES[1]).get("dependencies", [])
         self.assertIn("superpowers", [d["name"] if isinstance(d, dict) else d for d in deps])
 
+    def test_things_plugin(self):
+        root = os.path.join(ROOT, "plugins", "devkit-things")
+        self.assertEqual([p["name"] for p in load(JSON_FILES[0])["plugins"]], ["devkit", "devkit-things"])
+        self.assertEqual(load(os.path.join(root, ".claude-plugin", "plugin.json"))["name"], "devkit-things")
+        for script in ("bin/things-start", "launcher/things-start"):
+            self.assertTrue(os.access(os.path.join(root, script), os.X_OK), script)
+
+    def test_devkit_does_not_know_things(self):
+        # Containers and other computers install only `devkit`.
+        for folder, _, files in os.walk(PLUGIN):
+            for name in files:
+                if name.endswith(".pyc"):
+                    continue
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    self.assertNotRegex(f.read(), r"thingscli|things-start|Things app|mcp__things", name)
+
 
 if __name__ == "__main__":
     unittest.main()

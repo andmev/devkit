@@ -137,6 +137,48 @@ copilot plugin marketplace remove devkit
 
 The store (`~/.devkit/`) and `~/.claude/feedback/` stay. Delete them by hand if you want.
 
+## devkit-things (only a Mac with Things)
+
+A second, separate plugin. Install it only on the Mac that has the [Things](https://culturedcode.com/things/)
+app. Containers and other computers install `devkit` alone, which never names Things.
+
+`things-start <to-do ID>` starts Claude for one Things to-do: it finds the repository of the Things
+project, makes the worktree `.claude/worktrees/things-<ID>` from `origin/develop` (else `origin/main`)
+and opens Claude in plan mode with high effort. On the iPhone, iPad and Mac, a Shortcut runs it:
+Things "Get Selected Items", then Rex "New Rex Session" on this Mac with the command
+`things-start <ID>`. The user runs it, never an agent.
+
+```bash
+claude plugin install devkit-things@devkit --scope user
+cp ~/.claude/plugins/marketplaces/devkit/plugins/devkit-things/launcher/things-start ~/.local/bin/
+```
+
+It needs `jq`, the Things MCP server (`claude mcp get things`) and `~/.devkit/things.json`:
+
+```json
+{"projects": {"<Things project ID>": {"repo": "github.com/<owner>/<repo>",
+                                      "path": "~/Developer/<repo>", "delivery": "pr"}}}
+```
+
+`path` starts with `/` or `~/`.
+
+| `delivery` | What Claude may do with the finished work |
+|---|---|
+| `pr` | push its own branch and open a draft PR |
+| `local` (default) | commit only |
+| `develop` | commit; after a yes of the user, push to `develop` |
+
+A guard acts in these sessions only. It denies PR merges, pushes to shared branches, force pushes,
+tags, releases, deploys, and completing or deleting Things items. It stops the usual commands, not every
+possible way. What it cannot read, such as an unknown variable as the branch of a push, it denies. If it breaks, the command is blocked.
+
+When Claude waits for the user (it finished, or it needs an approval) and nobody types, a hook moves the
+to-do to Today with a reminder in one to two minutes. Things then notifies on every device. The user
+checks the to-do off.
+
+Remove it: `claude plugin uninstall devkit-things@devkit --scope user`, then delete
+`~/.local/bin/things-start`, `~/.devkit/things.json` and `~/.devkit/things-session.json`.
+
 ## Coming from devkit v2
 
 v2 had other parts (setup, plan, exec, Kiro, OpenCode). Remove them before you install v3:

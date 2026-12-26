@@ -1,0 +1,8 @@
+{
+  "name": "devkit-things",
+  "version": "0.1.0",
+  "description": "Start Claude for a Things to-do: worktree, plan mode and a guard. Only for a Mac with Things.",
+  "author": { "name": "andmev" },
+  "repository": "https://github.com/andmev/devkit",
+  "license": "MIT"
+}
