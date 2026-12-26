@@ -119,7 +119,7 @@ class SessionStartTest(unittest.TestCase):
             f.write("")
         self.assertNotIn("problem(s) that the user reported", self.context())
         # A session stopped while it sorted the inbox: its lines still wait.
-        with open(os.path.join(self.store, "backlog", "inbox-work.jsonl"), "w") as f:
+        with open(os.path.join(self.store, "backlog", "inbox-1530.jsonl"), "w") as f:
             f.write('{"prompt": "a"}\n')
         self.assertIn("1 problem(s) that the user reported wait in " + inbox, self.context())
 
@@ -163,6 +163,17 @@ class SessionStartTest(unittest.TestCase):
                 text = self.resume_context(source)
                 self.assertIn("1 unhandled unhappy record", text)
                 self.assertNotIn("devkit store:", text)
+
+    def test_resume_tells_about_the_inbox(self):
+        self.context()  # makes the store
+        with open(os.path.join(self.store, "backlog", "inbox.jsonl"), "w") as f:
+            f.write('{"prompt": "a"}\n')
+        self.assertIn("1 problem(s)", self.resume_context("resume"))
+
+    def test_resume_tells_that_jev_fails(self):
+        with open(os.path.join(self.fb, "jev-status.json"), "w") as f:
+            json.dump({"state": "error", "fails": 3, "error": "down"}, f)
+        self.assertIn("Jev failed", self.resume_context("resume"))
 
     def test_resume_without_records_is_empty(self):
         self.assertEqual(self.resume_context("resume"), "")

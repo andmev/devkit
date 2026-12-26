@@ -1,5 +1,13 @@
 # Backlog: types and order
 
+## Labels
+
+Run `gh label list -R <owner>/<repo> --limit 200`. Type and area labels that the issues use already stay
+as they are (`UI`, `type:spike`). The priority labels, `needs-me`, `in-progress` and `in-review` always
+have these names: `next.jq` reads them. Create a missing label before you use it:
+`gh label create <name> -R <owner>/<repo> --color <hex> --description "<meaning>"`.
+Colors: p0 B60205, p1 D93F0B, p2 C5DEF5, needs-me FBCA04, in-progress 1D76DB, in-review 5319E7.
+
 ## Types
 
 Give each issue exactly one type label. The type says what the result is and what proves it. When you
@@ -20,6 +28,8 @@ create a label, use the text of "Use it when" as its description.
 | `type:research` | the answer is not known; the result is a decision, not product code | the answer with its sources, in a comment | none | C2E0C6 |
 
 - Two types fit: take the main result. Wrong behavior is always `type:bug`, also when the fix is large.
+- No access to the other system yet (no key, no account): the task ends with the error case, and a
+  `needs-me` task after it makes the real call.
 - Two results of different types are two issues with "blocked by" (research first, then the feature).
 - Tests and documentation of a feature belong to the task of the feature. They are not separate tasks.
 - A parent has the type of the whole result. Its sub-issues have their own types.
@@ -51,7 +61,9 @@ the order:
 - A repository that has its own codes (`M1.1.2.a:`) continues them.
 - The title says the result in at most about 60 characters. No type, priority or file name in it.
 
-Three things must say the same: the code, "blocked by" and the position in the sub-issue list.
+Three things must say the same: the code, "blocked by" and the position in the sub-issue list. So a task
+is blocked by the tasks with the number before it. No reason to wait? Then give both the same number
+and letters.
 
 ## Add or move a task
 

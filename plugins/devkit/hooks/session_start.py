@@ -3,6 +3,7 @@
 (Copilot CLI only), the Rex location (Copilot CLI in Rex only), Jev and issue-inbox notes
 and a learn reminder (only the reminder on a Claude Code resume or fork,
 which keeps its old context). Prints one JSON object. Always exits 0."""
+import glob
 import json
 import os
 import shutil
@@ -69,7 +70,7 @@ def jev_status() -> str:
 
 def inbox_reminder(store: str) -> str:
     path = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
-    n = sum(bool(s.strip()) for p in (path, path.replace(".jsonl", "-work.jsonl")) for s in _read(p).splitlines())
+    n = sum(bool(s.strip()) for p in glob.glob(path.replace(".jsonl", "*.jsonl")) for s in _read(p).splitlines())
     return ("devkit: %d problem(s) that the user reported wait in %s. Sort them with the "
             "devkit:backlog skill (inbox)." % (n, path)) if n else ""
 
@@ -90,7 +91,7 @@ def main() -> None:
         event = lib.read_event()
         cwd = str(event.get("cwd") or os.getcwd())
         if h == "claude" and event.get("source") in ("resume", "fork"):  # old context stays
-            text = learn_reminder()
+            text = "\n\n".join(filter(None, (jev_status(), inbox_reminder(lib.store_dir(cwd)), learn_reminder())))
         else:
             text = build_context(cwd, h, os.path.expanduser("~"))
     except Exception:

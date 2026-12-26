@@ -2,7 +2,8 @@
 """UserPromptSubmit hook: ask TypeSafe Jev what the prompt does, given the agent's last
 message: a correction of the agent (append a record to <feedback>/unhappy.jsonl, tell the
 agent to run learn now), design feedback (nothing), an issue (append it to the project's
-<store>/backlog/inbox.jsonl, tell the agent) or an instruction (nothing). Pasted text is not
+<store>/backlog/inbox.jsonl, tell the agent) or an instruction (nothing). When the prompt
+starts large new work, tell the agent to make issues and work them to the end. Pasted text is not
 judged. <feedback>/jev-status.json says if Jev works. Always exits 0.
 
 Source: andmev/devkit core/hooks/jev_prompt.py @ 226c5b0 (v2). Cut only: removed the
@@ -23,6 +24,7 @@ import lib  # noqa: E402
 
 THRESHOLD = 0.8        # correction
 ISSUE_THRESHOLD = 0.5  # issue: Jev's top choice is enough
+WORK_THRESHOLD = 0.6   # large new work
 MAX_CHARS = 4000
 AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
 TAIL_BYTES = 1 << 20   # read only the end of the transcript
@@ -44,6 +46,20 @@ QUESTIONS = {
             "issue": "Reports a bug or problem in the project, a tool or a machine, not "
                      "caused by the agent.",
             "instruction": "Gives a task, an answer, approval or a question; neutral.",
+        },
+    },
+    "work": {
+        "type": "choice",
+        "instructions": CTX + "What work does `user_message` start?",
+        "criteria": {
+            "large": "Orders new work on the project that needs several steps: a new feature, an "
+                     "integration with another service, a redesign, a migration, a large fix or "
+                     "an investigation that leads to a change.",
+            "small": "Orders one small, clear change or one single action: change a text or a "
+                     "color, rename something, run a command, merge, update a version.",
+            "none": "Starts no new work: a question (also a question whether something can be "
+                    "done), an idea to talk about, an answer, a choice, an approval, thanks, a "
+                    "complaint, or an order to continue work that runs already.",
         },
     },
     "strength": {
@@ -158,6 +174,12 @@ NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now
 ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
          "the devkit:backlog skill (inbox).")
 
+SAVED = "Jev: the user reports a problem (saved in %s). Sort that line after you act on the next note."
+WORK = ("Jev: this looks like new work with several steps. If the user orders this work (not only asks "
+        "about it), follow \"Work in issues\" of the devkit context yourself: with devkit:backlog, make a parent issue "
+        "(or add to the open parent that it belongs to), then work its sub-issues one after the other "
+        "until the parent is done.")
+
 
 def _append(path: str, row: dict) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -182,24 +204,35 @@ def set_status(state: str, error: str = "") -> None:
         pass
 
 
+def answer(answers: dict, name: str) -> tuple:
+    """(choice, probabilities) of one question; empty when Jev gave no complete answer."""
+    try:
+        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()}
+    except Exception:
+        return "", {}
+
+
 def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> None:
-    probs = answers["kind"]["probabilities"]
+    choice, probs = answer(answers, "kind")
+    work, work_probs = answer(answers, "work")
     ts, cwd = time.strftime("%Y-%m-%dT%H:%M:%S"), event.get("cwd", "")
-    notice = ""
-    if float(probs.get("correction", 0)) >= THRESHOLD:
+    notice, store = "", lib.store_dir(cwd) if cwd else ""
+    large = store and work == "large" and work_probs.get("large", 0) >= WORK_THRESHOLD
+    if probs.get("correction", 0) >= THRESHOLD:
         strength, score = parse_strength(answers.get("strength"))
         _append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), {
             "ts": ts, "cwd": cwd, "p": round(float(probs["correction"]), 3), "prompt": clean,
             "strength": strength, "strength_score": score, "harness": harness,
             "kind": "correction", "agent": agent[-300:]})
         notice = NOTICE % (strength or "medium")
-    elif answers["kind"].get("choice") == "issue" and float(probs["issue"]) >= ISSUE_THRESHOLD:
-        store = lib.store_dir(cwd) if cwd else ""
+    elif choice == "issue" and probs.get("issue", 0) >= ISSUE_THRESHOLD:
         inbox = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
         if inbox:
             _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
                             "p": round(float(probs["issue"]), 3)})
-        notice = ISSUE % (" (saved in %s)" % inbox if inbox else "")
+        notice = (SAVED % inbox) if large else ISSUE % (" (saved in %s)" % inbox if inbox else "")
+    if large:
+        notice = (notice + "\n" + WORK).strip()
     if notice and harness == "claude":  # Copilot CLI drops the output of this hook
         print(json.dumps(lib.context_json(notice, harness, "UserPromptSubmit")))
 
@@ -226,7 +259,7 @@ def handle(event: dict) -> None:
         except Exception as exc:
             set_status("error", "%s: %s" % (type(exc).__name__, exc))
             return
-        set_status("ok")
+        set_status("ok") if answer(answers, "kind")[1] else set_status("error", "incomplete answer")
         act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass

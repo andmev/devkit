@@ -184,6 +184,53 @@ class JevTest(unittest.TestCase):
             out = self.run_handle(kind("issue"))
         self.assertIn("devkit:backlog", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
+    # ---- new work becomes issues (2026-12-26) ----
+
+    def work(self, choice, p=0.9, kind_name="instruction", store="/s"):
+        answers = dict(kind(kind_name), work={"choice": choice, "probabilities": {choice: p}})
+        with mock.patch.object(jev.lib, "store_dir", return_value=store):
+            return self.run_handle(answers)
+
+    def test_large_work_tells_agent_to_make_issues(self):
+        ctx = json.loads(self.work("large"))["hookSpecificOutput"]["additionalContext"]
+        for needle in ("devkit:backlog", "parent issue", "until the parent is done"):
+            self.assertIn(needle, ctx)
+
+    def test_other_work_says_nothing(self):
+        self.assertEqual(self.work("small"), "")
+        self.assertEqual(self.work("none"), "")
+        self.assertEqual(self.work("large", 0.55), "")  # not sure
+        self.assertEqual(self.work("large", store=""), "")  # no git repository, no issues
+
+    def test_large_work_does_not_hide_a_correction(self):
+        ctx = json.loads(self.work("large", kind_name="correction"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("learn", ctx)
+        self.assertIn("parent issue", ctx)
+
+    def test_the_agent_checks_that_it_is_an_order(self):
+        self.assertIn("If the user orders this work", jev.WORK)
+
+    def test_a_large_issue_is_saved_and_starts_one_parent(self):
+        # "Sync loses attachments. Can this be fixed?" can be a report and large work.
+        store = os.path.join(self.fb, "store")
+        inbox = os.path.join(store, "backlog", "inbox.jsonl")
+        ctx = json.loads(self.work("large", kind_name="issue", store=store))["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(os.path.exists(inbox))
+        self.assertIn("parent issue", ctx)
+        self.assertIn(inbox, ctx)
+        self.assertNotIn("If you do not fix it in this turn", ctx)  # one instruction, not two
+
+    def test_one_bad_answer_does_not_hide_the_other(self):
+        large = {"choice": "large", "probabilities": {"large": 0.9}}
+        with mock.patch.object(jev.lib, "store_dir", return_value=os.path.join(self.fb, "s")):
+            for bad in (None, "x", {"choice": "issue"}):
+                self.assertIn("parent issue", self.run_handle({"kind": bad, "work": large}))
+            for bad in (None, "x", {"choice": "large"}, {"choice": "large", "probabilities": {"large": None}}):
+                self.assertIn("devkit:backlog", self.run_handle(dict(kind("issue"), work=bad)))
+
+    def test_work_question_is_sent(self):
+        self.assertEqual(set(jev.QUESTIONS["work"]["criteria"]), {"large", "small", "none"})
+
     def status(self):
         with open(os.path.join(self.fb, "jev-status.json")) as f:
             return json.load(f)
@@ -196,6 +243,11 @@ class JevTest(unittest.TestCase):
         with mock.patch.object(jev, "ask_jev", return_value=kind("instruction")):
             jev.handle({"prompt": "c", "cwd": "/x"})
         self.assertEqual((self.status()["state"], self.status()["fails"]), ("ok", 0))
+
+    def test_status_incomplete_answer(self):
+        with mock.patch.object(jev, "ask_jev", return_value={"work": {"choice": "none", "probabilities": {}}}):
+            jev.handle({"prompt": "a", "cwd": "/x"})
+        self.assertEqual(self.status()["state"], "error")
 
     def test_status_no_key(self):
         with mock.patch.object(jev, "api_key", return_value=""):
