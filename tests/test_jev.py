@@ -18,7 +18,8 @@ STRENGTH = {"score": 1.2, "probabilities": {"0": 0.1, "1": 0.8, "2": 0.1}}
 def kind(name, p=0.9):
     probs = {k: 0.0 for k in ("correction", "design_feedback", "issue", "instruction")}
     probs[name] = p
-    return {"kind": {"choice": name, "probabilities": probs}, "strength": STRENGTH}
+    return {"kind": {"choice": name, "probabilities": probs}, "strength": STRENGTH,
+            "work": {"choice": "none", "probabilities": {"none": 1.0}}}
 
 
 UNHAPPY = kind("correction")
@@ -56,9 +57,48 @@ class JevTest(unittest.TestCase):
                          ("medium", 0.9, "claude", "/x"))
 
     def test_happy_writes_nothing(self):
-        with mock.patch.object(jev, "ask_jev", return_value=kind("correction", 0.5)):
+        with mock.patch.object(jev, "ask_jev", return_value=kind("instruction", 0.5)):
             jev.handle({"prompt": "thanks", "cwd": "/x"})
         self.assertEqual(self.records(), [])
+
+    def test_top_choice_is_enough_for_a_correction(self):
+        # Two real complaints of 2026-12-26 had 0.64 and 0.70 and were lost.
+        with mock.patch.object(jev, "ask_jev", return_value=kind("correction", 0.64)):
+            jev.handle({"prompt": "why must I do this", "cwd": "/x"})
+        self.assertEqual(len(self.records()), 1)
+
+    def sent(self, prompt):
+        with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY) as ask:
+            jev.handle({"prompt": prompt, "cwd": "/x"})
+        return ask.call_args[0][0]["user_message"] if ask.called else None
+
+    def test_service_text_is_not_the_users_words(self):
+        # The app puts this text before the prompt. With it, Jev gave 0.8 in place of 0.99.
+        note = '<system-reminder id="1">\nThe user forked.\n</system-reminder id="1">\n'
+        system = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nAn agent stopped.\n\n<task-notification>x</task-notification>"
+        for prompt, words in ((note + note + "\n<!-- reply 1 -->\nwrong again", "wrong again"),
+                              ("wrong again\n" + note, "wrong again"), (system + "\n\nwrong again", "wrong again"),
+                              (note + "<task-notification>done</task-notification>", None), (system, None),
+                              ("[SYSTEM NOTIFICATION - NOT USER INPUT]\nAn agent stopped.", None)):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self.sent(prompt), words)
+
+    def test_words_of_the_user_stay(self):
+        for prompt in ("Why is <system-reminder> mine? You broke it! The tag </system-reminder> is not my text",
+                       "You removed <!-- the header --> from my page"):
+            self.assertEqual(self.sent(prompt), prompt)
+        paste = '<pasted_content id="1">%s</pasted_content id="1">'
+        self.assertEqual(self.sent(paste % "a <!-- b" + " You broke it " + paste % "c --> d"),
+                         "[pasted text] You broke it [pasted text]")
+        start = time.time()
+        self.sent("<!-- " * 20000 + "<system-reminder>" * 5000 + " wrong")
+        self.assertLess(time.time() - start, 1)
+
+    def test_the_agent_judges_when_jev_fails(self):
+        out = io.StringIO()
+        with mock.patch.object(jev, "ask_jev", side_effect=OSError("down")), mock.patch("sys.stdout", out):
+            jev.handle({"prompt": "wrong again", "cwd": "/x"})
+        self.assertIn("devkit:learn", out.getvalue())
 
     def test_prompt_redacted(self):
         with mock.patch.object(jev, "ask_jev", return_value=UNHAPPY) as ask:
@@ -227,6 +267,23 @@ class JevTest(unittest.TestCase):
                 self.assertIn("parent issue", self.run_handle({"kind": bad, "work": large}))
             for bad in (None, "x", {"choice": "large"}, {"choice": "large", "probabilities": {"large": None}}):
                 self.assertIn("devkit:backlog", self.run_handle(dict(kind("issue"), work=bad)))
+
+    def test_one_bad_probability_does_not_hide_the_answer(self):
+        store = os.path.join(self.fb, "s")
+        row = {"choice": "issue", "probabilities": {"issue": 0.94, "correction": None}}
+        with mock.patch.object(jev.lib, "store_dir", return_value=store):
+            self.assertIn("devkit:backlog", self.run_handle({"kind": row, "work": {"choice": "none", "probabilities": {"none": 1}}}))
+
+    def test_the_agent_judges_when_the_answer_is_incomplete(self):
+        out = io.StringIO()
+        with mock.patch.object(jev, "ask_jev", return_value={"work": None}), mock.patch("sys.stdout", out):
+            jev.handle({"prompt": "wrong again", "cwd": "/x"})
+        self.assertIn("devkit:learn", out.getvalue())
+
+    def test_status_says_when_the_work_answer_is_missing(self):
+        with mock.patch.object(jev, "ask_jev", return_value=dict(kind("instruction"), work=None)):
+            jev.handle({"prompt": "a", "cwd": "/x"})
+        self.assertEqual(self.status()["state"], "error")
 
     def test_work_question_is_sent(self):
         self.assertEqual(set(jev.QUESTIONS["work"]["criteria"]), {"large", "small", "none"})

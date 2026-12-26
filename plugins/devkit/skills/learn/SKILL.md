@@ -1,21 +1,27 @@
 ---
 name: learn
-description: Turn the user's recorded frustration (~/.claude/feedback/unhappy.jsonl, written by the devkit Jev hook) into one rule each - a memory note or a dated rule line. Use when the session context says that unhandled unhappy records exist, or when the user says "learn", "what did I complain about", "improve your rules".
+description: Turn the agent's mistakes (~/.claude/feedback/unhappy.jsonl, written by the devkit Jev hooks from complaints of the user and from mistakes that the agent reports itself) into one rule each, and fix the cause in devkit. Use when the session context says that unhandled unhappy records exist, when a hook says that you report a mistake of your own, when a review finds real mistakes in your work, or when the user says "learn", "what did I complain about", "improve your rules".
 ---
 
 # Learn
 
 The devkit Jev hook writes a record when a prompt corrects the agent (the user is unhappy
 with it). Disagreement in a discussion (design feedback) and reports of other problems are
-not recorded here. This skill finds what the agent did wrong and writes one rule, so that it does not
+not recorded here. A second hook writes a record of kind `self` when the agent reports a mistake of
+its own. This skill finds what the agent did wrong and writes one rule, so that it does not
 happen again. It does not ask the user. It acts and reports.
+
+A complaint of the user: do steps 1-7 now, before you answer. A record of kind `self`: do them in one
+background subagent, so that the task does not wait. In both cases, a fix of devkit (step 5) runs in the
+background.
 
 ## Input
 
 - `~/.claude/feedback/unhappy.jsonl`: one JSON object per line: `ts`, `cwd`, `p`, `prompt`
   (secrets removed, pasted text replaced by `[pasted text]`), `strength` (`mild` | `medium`
   | `strong`; missing = `medium`), `harness`; newer records also `kind` (`correction`) and
-  `agent` (the end of what the agent said just before, secrets removed).
+  `agent` (the end of what the agent said just before, secrets removed). Kind `self`: the mistake is
+  in `agent`, and `session` is the name of the transcript file.
 - `~/.claude/feedback/handled.jsonl`: the records that this skill handled.
 
 Print the unhandled records with their id:
@@ -38,7 +44,14 @@ for r in rows("unhappy.jsonl"):
 EOF
 ```
 
-If it prints nothing, say "no new unhappy records" and stop.
+If your brief names a mistake or an id, handle only that one, also when it has no record yet. Else handle
+all records that it prints. If there is nothing, say "no new unhappy records" and stop.
+
+Each record belongs to the project of its `cwd`, not to the project of this session: `<store>` and the
+memory folder below are those of that project.
+
+Take each record before you work on it: `mkdir -p ~/.claude/feedback/taken && mkdir ~/.claude/feedback/taken/<id>`.
+If the second `mkdir` fails, another session has it: skip it, except when the folder is older than two hours.
 
 ## Steps
 
@@ -89,17 +102,33 @@ If it prints nothing, say "no new unhappy records" and stop.
 
      Then add one line to `MEMORY.md` in the same folder:
      `- [Title](<name>.md) — <hook>`.
-5. **Mark as handled.** After the fix is in place, append one line per record to
+5. **Fix the cause in devkit.** Ask: why did devkit let this mistake through? A rule in the text that
+   the agent did not follow needs a check in a hook or a step in a skill, not one more rule. If nothing
+   in devkit could stop it, write "none" and continue. Else, with write access to `andmev/devkit`:
+   - Look at the open pull requests first: is the cause fixed there already? Then note that one and
+     continue with step 6. Else make a worktree with a new branch `claude/learned-<name>` from `origin/main` (never work in the
+     main checkout).
+   - Write a test that fails because of the cause, then the smallest fix. Run the targeted tests, push,
+     open the pull request as a draft with "Not reviewed yet, do not merge". The repository is public: no
+     names of projects or customers, no words of the user. Never merge, and never change the installed plugin.
+   - Hooks and skills are a large change. You start both reviews ("Before you say ready"), fix the real
+     findings and write the result into the pull request. If you cannot start one, tell the main session
+     which one is missing: it starts it.
+   Without write access, or in a project that belongs to an employer: add
+   `~/.devkit/projects/github.com/andmev/devkit/backlog/<date>-<name>.md`.
+6. **Mark as handled.** After the fix is in place, append one line per record to
    `~/.claude/feedback/handled.jsonl`:
-   `{"id": "<id>", "handled": "YYYY-MM-DD", "strength": "<strength>", "action": "memory|rule|merged|none", "file": "<path>", "cause": "<one sentence>"}`
-6. **Report.** One line per change: `<file>: <rule>`. One line per record with action
+   `{"id": "<id>", "handled": "YYYY-MM-DD", "strength": "<strength>", "action": "memory|rule|merged|none", "file": "<path>", "cause": "<one sentence>", "devkit": "<PR or file or none>"}`
+7. **Report.** One line per change: `<file>: <rule>`. One line per record with action
    `none`.
 
 ## Limits
 
+- One step of learning: a mistake in the learning itself is fixed there. It does not start a new learning.
 - Add or make stricter only. Never remove or weaken a rule. If a new rule conflicts with an
   existing one, change neither and report the conflict.
 - One idea per rule. Short. Each rule has its date and cause.
 - Never copy the prompt text, secrets or personal data into a rule, a note or
   `handled.jsonl`.
-- Never write `CLAUDE.md`, `AGENTS.md` or other files in a project repository.
+- Never write `CLAUDE.md`, `AGENTS.md` or other files in a project repository. The only exception is the
+  worktree of devkit in step 5.

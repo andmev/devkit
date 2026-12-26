@@ -92,6 +92,14 @@ class SkillsTest(unittest.TestCase):
         for needle in ("do not show the finishing menu", "do not ask for the execution method", "never merge"):
             self.assertIn(needle, text)
 
+    def test_learning_always_ends(self):
+        def text(name):
+            with open(os.path.join(SKILLS, name, "SKILL.md"), encoding="utf-8") as f:
+                return " ".join(f.read().split())
+        self.assertIn("continue with step 6", text("learn"))
+        self.assertIn("the project of its `cwd`", text("learn"))
+        self.assertIn("not reviewed after the last fixes", text("ask-codex"))
+
     def test_claims_end_when_the_user_must_answer(self):
         with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
             text = " ".join(f.read().split())
@@ -112,6 +120,20 @@ class SkillsTest(unittest.TestCase):
         for needle in ("`kind`", "`agent`", "design feedback"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+    def test_learn_fixes_the_cause_in_devkit(self):
+        with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ("kind `self`", "background subagent", "why did devkit let this mistake through",
+                       "claude/learned", "Never merge", "never change the installed plugin"):
+            self.assertIn(needle, text)
+
+    def test_ready_needs_two_reviews(self):
+        with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ('## Before you say "ready"', "two independent reviews", "not reviewed yet, do not merge",
+                       "in every place of the project"):
+            self.assertIn(needle, text)
 
     def test_learn_memory_folder_uses_main_checkout(self):
         # Claude Code keeps memory under the main checkout, also in a worktree.

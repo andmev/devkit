@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 
 # ---- Event and output -----------------------------------------------------
@@ -46,10 +47,14 @@ SECRET_PATTERNS = [
     r"AKIA[0-9A-Z]{16}", r"xox[abprs]-[A-Za-z0-9\-]{10,}",
     r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",  # JWT
     r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
+    r"""(?i)authorization["']?\s*[:=]\s*["']?\w+\s+[^\s"']+""",
+    r"\b(?:[Bb]asic|BASIC)\s+(?=[A-Za-z+/]*(?:\d|=|[a-z][A-Z]))(?:[A-Za-z0-9+/]{4})+"  # user and password in base64
+    r"(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)(?![\w+/=])",
+    r"://[^\s/:@]*:[^\s/@]+@",                         # user and password in a URL
     r"""(?i)(password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)""",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
     r"[A-Za-z0-9+/_\-]{40,}",                         # long opaque strings
-    r"[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
+    r"(?<![\w.+\-])[\w.+\-]+@[\w\-]+\.[\w.\-]+",                   # e-mail addresses
 ]
 
 
@@ -197,7 +202,20 @@ def _records(path: str) -> list:
     return out
 
 
+def _listdir(path: str) -> list:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
 def unhandled_count(folder: str) -> int:
     done = {str(r.get("id")) for r in _records(os.path.join(folder, "handled.jsonl"))}
+    for name in _listdir(os.path.join(folder, "taken")):  # another session learns from it now
+        try:
+            if time.time() - os.path.getmtime(os.path.join(folder, "taken", name)) < 2 * 3600:
+                done.add(name)
+        except OSError:
+            pass
     return sum(1 for r in _records(os.path.join(folder, "unhappy.jsonl"))
                if record_id(r) not in done)

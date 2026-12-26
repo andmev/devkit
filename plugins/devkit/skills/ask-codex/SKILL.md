@@ -1,6 +1,6 @@
 ---
 name: ask-codex
-description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
+description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
 ---
 
 # Ask Codex
@@ -12,6 +12,8 @@ decide what to do with each finding.
 
 - The user asks for it.
 - A risky change: run it on the plan before the user approves the plan.
+- A large change (a feature, several tasks, hooks, skills, shared rules): run it on the diff before you
+  say that the change is ready. A fresh Opus subagent reviews the same diff.
 - You are stuck: 4 or more failed attempts at the same bug.
 
 Codex is slow (2 to 5 minutes). Do not use it for a small change.
@@ -20,7 +22,8 @@ Codex is slow (2 to 5 minutes). Do not use it for a small change.
 
 One round = one Codex run and your fixes. Do at most 2 rounds for one change. After round
 2, stop. Put the open findings into the final report or record them with `devkit:backlog`.
-Do not start round 3, also if Codex finds new things.
+Do not start round 3, also if Codex finds new things. Did round 2 lead to large fixes? Let a fresh Opus
+agent check them, or say "not reviewed after the last fixes" and leave the decision to the user.
 
 ## Run
 
@@ -65,7 +68,8 @@ rex wait <block> --json    # Bash tool, run_in_background: true
 - If the first command fails or times out, first look for the pane (`rex block ls`): it may
   have started. Only if there is none, use the background Bash run above.
 
-If `codex` is not on PATH or the run fails, say so and continue without it.
+If `codex` is not on PATH or the run fails, say so and continue without it. A large change then has only
+one review: say that, do not say that it is ready.
 
 ## Brief template
 

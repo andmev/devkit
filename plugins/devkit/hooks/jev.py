@@ -22,13 +22,17 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 
-THRESHOLD = 0.8        # correction
-ISSUE_THRESHOLD = 0.5  # issue: Jev's top choice is enough
+THRESHOLD = 0.5        # correction, issue: Jev's top choice is enough
 WORK_THRESHOLD = 0.6   # large new work
 MAX_CHARS = 4000
 AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
 TAIL_BYTES = 1 << 20   # read only the end of the transcript
-PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.S)
+PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S)
+# The app and the harness put this text before or after the words of the user.
+SERVICE = "system-reminder|task-notification"
+SERVICE_RE = re.compile(r"\s*(?:<(%s)\b[^>]*>.*?</\1\b[^>]*>|<!-- reply \d+ -->|"
+                        r"\[SYSTEM NOTIFICATION[^\n]*(?:\n[^\n<]+)*)" % SERVICE, re.S)
+SERVICE_END_RE = re.compile(r"</(%s)\b[^>]*>$" % SERVICE)
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0
 STRENGTH_LEVELS = ("mild", "medium", "strong")
@@ -138,8 +142,8 @@ def last_agent_message(path: str) -> str:
     return ""
 
 
-def ask_jev(state: dict, key: str) -> dict:
-    body = {"model": "jev-latest", "state": state, "questions": QUESTIONS}
+def ask_jev(state: dict, key: str, questions: dict = QUESTIONS) -> dict:
+    body = {"model": "jev-latest", "state": state, "questions": questions}
     req = urllib.request.Request(
         JEV_URL, data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer %s" % key, "Content-Type": "application/json"},
@@ -149,6 +153,23 @@ def ask_jev(state: dict, key: str) -> dict:
     if not isinstance(answers, dict):
         raise ValueError("answers is not a map")
     return answers
+
+
+def own_words(prompt: str) -> str:
+    """The prompt without pasted text and without the service text at its start and its end."""
+    text = PASTED_RE.sub("[pasted text]", prompt)
+    while True:
+        m = SERVICE_RE.match(text)
+        if not m:
+            break
+        text = text[m.end():]
+    text = text.strip()
+    while SERVICE_END_RE.search(text[-200:]):
+        start = text.rfind("<" + SERVICE_END_RE.search(text[-200:]).group(1))
+        if start < 0:
+            break
+        text = text[:start].strip()
+    return text
 
 
 def with_deadline(fn, seconds: float):
@@ -174,6 +195,8 @@ NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now
 ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
          "the devkit:backlog skill (inbox).")
 
+NO_ANSWER = ("Jev did not answer. Judge yourself: if the user complains about your work in this message, "
+             "run the devkit:learn skill now, then answer.")
 SAVED = "Jev: the user reports a problem (saved in %s). Sort that line after you act on the next note."
 WORK = ("Jev: this looks like new work with several steps. If the user orders this work (not only asks "
         "about it), follow \"Work in issues\" of the devkit context yourself: with devkit:backlog, make a parent issue "
@@ -207,7 +230,8 @@ def set_status(state: str, error: str = "") -> None:
 def answer(answers: dict, name: str) -> tuple:
     """(choice, probabilities) of one question; empty when Jev gave no complete answer."""
     try:
-        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()}
+        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()
+                                         if isinstance(v, (int, float))}
     except Exception:
         return "", {}
 
@@ -218,14 +242,14 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
     ts, cwd = time.strftime("%Y-%m-%dT%H:%M:%S"), event.get("cwd", "")
     notice, store = "", lib.store_dir(cwd) if cwd else ""
     large = store and work == "large" and work_probs.get("large", 0) >= WORK_THRESHOLD
-    if probs.get("correction", 0) >= THRESHOLD:
+    if choice == "correction" and probs.get("correction", 0) >= THRESHOLD:
         strength, score = parse_strength(answers.get("strength"))
         _append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), {
             "ts": ts, "cwd": cwd, "p": round(float(probs["correction"]), 3), "prompt": clean,
             "strength": strength, "strength_score": score, "harness": harness,
             "kind": "correction", "agent": agent[-300:]})
         notice = NOTICE % (strength or "medium")
-    elif choice == "issue" and probs.get("issue", 0) >= ISSUE_THRESHOLD:
+    elif choice == "issue" and probs.get("issue", 0) >= THRESHOLD:
         inbox = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
         if inbox:
             _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
@@ -240,15 +264,12 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
 def handle(event: dict) -> None:
     """Never raises."""
     try:
-        prompt = str(event.get("prompt") or "").strip()
-        if not prompt:
+        own = own_words(str(event.get("prompt") or ""))
+        if not own.replace("[pasted text]", "").strip():  # nothing that the user wrote
             return
         key = api_key()
         if len(key) < 20 or " " in key:   # not an API key: never send it
             set_status("no_key")
-            return
-        own = PASTED_RE.sub("[pasted text]", prompt)
-        if not own.replace("[pasted text]", "").strip():  # only pasted text: not the user's words
             return
         clean = lib.redact_secrets(own)[:MAX_CHARS]
         agent = last_agent_message(event.get("transcript_path") or "")
@@ -258,8 +279,15 @@ def handle(event: dict) -> None:
             answers = with_deadline(lambda: ask_jev(state, key), JEV_TIMEOUT)
         except Exception as exc:
             set_status("error", "%s: %s" % (type(exc).__name__, exc))
+            if lib.harness() == "claude":
+                print(json.dumps(lib.context_json(NO_ANSWER, "claude", "UserPromptSubmit")))
             return
-        set_status("ok") if answer(answers, "kind")[1] else set_status("error", "incomplete answer")
+        if all(answer(answers, q)[1] for q in ("kind", "work")):
+            set_status("ok")
+        else:
+            set_status("error", "incomplete answer")
+            if not answer(answers, "kind")[1] and lib.harness() == "claude":
+                print(json.dumps(lib.context_json(NO_ANSWER, "claude", "UserPromptSubmit")))
         act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass
