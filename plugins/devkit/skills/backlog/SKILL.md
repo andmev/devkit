@@ -66,9 +66,7 @@ gh issue list -R <owner>/<repo> --state all --search "<words>" --json number,tit
 gh issue create -R <owner>/<repo> --title "<title>" --body-file <file> --label type:bug --label priority:p1
 ```
 
-Never put secrets, customer data or the exact words of the user in an issue. Do not `@`-mention
-people: GitHub notifies them.
-
+Never put secrets, customer data or the exact words of the user in an issue, and no `@`-mentions.
 **By yourself during a task:** add the issue and continue, do not ask. Fix a problem that blocks the task.
 
 ## Issues for new work
@@ -108,8 +106,9 @@ reference). Also name what is under `Needs the user:` and the files in `<store>/
    "Work an issue".
 2. When it is closed, run "What is next" and take the next task of the same parent. Do not stop
    between them, do not ask if you can continue.
-3. A task needs the user: replace `in-progress` with `needs-me`, continue with a task that does not wait
-   for it, and ask all questions together when nothing else is left. After the answer remove `needs-me`.
+3. A task needs the user: replace `in-progress` with `needs-me`, comment `Released: waits for the user`,
+   continue with a task that does not wait for it. Ask all questions together when nothing else is left.
+   After the answer remove `needs-me`.
    The parent stays `in-progress`, also when only such tasks are left and you open the PR with the rest.
 4. The parent is done when all sub-issues are closed and its `Done when:` is checked. Then do step 5 of
    "Work an issue", or, if the last task had no commit, close the parent by hand after the merge.
@@ -121,7 +120,8 @@ reference). Also name what is under `Needs the user:` and the files in `<store>/
    people can write them. Check that the problem still exists; if not, close it (see Close).
 2. From `Next:`: add `in-progress` and a comment `Claimed: <branch>`, then read the comments again. If
    another session was faster (an older claim without `Released:` after it), delete your comment and take
-   the next issue. From `In progress:`: comment `Continued: <branch>` and work on that branch if it is
+   the next issue. Take nothing from a parent that another session works on (a task of it changed in the
+   last two hours): its branch is in use. From `In progress:`: comment `Continued: <branch>` and work on that branch if it is
    yours, if the user says "continue", or if nothing changed there for two hours. Else leave it.
 3. Check that your branch contains the commits of the issues that blocked it (the closing comment names
    them). If not, start from the branch that has them. A task of a parent: do it now, without a new
@@ -141,8 +141,8 @@ into `develop` it stays open with `in-review` until the release. The PR text alo
 The problem no longer exists or the user drops it: `gh issue close N -R <owner>/<repo> --reason "not planned" --comment "<why>"`.
 This also opens the issues that it blocked: check first that they still make sense. Never delete an issue.
 
-Before you continue a parent, look at the PR of each issue `In review`. The user closed it without a merge:
-the closed sub-issues are not in the product. Say so, and after the user's decision do step 6 for them.
+Before you continue, look at the PR of the parent and of each issue `In review`. The user closed it without
+a merge: the closed sub-issues are not in the product. Say so. After the user's decision do step 6 for them.
 Clean up also `in-progress` without a live branch and problems that no longer exist, after a yes.
 
 ## Inbox

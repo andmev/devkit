@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 
 from tests import helpers
@@ -113,6 +114,24 @@ class NextTest(unittest.TestCase):
                 for (n, t), bl in zip(subs, blocks)]
         self.assertNotIn("Fix the order", self.groups(*items((), (2,), (3,))))
         self.assertEqual(self.groups(*items((), (2,), (2,)))["Fix the order"], [4])  # E1.3 does not wait for E1.2
+
+    def test_a_blocker_in_another_repository_has_its_own_codes(self):
+        there = {"number": 9, "state": "OPEN", "title": "E5: api", "url": "https://github.com/other/repo/issues/9"}
+        shop = issue(2, title="E2: shop")
+        shop["blockedBy"]["nodes"] = [there]
+        self.assertEqual(self.groups(shop), {"Blocked": [2]})
+        self.assertIn("waits for other/repo#9", self.lines(shop)["Blocked"][0])
+        a, b = issue(3, title="E1.1: x", parent=1), issue(4, title="E1.2: y", parent=1)
+        b["blockedBy"]["nodes"] = [there]  # it can wait for E1.1 there: nobody can see it here
+        self.assertNotIn("Fix the order", self.groups(issue(1, title="E1: p", subs=((3, "E1.1: x"), (4, "E1.2: y"))), a, b))
+
+    def test_a_product_name_is_not_a_code(self):
+        self.assertEqual(self.groups(issue(1, title="D1: migration fails"), issue(2, title="D1: slow query")), {"Next": [1, 2]})
+
+    def test_many_issues_are_fast(self):
+        start = time.time()
+        self.groups(*[issue(n, blocked=[(n - 1, "OPEN")] if n > 1 else []) for n in range(1, 301)])
+        self.assertLess(time.time() - start, 3)
 
     def test_later_priorities(self):  # some repositories also have p3
         self.assertEqual(self.groups(issue(1, "priority:p2"), issue(2, "priority:p3")), {"Later": [1, 2]})
