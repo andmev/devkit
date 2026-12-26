@@ -62,6 +62,9 @@ is down, do the work the normal way.
 devkit store: {store}
 - Save superpowers specs to `{store}/specs/` and plans to `{store}/plans/`. Never save them
   to `docs/superpowers/` in the repository.
+- After the user approves a plan with two or more tasks, make its issues with `devkit:backlog`: a
+  parent, one sub-issue per task, "blocked by" for the order. Keep them current while you work.
 - Never commit, stage or push store files.
 - A problem that you find during a task and that does not block the task: record it with
-  `devkit:backlog` in `{store}/backlog/`. Do not fix it in the task.
+  `devkit:backlog` (GitHub issues; files in `{store}/backlog/` when it cannot use them). Do not
+  fix it in the task.

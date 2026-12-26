@@ -1,0 +1,133 @@
+"""next.jq of the backlog skill: which issue comes next. Input as `gh issue list --json` gives it."""
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+from tests import helpers
+
+JQ = os.path.join(helpers.ROOT, "plugins", "devkit", "skills", "backlog", "next.jq")
+HERE = "https://github.com/o/r/issues/"
+
+
+def issue(n, labels="", parent=None, blocked=(), subs=(), base=HERE, title=None):
+    """blocked: (number, state[, title]); subs: number or (number, title)."""
+    blocked = [(b + ("t%d" % b[0],))[:3] for b in blocked]
+    subs = [s if isinstance(s, tuple) else (s, "t%d" % s) for s in subs]
+    return {"number": n, "title": title or "t%d" % n, "url": HERE + str(n),
+            "labels": [{"name": x} for x in labels.split()],
+            "parent": {"number": parent, "title": "t%d" % parent, "url": base + str(parent)} if parent else None,
+            "blockedBy": {"nodes": [{"number": b, "state": s, "title": t} for b, s, t in blocked]},
+            "subIssues": {"nodes": [{"number": s, "url": HERE + str(s), "title": t, "state": "OPEN"} for s, t in subs]}}
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class NextTest(unittest.TestCase):
+    def groups(self, *items):
+        out = {}
+        for name, lines in self.lines(*items).items():
+            out[name] = [int(x[1:].split()[0]) for x in lines]
+        return out
+
+    def lines(self, *items):
+        p = subprocess.run(["jq", "-r", "-f", JQ], input=json.dumps(items), capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out, name = {}, None
+        for line in p.stdout.splitlines():
+            if line.startswith("#"):
+                out[name].append(line)
+            else:
+                name = line.rstrip(":")
+                out[name] = []
+        return out
+
+    def next(self, *items):
+        return self.groups(*items).get("Next", [])
+
+    def test_chain(self):
+        parent = issue(1, subs=(2, 3))
+        self.assertEqual(self.next(parent, issue(2, parent=1), issue(3, parent=1, blocked=[(2, "OPEN")])), [2])
+        self.assertEqual(self.next(parent, issue(3, parent=1, blocked=[(2, "CLOSED")])), [3])
+
+    def test_order_is_the_order_of_the_sub_issue_list(self):
+        self.assertEqual(self.next(issue(1, subs=(5, 3, 4)), issue(3, parent=1), issue(4, parent=1), issue(5, parent=1)),
+                         [5, 3, 4])
+        # Two levels: #9 is under the first child, #6 under the second.
+        self.assertEqual(self.next(issue(1, subs=(2, 3)), issue(2, parent=1, subs=(9,)), issue(3, parent=1, subs=(6,)),
+                                   issue(6, parent=3), issue(9, parent=2)), [9, 6])
+
+    def test_priority(self):
+        self.assertEqual(self.next(issue(1, "priority:p1"), issue(2, "priority:p0"), issue(3), issue(4, "priority:p2")),
+                         [2, 1, 3])
+        self.assertEqual(self.next(issue(1, "priority:p0", subs=(5,)), issue(2), issue(5, parent=1)), [5, 2])
+
+    def test_a_waiting_parent_holds_its_tasks(self):
+        for parent in (issue(1, "priority:p2", subs=(2,)), issue(1, "needs-me", subs=(2,)),
+                       issue(1, subs=(2,), blocked=[(9, "OPEN")])):
+            self.assertEqual(self.next(parent, issue(2, "priority:p0", parent=1)), [])
+
+    def test_parent_in_another_repository(self):
+        other = "https://github.com/o/other/issues/"
+        self.assertEqual(self.next(issue(1, "priority:p2"), issue(2, parent=1, base=other)), [2])
+        self.assertEqual(self.next(issue(2, parent=2, base=other)), [2])
+
+    def test_later_priorities(self):  # some repositories also have p3
+        self.assertEqual(self.groups(issue(1, "priority:p2"), issue(2, "priority:p3")), {"Later": [1, 2]})
+
+    def test_codes_give_the_order_of_parents(self):
+        # #31 is E1 and comes before #30, which is E2. E10 comes after E2. Issues without a code come last.
+        self.assertEqual(self.next(
+            issue(5), issue(20, title="E10: c", subs=((21, "E10.1: x"),)), issue(21, title="E10.1: x", parent=20),
+            issue(30, title="E2: b", subs=((32, "E2.1: x"),)), issue(32, title="E2.1: x", parent=30),
+            issue(31, title="E1: a", subs=((33, "E1.1: x"),)), issue(33, title="E1.1: x", parent=31)), [33, 32, 21, 5])
+
+    def test_blocked_names_the_blocker(self):
+        got = self.lines(issue(30, blocked=[(31, "OPEN"), (29, "CLOSED")]), issue(31))
+        self.assertTrue(got["Blocked"][0].endswith("- waits for #31"), got)
+
+    def test_good_order_is_not_reported(self):
+        parent = issue(1, title="E1: a", subs=((2, "E1.1: x"), (4, "E1.2a: y"), (3, "E1.2b: z"), (5, "E1.10: w")))
+        got = self.groups(parent, issue(2, title="E1.1: x", parent=1), issue(4, title="E1.2a: y", parent=1),
+                          issue(3, title="E1.2b: z", parent=1),
+                          issue(5, title="E1.10: w", parent=1, blocked=[(3, "OPEN", "E1.2b: z")]))
+        self.assertEqual(got, {"Next": [2, 4, 3], "Blocked": [5]})
+
+    def test_wrong_order_is_reported(self):
+        # The title says first, "blocked by" says second.
+        got = self.groups(issue(30, title="E1.1: x", parent=1, blocked=[(31, "OPEN", "E1.2: y")]),
+                          issue(31, title="E1.2: y", parent=1))
+        self.assertEqual(got["Fix the order"], [30])
+        # The same number with a letter means "at the same time", so one cannot block the other.
+        got = self.groups(issue(30, title="E1.2b: x", parent=1, blocked=[(31, "OPEN", "E1.2a: y")]),
+                          issue(31, title="E1.2a: y", parent=1))
+        self.assertEqual(got["Fix the order"], [30])
+        # A parent: E1 waits for E2.
+        got = self.groups(issue(30, title="E1: x", blocked=[(31, "OPEN", "E2: y")]), issue(31, title="E2: y"))
+        self.assertEqual(got["Fix the order"], [30])
+        # The list of the parent has another order than the titles.
+        got = self.groups(issue(1, title="E1: a", subs=((3, "E1.2: y"), (2, "E1.1: x"))),
+                          issue(2, title="E1.1: x", parent=1), issue(3, title="E1.2: y", parent=1))
+        self.assertEqual(got["Fix the order"], [1])
+        # Two sessions took the same number.
+        got = self.groups(issue(1, title="E1: a"), issue(2, title="E1: b"))
+        self.assertEqual(got["Fix the order"], [1, 2])
+
+    def test_a_block_between_tasks_of_two_parents_is_correct(self):
+        got = self.groups(issue(3, title="E1.2: x", parent=1, blocked=[(4, "OPEN", "E2.1: y")]),
+                          issue(4, title="E2.1: y", parent=2))
+        self.assertNotIn("Fix the order", got)
+
+    def test_finished_parent_in_review(self):
+        self.assertEqual(self.groups(issue(1, "in-review", subs=(2,))), {"In review": [1]})
+
+    def test_nothing_is_hidden(self):
+        got = self.groups(issue(1, "in-progress"), issue(2, "in-review"), issue(3, "needs-me"), issue(4, "priority:p2"),
+                          issue(5, blocked=[(1, "OPEN")]), issue(6), issue(7, subs=(8,)))
+        self.assertEqual(got, {"Next": [6], "In progress": [1], "In review": [2], "Needs the user": [3], "Blocked": [5],
+                               "Later": [4], "All sub-issues closed": [7]})
+        self.assertEqual(self.groups(), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

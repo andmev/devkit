@@ -118,6 +118,10 @@ class SessionStartTest(unittest.TestCase):
         with open(inbox, "w") as f:
             f.write("")
         self.assertNotIn("problem(s) that the user reported", self.context())
+        # A session stopped while it sorted the inbox: its lines still wait.
+        with open(os.path.join(self.store, "backlog", "inbox-work.jsonl"), "w") as f:
+            f.write('{"prompt": "a"}\n')
+        self.assertIn("1 problem(s) that the user reported wait in " + inbox, self.context())
 
     def test_copilot_output_shape(self):
         out = self.run_hook(json.dumps({"cwd": self.repo}), copilot=True)

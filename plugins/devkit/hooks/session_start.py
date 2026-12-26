@@ -69,7 +69,7 @@ def jev_status() -> str:
 
 def inbox_reminder(store: str) -> str:
     path = os.path.join(store, "backlog", "inbox.jsonl") if store else ""
-    n = sum(1 for line in _read(path).splitlines() if line.strip()) if path else 0
+    n = sum(bool(s.strip()) for p in (path, path.replace(".jsonl", "-work.jsonl")) for s in _read(p).splitlines())
     return ("devkit: %d problem(s) that the user reported wait in %s. Sort them with the "
             "devkit:backlog skill (inbox)." % (n, path)) if n else ""
 
