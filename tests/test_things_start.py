@@ -1,4 +1,5 @@
 """things-start with fake Things, claude and lsof, and a real git origin."""
+import datetime
 import json
 import os
 import subprocess
@@ -27,6 +28,10 @@ for line in sys.stdin:
             print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {}}), flush=True)
         continue
     a = m["params"]["arguments"]
+    if m["params"]["name"] == "CreateOrUpdateItems":
+        json.dump(a, open(os.environ["FAKE_CALL"], "w"))
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"structuredContent": {"items": []}}}), flush=True)
+        continue
     assert m["params"]["name"] == "FindItems" and "completed" in a["status"], a
     found = [items[i] for i in a["ids"] if i in items]
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"],
@@ -45,7 +50,7 @@ def script(path, text):
     os.chmod(path, 0o755)
 
 
-class ThingsStartTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = t = tempdir(self)
         self.home = os.path.join(t, "home")
@@ -90,6 +95,8 @@ class ThingsStartTest(unittest.TestCase):
         with open(os.path.join(self.tmp, "items.json"), "w") as f:
             json.dump(data, f)
 
+
+class ThingsStartTest(Base):
     def start(self, *args, **env):
         env = dict({"PATH": self.bin + os.pathsep + os.environ["PATH"], "HOME": self.home,
                     "THINGSCLI": os.path.join(self.bin, "thingscli"), "THINGS_START_WAIT": "0",
@@ -234,6 +241,9 @@ class ThingsStartTest(unittest.TestCase):
         self.assertNotIn("useAutoModeDuringPlan", s)  # the default asks less: a classifier reviews the commands
         self.assertIs(s["inputNeededNotifEnabled"], True)
         self.assertEqual(s["permissions"]["allow"], ["mcp__things__FindItems", "mcp__things__GetListContents"])
+        [group] = s["hooks"]["Notification"]
+        self.assertEqual(group["matcher"], "idle_prompt|permission_prompt")
+        self.assertRegex(group["hooks"][0]["command"], r"/things-start notify$")
         [group] = s["hooks"]["PreToolUse"]
         [hook] = group["hooks"]
         self.assertRegex("Bash", "^(%s)$" % group["matcher"])
@@ -337,6 +347,50 @@ class ThingsStartTest(unittest.TestCase):
         self.assertNotRegex(name, r"[`$\"'();]")
         self.assertLessEqual(len(name), 70)
         self.assertEqual([n for n in ("x", "y") if os.path.exists(os.path.join(self.wt, n))], [])
+
+
+class NotifyTest(Base):
+    """The Notification hook: Claude waits, so the to-do goes to Today with a reminder."""
+
+    def notify(self, folder=None, **env):
+        env = dict({"PATH": self.bin + os.pathsep + os.environ["PATH"], "HOME": self.home, "FAKE_CALL": self.call,
+                    "THINGSCLI": os.path.join(self.bin, "thingscli"),
+                    "FAKE_ITEMS": os.path.join(self.tmp, "items.json")}, **env)
+        event = json.dumps({"hook_event_name": "Notification", "notification_type": "idle_prompt",
+                            "cwd": folder or self.wt})
+        p = subprocess.run([SCRIPT, "notify"], input=event, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        if not os.path.exists(self.call):
+            return None
+        with open(self.call) as f:
+            got = json.load(f)
+        os.remove(self.call)
+        return got
+
+    def test_reminder_in_the_next_minutes(self):
+        before = datetime.datetime.now()
+        [item] = self.notify()["items"]
+        when = datetime.datetime.strptime(item["attributes"].pop("when"), "%Y-%m-%d@%H:%M")
+        self.assertEqual(item, {"type": "to-do", "operation": "update", "id": TODO, "attributes": {}})
+        self.assertGreater(when, before)
+        self.assertLess(when, before + datetime.timedelta(minutes=3))
+
+    def test_folder_of_the_session(self):
+        self.assertTrue(self.notify(os.path.join(self.wt, "src")))
+        self.assertTrue(self.notify("/tmp", CLAUDE_PROJECT_DIR=self.wt))
+        self.assertIsNone(self.notify("/tmp"))
+        self.assertIsNone(self.notify(self.repo))
+
+    def test_finished_items_stay_as_they_are(self):
+        for key in ("completed", "canceled", "trashed"):
+            self.items(todo={key: True}, project={})
+            self.assertIsNone(self.notify(), key)
+        self.items()
+        self.assertIsNone(self.notify())
+
+    def test_things_closed(self):
+        script(os.path.join(self.bin, "thingscli"), "#!/bin/sh\nexit 1\n")
+        self.assertIsNone(self.notify())
 
 
 class LauncherTest(unittest.TestCase):

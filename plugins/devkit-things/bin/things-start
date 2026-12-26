@@ -1,8 +1,10 @@
 #!/bin/bash
 # things-start <Things to-do ID>   Open Claude in plan mode, in a new worktree of the to-do's repository.
 # things-start guard               The PreToolUse hook of these sessions (hooks/guard.py).
+# things-start notify              Their Notification hook: Claude waits for the user, so the to-do goes to
+#                                  Today with a reminder. Things then shows it on every device.
 #
-# The user runs it with the Shortcut "Start" (Things -> Rex) or by hand. Agents never run it.
+# The user runs it with the Shortcut "Start Claude Task" (Things -> Rex) or by hand. Agents never run it.
 # macOS bash 3.2. Settings: ~/.devkit/things.json (see README.md).
 set -u
 plugin=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,8 +22,8 @@ fi
 die() { echo "things-start: $*" >&2; exit 1; }
 say() { echo "things-start: $*"; }
 
-# Print the item with this ID as JSON, or nothing if Things does not have it.
-find_item() {
+# Call one tool of the Things MCP server: things_call <tool> <arguments as JSON>. Prints its result.
+things_call() {
   local tmp pid alive line="" i=0
   tmp=$(mktemp -d) || return 1
   mkfifo "$tmp/in" || return 1
@@ -31,7 +33,7 @@ find_item() {
   cat >&3 <<JSON
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"things-start","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"FindItems","arguments":{"ids":["$1"],"status":["open","completed","canceled"]}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"$1","arguments":$2}}
 JSON
   while [ -z "$line" ] && [ $i -lt 100 ]; do
     sleep 0.1
@@ -46,11 +48,32 @@ JSON
   wait "$pid" 2>/dev/null
   rm -rf "$tmp"
   [ "$(printf '%s' "$line" | jq -r '.result.structuredContent.items | type' 2>/dev/null)" = array ] || return 1
-  printf '%s' "$line" | jq -c '.result.structuredContent.items[0] // empty'
+  printf '%s' "$line" | jq -c '.result.structuredContent'
+}
+
+# Print the item with this ID as JSON, or nothing if Things does not have it.
+find_item() {
+  local found
+  found=$(things_call FindItems "{\"ids\":[\"$1\"],\"status\":[\"open\",\"completed\",\"canceled\"]}") || return 1
+  printf '%s' "$found" | jq -c '.items[0] // empty'
 }
 
 attr() { printf '%s' "$1" | jq -r --arg k "$2" '.attributes[$k] // empty'; }
 kind() { printf '%s' "$1" | jq -r '.type'; }
+
+if [ "${1:-}" = notify ]; then
+  # The worktree names the to-do. This also works after Rex restores the session.
+  folders="${CLAUDE_PROJECT_DIR:-} $(jq -r '.cwd // empty')"
+  [[ $folders =~ /\.claude/worktrees/things-([A-Za-z0-9]{20,24}) ]] || exit 0
+  id=${BASH_REMATCH[1]}
+  item=$(find_item "$id") && [ -n "$item" ] || exit 0
+  [ -z "$(attr "$item" completed)$(attr "$item" canceled)$(attr "$item" trashed)" ] || exit 0
+  # A reminder must be in the future: one to two minutes give Things Cloud time to sync.
+  when=$(jq -rn 'now + 120 | strflocaltime("%Y-%m-%d@%H:%M")')
+  things_call CreateOrUpdateItems \
+    "{\"items\":[{\"type\":\"to-do\",\"operation\":\"update\",\"id\":\"$id\",\"attributes\":{\"when\":\"$when\"}}]}" >/dev/null
+  exit 0
+fi
 
 # git@github.com:O/r.git -> github.com/o/r
 repo_key() {
@@ -159,12 +182,13 @@ copy_local_files || die "cannot copy the files that .worktreeinclude names"
 
 # ---- guard and settings ----
 
-command_line="$(printf '%q' "$launcher") guard"
-jq -n --arg guard "$command_line" '{
+jq -n --arg run "$(printf '%q' "$launcher")" '{
   inputNeededNotifEnabled: true,
   permissions: {allow: ["mcp__things__FindItems", "mcp__things__GetListContents"]},
   hooks: {PreToolUse: [{matcher: "Bash|Monitor|mcp__[Tt]hings.*",
-    hooks: [{type: "command", command: $guard, timeout: 20, onFailure: "block"}]}]}
+    hooks: [{type: "command", command: ($run + " guard"), timeout: 20, onFailure: "block"}]}],
+    Notification: [{matcher: "idle_prompt|permission_prompt",
+    hooks: [{type: "command", command: ($run + " notify"), timeout: 30}]}]}
 }' >"$lock.json" && mv "$lock.json" "$devkit/things-session.json" || die "cannot write the settings file"
 jq -n --arg cwd "$worktree" '{tool_name: "Bash", tool_input: {command: "git push origin main"}, cwd: $cwd}' |
   "$launcher" guard | grep -q '"deny"' || die "the guard does not work. Nothing was started"

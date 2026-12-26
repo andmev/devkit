@@ -16,4 +16,6 @@ your answers in Rex, often on a phone.
 5. Delivery: {DELIVERY}
 6. At the end, append the result to the notes of the to-do (CreateOrUpdateItems with `append-notes`):
    2-4 short lines, the branch, and the PR link if there is one. If you are blocked, append the reason.
+   Do it before your last message: when you stop, a hook moves the to-do to Today with a reminder.
+   Do not set `when` yourself.
 7. Never complete, cancel or delete a Things item. The user checks it off.
