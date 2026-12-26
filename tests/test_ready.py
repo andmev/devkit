@@ -38,7 +38,7 @@ class ReadyTest(unittest.TestCase):
         self.fb = tempdir(self)
         env = {k: v for k, v in os.environ.items() if k != "COPILOT_CLI"}
         env["DEVKIT_FEEDBACK_DIR"] = self.fb
-        self.pr = mock.patch.object(ready, "pr_is_large", return_value=False)
+        self.pr = mock.patch.object(ready, "pull_requests", return_value={PR.split()[0] % 1: False})
         for p in (mock.patch.dict(os.environ, env, clear=True), self.pr,
                   mock.patch.object(jev, "api_key", return_value="k" * 30)):
             p.start()
@@ -91,24 +91,44 @@ class ReadyTest(unittest.TestCase):
             with self.subTest(a=a):
                 self.assertEqual(self.run_hook(a), "")
 
-    def test_the_size_of_the_pull_request_counts(self):
-        # "PR 1 can be merged" says nothing about the size.
-        with mock.patch.object(ready, "pr_is_large", return_value=True):
-            self.assertIn("not reviewed", self.run_hook(answers("ready", "none")))
-            self.assertIn("not reviewed", self.run_hook(answers("ready", "small")))
+    def prs(self, **large):
+        """pull_requests() finds pr1, pr2 ... with this size (True, False, None = unknown)."""
+        return mock.patch.object(ready, "pull_requests", return_value={
+            "https://github.com/o/r/pull/" + k[2:]: v for k, v in large.items()})
 
-    def test_pr_size(self):
+    def test_the_size_of_each_pull_request_counts(self):
+        # "PR 1 can be merged" says nothing about the size.
+        for size in ("none", "small"):
+            for prs in ({"pr1": True}, {"pr1": False, "pr2": True}):
+                with self.subTest(size=size, prs=prs), self.prs(**prs):
+                    self.assertIn("not reviewed", self.run_hook(answers("ready", size)))
+        with self.prs(pr1=None):  # GitHub did not answer: only the words count
+            self.assertEqual(self.run_hook(answers("ready", "small")), "")
+            self.assertIn("not reviewed", self.run_hook(answers("ready", "large")))
+
+    def test_find_the_pull_requests(self):
         self.pr.stop()
-        def view(files, lines):
-            return subprocess.CompletedProcess([], 0, json.dumps(
-                {"additions": lines, "deletions": 0, "files": [{"path": f} for f in files]}), "")
-        for files, lines, large in ((["a.py"], 10, False), (["a.py"], 400, True), (list("abcdefg"), 10, True),
-                                    (["x/hooks/a.py"], 3, True), (["x/skills/a/SKILL.md"], 3, True),
-                                    (["db/migrations/1.sql"], 3, True)):
-            with self.subTest(files=files), mock.patch.object(ready.subprocess, "run", return_value=view(files, lines)):
-                self.assertEqual(ready.pr_is_large(PR % 1, "/"), large)
+        def gh(args, **_):
+            n = args[3] if args[3].startswith("https") else "https://github.com/o/r/pull/" + (args[3] if args[3] != "--json" else "9")
+            k = int(n.rsplit("/", 1)[1])
+            if k == 7:
+                return subprocess.CompletedProcess(args, 1, "", "GraphQL: Could not resolve to a PullRequest")
+            if k == 8:
+                raise subprocess.TimeoutExpired("gh", 3)
+            files = {1: ["a.py"], 2: ["a.py"], 3: list("abcdefg"), 4: ["x/hooks/a.py"], 5: ["a.py"], 9: ["a.py"]}[k]
+            return subprocess.CompletedProcess(args, 0, json.dumps({
+                "url": n, "state": "MERGED" if k == 5 else "OPEN", "additions": 400 if k == 2 else 10, "deletions": 0,
+                "files": [{"path": f} for f in files]}), "")
+        u = "https://github.com/o/r/pull/%d"
+        with mock.patch.object(ready.subprocess, "run", side_effect=gh):
+            got = ready.pull_requests(" ".join(u % n for n in range(1, 6)) + " o/r#7 o/r#1", "/")
+            self.assertEqual(got, {u % 1: False, u % 2: True, u % 3: True, u % 4: True})
+            self.assertEqual(ready.pull_requests("o/r#3", "/"), {u % 3: True})
+            self.assertEqual(ready.pull_requests("PR #4 is ready", "/"), {u % 4: True})
+            self.assertEqual(ready.pull_requests(u % 8, "/"), {u % 8: None})
+            self.assertEqual(ready.pull_requests("It is ready", "/"), {u % 9: False})  # of the branch
         with mock.patch.object(ready.subprocess, "run", side_effect=OSError):
-            self.assertFalse(ready.pr_is_large(PR % 1, "/"))
+            self.assertEqual(ready.pull_requests("It is ready", "/"), {})
         self.pr.start()
 
     def test_a_claimed_review_needs_both_runs(self):
@@ -121,13 +141,14 @@ class ReadyTest(unittest.TestCase):
         self.assertIn("not reviewed", self.run_hook(silent, [CODEX, OPUS]))  # can be reviews of other work
         self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
         self.assertEqual(self.run_hook(silent, [CODEX, OPUS]), "")
-        self.assertIn("not reviewed", self.run_hook(silent, [CODEX, OPUS], message=PR % 2))
+        with self.prs(pr2=True):
+            self.assertIn("not reviewed", self.run_hook(silent, [CODEX, OPUS]))
         self.assertIn("not reviewed", self.run_hook(answers("ready", "large", "missing"), [CODEX, OPUS]))
 
     def test_what_is_a_codex_run(self):
-        for cmd, yes in (("codex exec x", True), ("cd /r\ncodex review --base main", True),
-                         ("rex split -b 1 -- devkit-rex-run codex \"Codex review\" -- \\\n  codex exec x", True),
-                         ("/opt/homebrew/bin/codex exec x", True), ("FOO=1 codex exec x", True),
+        for cmd, yes in (("codex exec review", True), ("cd /r\ncodex review --base main", True),
+                         ("timeout 480 codex exec review", True), ("codex exec --help", False), ("codex exec 'List your MCP servers'", False),
+                         ("/opt/homebrew/bin/codex exec review", True), ("FOO=1 codex exec review", True),
                          ("grep -rn \"codex exec\" plugins/", False), ("cat runs/codex-1-review.md", False),
                          ("which codex || echo no codex for review", False)):
             with self.subTest(cmd=cmd):
@@ -137,6 +158,7 @@ class ReadyTest(unittest.TestCase):
         for call, yes in ((agent("Незалежне ревʼю PR 1"), True), (agent("x", subagent_type="code-reviewer"), True),
                           (agent("Start the preview server"), False), (agent("Review task 1", model="sonnet"), False),
                           (agent("Review", subagent_type="fork"), False),
+                          (agent("Review the diff", prompt="Read the skill devkit:learn too"), True),
                           (agent("Learn from the review", prompt="Run devkit:learn"), False)):
             with self.subTest(call=call):
                 self.assertEqual("Opus agent" in ready.reviews(self.transcript(call)), yes)
@@ -145,7 +167,15 @@ class ReadyTest(unittest.TestCase):
         for kw in ({"end": ""}, {"end": "failed"}, {"ago": 13 * 3600}):
             with self.subTest(kw=kw):
                 self.assertIn("Codex", self.run_hook(DONE, [dict(CODEX, **kw), OPUS]))
+        # A review that this pull request passed with stays good for it.
+        old = [dict(CODEX, ago=13 * 3600), dict(OPUS, ago=13 * 3600)]
+        with self.prs(pr1=True):
+            self.assertIn("Codex", self.run_hook(DONE, old))
+            self.run_hook(DONE, [CODEX, OPUS])
+            self.assertEqual(self.run_hook(DONE, old), "")
         # A run in the foreground has its result in the tool result.
+        self.assertEqual(self.run_hook(DONE, [dict(
+            CODEX, end="", result="Finding 1: the text \"Command running in background\" is wrong. " * 9), OPUS]), "")
         self.assertEqual(self.run_hook(DONE, [dict(CODEX, end="", result="findings"), OPUS]), "")
 
     def test_copies_of_rows_change_nothing(self):
@@ -159,10 +189,67 @@ class ReadyTest(unittest.TestCase):
         self.assertEqual(list(ready.reviews(path)), ["Codex"])
 
     def test_reviews_of_another_pull_request_do_not_count(self):
-        self.assertEqual(self.run_hook(DONE, [CODEX, OPUS], message=PR % 1), "")
-        self.assertEqual(self.run_hook(DONE, [CODEX, OPUS], message=PR % 1), "")
-        self.assertIn("Codex", self.run_hook(DONE, [CODEX, OPUS], message=PR % 2))
-        self.assertEqual(self.run_hook(DONE, [CODEX, OPUS, CODEX, OPUS], message=PR % 2), "")
+        one, two, both = (self.prs(**{p: True for p in x}) for x in (["pr1"], ["pr2"], ["pr1", "pr2"]))
+        with one:
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
+        with both:  # an answer that names both does not give the reviews of the first to the second
+            self.assertIn("pull/2", self.run_hook(DONE, [CODEX, OPUS]))
+        with two:
+            self.assertIn("Codex", self.run_hook(DONE, [CODEX, OPUS]))
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS, CODEX, OPUS]), "")
+
+    def test_one_review_of_two_stacked_pull_requests(self):
+        with self.prs(pr1=True, pr2=True):
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
+        with self.prs(pr2=True):
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
+
+    def test_codex_in_a_rex_pane_ends_with_rex_wait(self):
+        run = "%s -b x --json -- devkit-rex-run codex \"Codex review\" -- codex exec review"
+        for start in ("rex split", "rex window new"):
+            pane = bash(run % start, end="", result='{"block_ids": ["blk_42"]}')
+            for calls, yes in (([pane], False), ([pane, bash("rex wait blk_42 --json")], True),
+                               ([pane, bash("rex wait blk_42 --json", end="failed")], False),
+                               ([pane, bash("rex wait blk_7 --json")], False)):
+                with self.subTest(start=start, calls=calls):
+                    self.assertEqual("Codex" in ready.reviews(self.transcript(*calls)), yes)
+        self.assertIn("Codex", ready.reviews(self.transcript(bash(run % "rex split --wait"))))
+
+    def test_an_agent_without_a_model_has_the_model_of_the_session(self):
+        call = agent("Independent review")
+        del call["input"]["model"]
+        for model, yes in (("claude-opus-5-6", True), ("claude-sonnet-5-6", False)):
+            with self.subTest(model=model):
+                path = self.transcript(call)
+                with open(path) as f:
+                    text = f.read().replace('"message": {"content": [{"type": "tool_use"',
+                                            '"message": {"model": "%s", "content": [{"type": "tool_use"' % model)
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual("Opus agent" in ready.reviews(path), yes)
+
+    def test_the_ways_out_that_the_reasons_name(self):
+        small, elsewhere = answers("ready", "small"), answers("ready", "large", "elsewhere")
+        with self.prs(pr1=True):
+            for a in (small, elsewhere):
+                with self.subTest(a=a):
+                    self.assertTrue(self.run_hook(a))  # not without a stop first
+                    self.assertEqual(self.run_hook(a, stop_hook_active=True), "")
+
+    def test_a_link_that_looks_like_a_secret(self):
+        url = "https://github.com/some-long-owner-name/some-long-repository-name/pull/12"
+        self.run_hook(answers("ready", "large"), message=url + " is ready")
+        self.assertIn(url, ready.pull_requests.call_args[0][0])
+
+    def test_a_long_transcript_is_fast(self):
+        path = self.transcript(*[agent("Review %d" % n) for n in range(900)])
+        with open(path, "a") as f:
+            for _ in range(300):
+                f.write(json.dumps({"type": "user", "message": {"content": "review " + "x" * 100000}}) + "\n")
+        start = time.time()
+        ready.reviews(path)
+        self.assertLess(time.time() - start, 2)
 
     def test_an_unreadable_transcript_is_no_proof_of_a_lie(self):
         self.assertEqual(self.run_hook(DONE, transcript_path="/no/such/file"), "")
@@ -173,6 +260,25 @@ class ReadyTest(unittest.TestCase):
         stops = [bool(self.run_hook(a, stop_hook_active=i > 0)) for i in range(5)]
         self.assertEqual(stops, [True, True, True, False, False])
         self.assertTrue(self.run_hook(a))  # the next turn
+
+    def test_the_limit_holds_without_a_state_file(self):
+        with open(os.path.join(self.fb, "ready"), "w"):
+            pass  # a file in place of the folder: the state cannot be saved
+        a = answers("ready", "large", mistake="own")
+        self.assertEqual([bool(self.run_hook(a, stop_hook_active=i > 0)) for i in range(4)], [True, False, False, False])
+
+    def test_a_damaged_state_file_changes_nothing(self):
+        os.makedirs(os.path.join(self.fb, "ready"))
+        for text in ("null", "[1]", "{", '{"stops": "x", "used": 3, "told": null}'):
+            with self.subTest(text=text):
+                with open(os.path.join(self.fb, "ready", "s1.json"), "w") as f:
+                    f.write(text)
+                self.assertIn("not reviewed", self.run_hook(answers("ready", "large")))
+
+    def test_all_stops_together_have_one_limit(self):
+        stops = [bool(self.run_hook(answers(mistake="own")))]
+        stops += [bool(self.run_hook(answers("ready", "large"), stop_hook_active=True)) for _ in range(4)]
+        self.assertEqual(stops, [True, True, True, False, False])
 
     # ---- own mistakes ----
 
@@ -204,6 +310,12 @@ class ReadyTest(unittest.TestCase):
                 self.assertEqual(self.run_hook(answers(mistake="own"), [call], session_id=call["name"]), "")
         self.assertEqual(len(self.records()), 2)
         self.assertIn("learn", self.run_hook(answers(mistake="own"), [dict(agent("Learn", prompt="devkit:learn"), ago=9999)]))
+
+    def test_the_report_of_a_learning_run_is_no_new_mistake(self):
+        self.assertEqual(self.run_hook(answers(mistake="learned")), "")
+        self.assertEqual(self.records(), [])
+        # A reviewer that reads about devkit:learn is not a learner.
+        self.assertIn("learn", self.run_hook(answers(mistake="own"), [agent("Review", prompt="Check devkit:learn")]))
 
     def test_both_reasons_fit_together(self):
         reason = self.run_hook(answers("ready", "large", mistake="own"))

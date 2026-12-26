@@ -47,6 +47,9 @@ EOF
 If your brief names a mistake or an id, handle only that one, also when it has no record yet. Else handle
 all records that it prints. If there is nothing, say "no new unhappy records" and stop.
 
+Each record belongs to the project of its `cwd`, not to the project of this session: `<store>` and the
+memory folder below are those of that project.
+
 Take each record before you work on it: `mkdir -p ~/.claude/feedback/taken && mkdir ~/.claude/feedback/taken/<id>`.
 If the second `mkdir` fails, another session has it: skip it, except when the folder is older than two hours.
 
@@ -102,16 +105,17 @@ If the second `mkdir` fails, another session has it: skip it, except when the fo
 5. **Fix the cause in devkit.** Ask: why did devkit let this mistake through? A rule in the text that
    the agent did not follow needs a check in a hook or a step in a skill, not one more rule. If nothing
    in devkit could stop it, write "none" and continue. Else, with write access to `andmev/devkit`:
-   - Look at the open pull requests first: is the cause fixed there already? Then name that one and stop.
-     Else make a worktree with a new branch `claude/learned-<name>` from `origin/main` (never work in the
+   - Look at the open pull requests first: is the cause fixed there already? Then note that one and
+     continue with step 6. Else make a worktree with a new branch `claude/learned-<name>` from `origin/main` (never work in the
      main checkout).
    - Write a test that fails because of the cause, then the smallest fix. Run the targeted tests, push,
-     open the pull request as a draft with "Not reviewed yet, do not merge". The repository is public: no names of projects or customers, no words of
-     the user. Never merge, and never change the installed plugin.
+     open the pull request as a draft with "Not reviewed yet, do not merge". The repository is public: no
+     names of projects or customers, no words of the user. Never merge, and never change the installed plugin.
    - Hooks and skills are a large change. You start both reviews ("Before you say ready"), fix the real
      findings and write the result into the pull request. If you cannot start one, tell the main session
      which one is missing: it starts it.
-   Without write access, or in a project that belongs to an employer: add `~/.devkit/projects/github.com/andmev/devkit/backlog/<date>-<name>.md`.
+   Without write access, or in a project that belongs to an employer: add
+   `~/.devkit/projects/github.com/andmev/devkit/backlog/<date>-<name>.md`.
 6. **Mark as handled.** After the fix is in place, append one line per record to
    `~/.claude/feedback/handled.jsonl`:
    `{"id": "<id>", "handled": "YYYY-MM-DD", "strength": "<strength>", "action": "memory|rule|merged|none", "file": "<path>", "cause": "<one sentence>", "devkit": "<PR or file or none>"}`

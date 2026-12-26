@@ -18,7 +18,9 @@ execute, review). devkit adds only:
 - a second Jev hook that reads the agent's final message (Claude Code). It sends the agent back
   (at most three times per prompt) when it calls a large change ready without two independent reviews: a
   finished run of Codex and of a fresh Opus agent in this session, not older than 12 hours and not used for
-  another pull request. It cannot see if the review looked at the right diff or if the findings are fixed.
+  another pull request. It looks up the size of each open pull request that the message names. It cannot see
+  if the review looked at the right diff or if the findings are fixed, and for a change without a pull
+  request it knows only the words of the message.
   When the agent reports a real mistake of its own, the hook makes a record and the agent learns from it in
   the background: one rule, and a pull request here if devkit could have stopped the mistake;
 - the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a

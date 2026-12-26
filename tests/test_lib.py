@@ -97,12 +97,19 @@ class UnhandledTest(unittest.TestCase):
 
     def test_redacts_credentials_in_urls_and_headers(self):
         for text in ("postgres://user:hunter2@localhost/db", "Authorization: Basic dXNlcjpodW50ZXIy",
-                     "curl -H 'Basic dXNlcjpodW50ZXIy'", "redis://:hunter2@host"):
+                     "curl -H 'Basic dXNlcjpodW50ZXIy'", "Basic aHVudGVyMjpodW50ZXIy", "redis://:hunter2@host"):
             out = lib.redact_secrets(text)
             self.assertNotIn("hunter2", out)
             self.assertNotIn("dXNlcjpodW50ZXIy", out)
-        for text in ("a basic understanding", "http://localhost:3000/a", "see https://x.y/z and mail"):
+        self.assertNotIn("dXNlcjpwYXNz", lib.redact_secrets("Basic dXNlcjpwYXNz"))
+        for text in ("a basic understanding", "Basic authentication2", "Basic JavaScript and Basic TypeScript", "http://localhost:3000/a", "see https://x.y/z and mail"):
             self.assertEqual(lib.redact_secrets(text), text)
+
+    def test_redact_is_fast(self):
+        start = time.time()
+        for text in ("." * 100000, "a." * 50000, "://" * 30000, "basic " * 20000):
+            lib.redact_secrets(text)
+        self.assertLess(time.time() - start, 1)
 
     def test_unhandled_count_no_files(self):
         self.assertEqual(lib.unhandled_count(tempdir(self)), 0)

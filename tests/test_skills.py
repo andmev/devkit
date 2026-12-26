@@ -92,6 +92,14 @@ class SkillsTest(unittest.TestCase):
         for needle in ("do not show the finishing menu", "do not ask for the execution method", "never merge"):
             self.assertIn(needle, text)
 
+    def test_learning_always_ends(self):
+        def text(name):
+            with open(os.path.join(SKILLS, name, "SKILL.md"), encoding="utf-8") as f:
+                return " ".join(f.read().split())
+        self.assertIn("continue with step 6", text("learn"))
+        self.assertIn("the project of its `cwd`", text("learn"))
+        self.assertIn("not reviewed after the last fixes", text("ask-codex"))
+
     def test_claims_end_when_the_user_must_answer(self):
         with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
             text = " ".join(f.read().split())

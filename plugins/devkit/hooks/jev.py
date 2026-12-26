@@ -286,6 +286,8 @@ def handle(event: dict) -> None:
             set_status("ok")
         else:
             set_status("error", "incomplete answer")
+            if not answer(answers, "kind")[1] and lib.harness() == "claude":
+                print(json.dumps(lib.context_json(NO_ANSWER, "claude", "UserPromptSubmit")))
         act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass

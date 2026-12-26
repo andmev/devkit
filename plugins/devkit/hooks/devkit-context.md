@@ -47,7 +47,7 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
 - Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
   reviewer possible (no Codex)? Say so, and leave the decision to the user.
 - Small change: targeted tests and CI are enough. Name what you did not check.
-- A Stop hook checks this: finished runs of both reviewers for this pull request, in this session.
+- A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session.
 
 ## Your own mistakes
 

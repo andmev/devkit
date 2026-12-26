@@ -22,7 +22,8 @@ Codex is slow (2 to 5 minutes). Do not use it for a small change.
 
 One round = one Codex run and your fixes. Do at most 2 rounds for one change. After round
 2, stop. Put the open findings into the final report or record them with `devkit:backlog`.
-Do not start round 3, also if Codex finds new things.
+Do not start round 3, also if Codex finds new things. Did round 2 lead to large fixes? Let a fresh Opus
+agent check them, or say "not reviewed after the last fixes" and leave the decision to the user.
 
 ## Run
 

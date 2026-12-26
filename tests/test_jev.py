@@ -274,6 +274,12 @@ class JevTest(unittest.TestCase):
         with mock.patch.object(jev.lib, "store_dir", return_value=store):
             self.assertIn("devkit:backlog", self.run_handle({"kind": row, "work": {"choice": "none", "probabilities": {"none": 1}}}))
 
+    def test_the_agent_judges_when_the_answer_is_incomplete(self):
+        out = io.StringIO()
+        with mock.patch.object(jev, "ask_jev", return_value={"work": None}), mock.patch("sys.stdout", out):
+            jev.handle({"prompt": "wrong again", "cwd": "/x"})
+        self.assertIn("devkit:learn", out.getvalue())
+
     def test_status_says_when_the_work_answer_is_missing(self):
         with mock.patch.object(jev, "ask_jev", return_value=dict(kind("instruction"), work=None)):
             jev.handle({"prompt": "a", "cwd": "/x"})
