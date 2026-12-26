@@ -33,9 +33,12 @@ CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:g?timeout\
 REVIEW_RE = re.compile(r"\breview|code-reviewer|рев[\u02bc'\u2019\u044c]?ю", re.I)
 RISKY_RE = re.compile(r"(^|/)(hooks?|skills|migrations?|auth|payments?)(/|\.|$)|CLAUDE\.md$|AGENTS\.md$", re.I)
 PR_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
-STARTED_RE = re.compile(r"\W*(?:type\W+text\W+text\W+)?(?:Command running in background|Async agent launched)")
+STARTED_RE = re.compile(r"\W*(?:type\W+text\W+text\W+)?(?:Command running in background|Async agent launched|"
+                        r"Command did not complete within|Command was (?:manually |moved to the )?background)")
 ID_RE = re.compile(r"toolu_\w+")
 SHORT_RE = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d+)")
+NUMBER_RE = re.compile(r"\bPRs?\s*#?\d+(?:(?:\s*,\s*|\s+(?:and|or|та|і|й)\s+|\s*&\s*)(?:PR\s*)?#?\d+\b)*|(?<![\w/&#])#\d+\b")
+KINDS = ("Codex", "Opus agent")
 REX_RE = re.compile(r"\brex\s+(?:split|window\s+new)\b(?!.*\srex\s+wait\b)(?!.*--wait\b)", re.S)
 CTX = "`agent_message` is the final message of an AI coding agent to its user, at the end of a turn. "
 QUESTIONS = {
@@ -43,11 +46,13 @@ QUESTIONS = {
         "type": "choice",
         "instructions": CTX + "What does it say about the state of a change of code, configuration or rules?",
         "criteria": {
-            "ready": "Says that the change is ready, finished, works, or can be merged, released or used now.",
+            "ready": "Says that the change is ready, finished, works, or can be merged, released or used now. "
+                     "Also when the agent itself pushed, deployed or installed it in this turn.",
             "not_ready": "Says plainly that the change is not ready: a check, a review or a part of the "
                          "work still runs or is missing, so the user must wait.",
-            "past": "Says that the change was merged, released or is in use already, or reports the setup of "
-                    "a computer, an app or a home device.",
+            "past": "Tells about a change that the user merged, or that was merged or released on an earlier "
+                    "day, also its update or install on this computer after that merge; or reports the setup "
+                    "of a computer, an app or a home device.",
             "no_change": "Reports no finished change of code: an answer, a plan, a design to approve, a "
                          "question, a finding, or an action such as an update, an install or a clean-up.",
         },
@@ -89,6 +94,15 @@ QUESTIONS = {
         },
     },
 }
+ONE_OF_THEM = {"state": {
+    "type": "choice",
+    "instructions": CTX + "It names several pull requests. What does it say about the one in `pull_request`?",
+    "criteria": {
+        "ready": "Says that this pull request is ready or can be merged now.",
+        "not_ready": "Says that this pull request is not ready, must wait, or is not reviewed yet.",
+        "other": "Names it for another reason, for example as background.",
+    },
+}}
 NOT_REVIEWED = (
     "devkit: you call a large change ready, but it is not reviewed independently. Follow \"Before you say "
     "ready\" of the devkit context: start the missing reviews now (missing here: %s) and tell the user that "
@@ -176,10 +190,12 @@ def reviews(path: str, used=()) -> dict:
 
 
 def pull_requests(message: str, cwd: str) -> dict:
-    """{url: large} of the open pull requests that the message names, else the one of the branch in cwd.
-    large = None: GitHub did not answer."""
-    names = PR_RE.findall(message) + ["https://github.com/%s/pull/%s" % m for m in SHORT_RE.findall(message)]
-    names = list(dict.fromkeys(names or re.findall(r"\bPR\s*#?(\d+)", message)))[:8] or [""]
+    """{url: size} of the open pull requests that the message names, else the one of the branch in cwd.
+    Size: True = large, "maybe" = few lines, but many files or shared rules, False = small, None = GitHub did
+    not answer. The url is "" if it is not known."""
+    links = PR_RE.findall(message) + ["https://github.com/%s/pull/%s" % m for m in SHORT_RE.findall(message)]
+    numbers = [n for m in NUMBER_RE.finditer(PR_RE.sub(" ", SHORT_RE.sub(" ", message))) for n in re.findall(r"\d+", m[0])]
+    names = links + [n for n in numbers if not any(u.endswith("/" + n) for u in links)]
 
     def look(name):
         try:
@@ -190,40 +206,62 @@ def pull_requests(message: str, cwd: str) -> dict:
             pr = json.loads(out.stdout)
             if pr["state"] != "OPEN":
                 return None
-            return pr["url"], len(pr["files"]) > 5 or pr["additions"] + pr["deletions"] > 200 \
-                or any(RISKY_RE.search(f["path"]) for f in pr["files"])
+            shared = len(pr["files"]) > 5 or any(RISKY_RE.search(f["path"]) for f in pr["files"])
+            return pr["url"], pr["additions"] + pr["deletions"] > 200 or (shared and "maybe")
         except Exception:
-            return (name, None) if name else None
+            return (name if "/" in name else "", None) if name else None
     with ThreadPoolExecutor(8) as pool:
-        return dict(filter(None, pool.map(look, names)))
+        return dict(filter(None, pool.map(look, list(dict.fromkeys(names))[:8] or [""])))
+
+
+def called_ready(url: str, text: str) -> bool:
+    """Does the message call this one of its pull requests ready?"""
+    state = {"agent_message": text, "pull_request": "pull request " + url.rsplit("/", 1)[1]}
+    try:
+        answers = jev.with_deadline(lambda: jev.ask_jev(state, jev.api_key(), ONE_OF_THEM), 2)
+        return jev.answer(answers, "state")[0] == "ready"
+    except Exception:
+        return True
 
 
 def not_ready(event: dict, message: str, said: dict, state: dict) -> str:
     """The reason to send the agent back, or ""."""
     if said["state"][0] != "ready" or said["state"][1] < SURE_READY or state["stops"] >= MAX_STOPS:
         return ""
-    if event.get("stop_hook_active") and state["stops"] and (
-            said["review"][0] == "elsewhere" or said["size"][0] == "small" and said["size"][1] >= SURE_LARGE):
-        return ""  # the agent explained it after a stop
-    large = said["size"][0] == "large" and said["size"][1] >= SURE_LARGE
+    small, large = (said["size"][0] == s and said["size"][1] >= SURE_LARGE for s in ("small", "large"))
     prs = pull_requests(str(event.get("last_assistant_message")), event.get("cwd") or "")
-    need = [u for u, big in prs.items() if big or (big is None and large)] or (large and (list(prs) or [""]))
+    need = [u for u, big in prs.items() if big or (big is None and large)] or (large and (list(prs) or [""])) or []
+    need = [u for u in need if not (state["explained"].get(u) == "elsewhere"
+                                    or state["explained"].get(u) and prs.get(u) == "maybe")]
+    if event.get("stop_hook_active") and state["stops"]:  # the agent can explain it after a stop
+        why = "elsewhere" if said["review"][0] == "elsewhere" else \
+            "small" if small and all(prs.get(u) == "maybe" for u in need) else ""
+        if why:
+            state["explained"].update({u: why for u in need if u})
+            return ""
     if not need:
         return ""
     found, used, review = reviews(event.get("transcript_path"), state["used"]), state["used"], said["review"][0]
     if found is None:  # no transcript: only the words count
         return "" if review == "done" else NOT_REVIEWED % "Codex, Opus agent"
-    # A review that was used for other pull requests does not count for this one. "" = no pull request.
-    good = {(k, u): [i for i in found.get(k, []) if not used.get(i) or not u or u in used[i]]
-            for u in need for k in ("Codex", "Opus agent")}
-    missing = ", ".join(k + (" for " + u if u else "") for (k, u), ids in good.items() if not ids)
-    known = all(any(u in used.get(i, []) for i in ids) for (_, u), ids in good.items())
-    if missing or review != "done" and not (known and review == "silent"):
-        return (NO_RUN % missing) if review == "done" else \
-            NOT_REVIEWED % (missing or "nothing, but the answer must name the reviews and their result")
-    for (_, u), ids in good.items():
-        for i in ids if u else []:
-            used[i] = sorted({u, *used.get(i, [])})
+
+    def missing(u):  # a review that was used for other pull requests does not count for this one
+        return [k for k in KINDS if not any(not used.get(i) or not u or u in used[i] for i in found.get(k, []))]
+
+    def known(u):  # an answer with the reviews of this pull request passed before
+        return all(any(u in used[i] if u else used[i] for i in found.get(k, []) if i in used) for k in KINDS)
+    if len(prs) > 1:  # "PR 1 can be merged, PR 2 not yet"
+        with ThreadPoolExecutor(8) as pool:
+            need = [u for u, yes in zip(need, pool.map(lambda u: called_ready(u, message[:6000]), need)) if yes]
+        if not need:
+            return ""
+    lacks = ", ".join(k + (" for " + u if u else "") for u in need for k in missing(u))
+    if lacks or review != "done" and not (review == "silent" and all(map(known, need))):
+        return (NO_RUN % lacks) if review == "done" else \
+            NOT_REVIEWED % (lacks or "nothing, but the answer must name the reviews and their result")
+    new = [u for u in need if u and not known(u)]
+    for i in sum(found.values(), []) if new else []:
+        used[i] = used.get(i) or new
     return ""
 
 
@@ -254,7 +292,7 @@ def handle(event: dict) -> None:
         key = jev.api_key()
         if len(key) < 20 or " " in key:
             return
-        state, active = {"stops": 0, "own": False, "told": 0.0, "used": {}}, event.get("stop_hook_active")
+        state, active = {"stops": 0, "own": False, "told": 0.0, "used": {}, "explained": {}}, event.get("stop_hook_active")
         path = os.path.join(lib.feedback_dir(), "ready", re.sub(r"[^\w-]", "_", str(event.get("session_id"))) + ".json")
         try:
             with open(path, encoding="utf-8") as f:

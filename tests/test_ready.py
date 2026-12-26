@@ -122,9 +122,15 @@ class ReadyTest(unittest.TestCase):
         u = "https://github.com/o/r/pull/%d"
         with mock.patch.object(ready.subprocess, "run", side_effect=gh):
             got = ready.pull_requests(" ".join(u % n for n in range(1, 6)) + " o/r#7 o/r#1", "/")
-            self.assertEqual(got, {u % 1: False, u % 2: True, u % 3: True, u % 4: True})
-            self.assertEqual(ready.pull_requests("o/r#3", "/"), {u % 3: True})
-            self.assertEqual(ready.pull_requests("PR #4 is ready", "/"), {u % 4: True})
+            # "maybe": few lines, but many files or a path with shared rules
+            self.assertEqual(got, {u % 1: False, u % 2: True, u % 3: "maybe", u % 4: "maybe"})
+            self.assertEqual(ready.pull_requests("o/r#3", "/"), {u % 3: "maybe"})
+            for text, found in (("PR #4 is ready", {4}), ("PRs 2, 3 and 4 can be merged", {2, 3, 4}), ("PR 2 і 4", {2, 4}),
+                                ("#2 can be merged, it closes #7", {2}), (u % 1 + " and PR 2", {1, 2}),
+                                ("[PR 1](" + u % 1 + ") is ready", {1})):
+                with self.subTest(text=text):
+                    self.assertEqual(set(ready.pull_requests(text, "/")), {u % n for n in found})
+            self.assertEqual(ready.pull_requests("PR 8", "/"), {"": None})  # a number is no name for a review
             self.assertEqual(ready.pull_requests(u % 8, "/"), {u % 8: None})
             self.assertEqual(ready.pull_requests("It is ready", "/"), {u % 9: False})  # of the branch
         with mock.patch.object(ready.subprocess, "run", side_effect=OSError):
@@ -168,6 +174,11 @@ class ReadyTest(unittest.TestCase):
             with self.subTest(kw=kw):
                 self.assertIn("Codex", self.run_hook(DONE, [dict(CODEX, **kw), OPUS]))
         # A review that this pull request passed with stays good for it.
+        for text in ("Command running in background with ID: b", "Command was manually backgrounded by user with ID: b",
+                     "Command did not complete within its 120s timeout and was moved to the background (ID: b)",
+                     "Command was moved to the background"):
+            with self.subTest(text=text):
+                self.assertIn("Codex", self.run_hook(DONE, [dict(CODEX, end="", result=text), OPUS]))
         old = [dict(CODEX, ago=13 * 3600), dict(OPUS, ago=13 * 3600)]
         with self.prs(pr1=True):
             self.assertIn("Codex", self.run_hook(DONE, old))
@@ -230,12 +241,38 @@ class ReadyTest(unittest.TestCase):
                 self.assertEqual("Opus agent" in ready.reviews(path), yes)
 
     def test_the_ways_out_that_the_reasons_name(self):
-        small, elsewhere = answers("ready", "small"), answers("ready", "large", "elsewhere")
+        for size, a in (("maybe", answers("ready", "small")), (True, answers("ready", "large", "elsewhere"))):
+            with self.subTest(a=a), self.prs(pr1=size):
+                self.assertTrue(self.run_hook(a, session_id=str(size)))  # not without a stop first
+                self.assertEqual(self.run_hook(a, session_id=str(size), stop_hook_active=True), "")
+                self.assertEqual(self.run_hook(a, session_id=str(size)), "")  # the next turn: explained already
+        with self.prs(pr1=True):  # many lines are not small, also when it was small before
+            self.assertTrue(self.run_hook(answers("ready", "small"), session_id="maybe"))
+            self.assertTrue(self.run_hook(answers("ready", "small"), session_id="maybe", stop_hook_active=True))
+
+    def test_a_follow_up_without_a_link_after_a_reviewed_answer(self):
+        silent = answers("ready", "large", "silent")
         with self.prs(pr1=True):
-            for a in (small, elsewhere):
-                with self.subTest(a=a):
-                    self.assertTrue(self.run_hook(a))  # not without a stop first
-                    self.assertEqual(self.run_hook(a, stop_hook_active=True), "")
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS]), "")
+        with mock.patch.object(ready, "pull_requests", return_value={}):  # no pull request in this folder
+            self.assertEqual(self.run_hook(silent, [CODEX, OPUS]), "")
+            self.assertTrue(self.run_hook(silent, [CODEX, OPUS], session_id="s2"))
+
+    def test_one_is_ready_and_the_other_one_is_not(self):
+        # "PR 1 can be merged, PR 2 not yet": the missing reviews of PR 2 are no false claim.
+        said = {"1": "ready", "2": "not_ready"}
+        def ask(state, key, questions=None):
+            if "pull_request" in state:
+                return {"state": {"choice": said[state["pull_request"][-1]], "probabilities": {said[state["pull_request"][-1]]: 0.9}}}
+            return DONE
+        with self.prs(pr1=True, pr2=True):
+            self.assertEqual(self.run_hook(ask, [CODEX, OPUS]), "")
+            said["2"] = "ready"
+            self.assertIn("pull/2", self.run_hook(ask, [CODEX, OPUS]))
+            said["2"] = "not_ready"
+            self.run_hook(ask, [CODEX, OPUS, CODEX, OPUS])
+        with self.prs(pr2=True):  # its reviews were not given away
+            self.assertEqual(self.run_hook(DONE, [CODEX, OPUS, CODEX, OPUS]), "")
 
     def test_a_link_that_looks_like_a_secret(self):
         url = "https://github.com/some-long-owner-name/some-long-repository-name/pull/12"
