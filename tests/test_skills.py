@@ -43,6 +43,17 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
+    def test_backlog_uses_github_issues(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        for needle in ("hasIssuesEnabled", "viewerPermission", "`later`", "`needs-me`", "--body-file",
+                       "Fixes #N", "## Public repository", "backlog: files", "gh search issues --author @me"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        for line in text.splitlines():  # in a fork, gh without -R can take the upstream repository
+            if line.startswith(("gh issue", "gh label")):
+                self.assertIn("-R <owner>/<repo>", line)
+
     def test_learn_knows_new_fields(self):
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()

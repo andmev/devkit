@@ -64,4 +64,5 @@ devkit store: {store}
   to `docs/superpowers/` in the repository.
 - Never commit, stage or push store files.
 - A problem that you find during a task and that does not block the task: record it with
-  `devkit:backlog` in `{store}/backlog/`. Do not fix it in the task.
+  `devkit:backlog` (GitHub issues; files in `{store}/backlog/` when it cannot use them). Do not
+  fix it in the task.

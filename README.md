@@ -6,7 +6,7 @@ execute, review). devkit adds only:
 
 - size routing at session start (small changes skip brainstorming and subagents);
 - a store outside the repository (`~/.devkit/projects/<host>/<owner>/<repo>/`) for specs,
-  plans, backlog and project rules;
+  plans and project rules;
 - model and concurrency rules for subagents;
 - a Jev hook that reads each prompt together with the agent's last message (Claude Code) and
   sorts it: a **correction** of the agent becomes a record that the `learn` skill turns into
@@ -14,7 +14,9 @@ execute, review). devkit adds only:
   (a bug you report) goes to the project's backlog inbox; pasted text is not judged. In
   Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
-- the skills `ask-codex` and `backlog`;
+- the skills `ask-codex` and `backlog`. The backlog is in GitHub issues with the labels `later` and
+  `needs-me`. It uses files in the store without `gh`, without write access, or with the line
+  `backlog: files` in the project's `rules.md`. In a public repository Claude asks first;
 - [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
   and CI watches run in a split pane below the agent (a tab if a split is already open),
   marked working, then done or failed, in the Rex tab bar; dev servers run in a `server` tab
@@ -102,7 +104,7 @@ without git there is no store, and the agent gets only the routing text.
 |---|---|
 | `~/.devkit/projects/<host>/<owner>/<repo>/` | project store (made by the session hook) |
 | `.../specs/`, `.../plans/` | superpowers specs and plans (not in the repository) |
-| `.../backlog/` | `backlog` skill: one file per item |
+| `.../backlog/` | `backlog` skill: files, only when GitHub issues cannot be used |
 | `.../backlog/inbox.jsonl` | problems you reported, written by Jev, sorted by `backlog` |
 | `.../runs/` | `ask-codex` output and other run logs |
 | `.../rules.md` | project rules; the session hook shows them to the agent |
