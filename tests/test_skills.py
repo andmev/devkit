@@ -66,6 +66,17 @@ class SkillsTest(unittest.TestCase):
         for field in fields:
             self.assertIn(field, query)
 
+    def test_backlog_types_are_the_same_in_both_files(self):
+        with open(os.path.join(SKILLS, "backlog", "references", "types-and-order.md"), encoding="utf-8") as f:
+            text = f.read()
+        table = re.findall(r"^\| `type:([a-z-]+)` \|.*\| [0-9A-F]{6} \|$", text, re.M)
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            row = next(x for x in f if x.startswith("| `type:*`"))
+        self.assertEqual(table and sorted(table), sorted(re.findall(r"`([a-z-]+)`", row)))
+        for line in text.splitlines():
+            if line.lstrip().startswith("`gh issue"):
+                self.assertIn("-R <owner>/<repo>", line)
+
     def test_plans_become_issues(self):
         with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
             text = f.read()

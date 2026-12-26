@@ -30,25 +30,28 @@ Sub-issues and "blocked by" need `gh` 2.94.0. With an older one, tell the user t
 
 ## Structure
 
+Before you create or rename an issue, read [references/types-and-order.md](references/types-and-order.md).
+
 - **Parent issue** = one result (a plan or a large fix). **Sub-issue** = one task that can be
   finished and tested alone. A small problem is one issue without a parent. Use two levels.
 - **Order** = "blocked by". Each task is blocked by every task whose result it needs. Tasks that must run
   one after the other make a chain. Tasks without a block can run at the same time. Create them in the
-  order of work: the sub-issue list shows this order. Start each title with `1.`, `2.`, or
-  continue the numbering of the repository (`M1.2.a:`).
+  order of work: the sub-issue list shows this order.
+- **Code in the title** = the order for people. `#31` can come before `#30`, so the number does not help.
+  Parent `E2: <result>`, tasks `E2.1: <task>`, `E2.2a:` and `E2.2b:` (at the same time), `E2.3:`.
 - **Milestone**: only one that exists already and fits.
 
 | Label | Meaning |
 |---|---|
-| `bug`, `enhancement`, `documentation` | kind; exactly one |
-| `priority:p0`, `priority:p1`, `priority:p2` | first, normal, later; exactly one. A sub-issue without one has the priority of its parent |
-| `area:<part>` | part of the product; one if the repository has parts |
-| `needs-me` | the next step is a decision or an action of the user |
+| `type:*` | what the result is; exactly one: `bug`, `feature`, `enhancement`, `integration`, `performance`, `security`, `technical-debt`, `testing`, `documentation`, `chore`, `research` |
+| `priority:p0`, `priority:p1`, `priority:p2` | first (users are hurt now, or a secret leaked), normal, later. One on each parent and single issue; on a sub-issue only if it differs from the parent |
+| `area:<part>` | part of the product; only if issues of the repository use area labels already |
+| `needs-me` | only the user can do the next step: a product decision, money, an account, a key |
 | `in-progress` | an agent works on it now |
 | `in-review` | done, waits for the merge or the release |
 
-First run `gh label list -R <owner>/<repo> --limit 200`. For the kind and the area, use the names that
-the repository has (`type:feature` in place of `enhancement`). The priority and the last three labels
+First run `gh label list -R <owner>/<repo> --limit 200`. Type and area labels that its
+issues use already stay as they are (`UI`, `type:spike`). The priority and the last three labels
 always have the names above: `next.jq` reads them. `gh issue create` fails if a label is missing, so
 create it first: `gh label create <name> -R <owner>/<repo> --color <hex> --description "<meaning>"`.
 Colors: p0 B60205, p1 D93F0B, p2 C5DEF5, needs-me FBCA04, in-progress 1D76DB, in-review 5319E7.
@@ -64,7 +67,7 @@ Colors: p0 B60205, p1 D93F0B, p2 C5DEF5, needs-me FBCA04, in-progress 1D76DB, in
 
 ```bash
 gh issue list -R <owner>/<repo> --state all --search "<words>" --json number,title,state,labels
-gh issue create -R <owner>/<repo> --title "<title>" --body-file <file> --label bug --label priority:p1
+gh issue create -R <owner>/<repo> --title "<title>" --body-file <file> --label type:bug --label priority:p1
 ```
 
 Never put secrets, customer data or the exact words of the user in an issue. Do not `@`-mention
@@ -76,11 +79,12 @@ that blocks the task is fixed in the task, not recorded.
 ## Issues from a plan
 
 When the user approves a plan with two or more tasks, create the parent, then one sub-issue for
-each task in the order of work. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
+each task in the order of work. First look for an open parent with the same result: if there is one,
+add the missing tasks to it. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
 
 ```bash
-gh issue create -R <owner>/<repo> --title "<result>" --body-file <file> --label enhancement --label priority:p1
-gh issue create -R <owner>/<repo> --title "2. <task>" --body-file <file> --label enhancement --parent <P> --blocked-by <A>
+gh issue create -R <owner>/<repo> --title "E2: <result>" --body-file <file> --label type:feature --label priority:p1
+gh issue create -R <owner>/<repo> --title "E2.2: <task>" --body-file <file> --label type:integration --parent <P> --blocked-by <A>
 ```
 
 Read the parent back (`gh issue view <P> -R <owner>/<repo> --json subIssues`) and compare it with the
@@ -88,14 +92,16 @@ plan. Show the user the tree: number, title, blocked by. Write `Issue: #N` under
 The session that controls the plan keeps the issues current (not its subagents): a task that is
 complete in the ledger = its sub-issue closed. After a resume, compare the ledger with the issues first.
 
+A task that comes later, or another order: "Add or move a task" in the types and order reference.
+
 ## What is next
 
 ```bash
 gh issue list -R <owner>/<repo> --state open --limit 1000 --json number,title,url,labels,parent,blockedBy,subIssues --jq "$(cat <folder of this skill>/next.jq)"
 ```
 
-It prints the open issues in groups. The first line under `Next:` is the next task. Also tell the user
-what is under `Needs the user:`, and the files in `<store>/backlog/`. All projects:
+It prints the open issues in groups. The first line under `Next:` is the next task. If there is
+a group `Fix the order:`, correct that first ("Add or move a task" in the reference). Also tell the user what is under `Needs the user:`, and the files in `<store>/backlog/`. All projects:
 `gh search issues --author @me --state open --limit 200 --json repository,number,title,labels`.
 
 ## Work an issue

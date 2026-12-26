@@ -18,7 +18,7 @@ Jev can add a line while you work, so never clear the live file.
 1. If `inbox-work.jsonl` exists there, a session stopped before the end: do its lines first. Then
    rename `inbox.jsonl` to `inbox-work.jsonl`.
 2. For each line: if the problem is fixed now, skip it. Else add it (SKILL.md, "Add one issue")
-   as `bug`, in your own short sentences.
+   as `type:bug`, in your own short sentences.
    After an interruption, search first: the issue can exist already.
 3. When all lines are done, delete `inbox-work.jsonl`.
 4. Report one line per line of the inbox: added, merged or skipped, and why.
