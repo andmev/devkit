@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Stop hook (Claude Code): ask Jev what the agent's final message says, and send the agent back
-one time per turn when
-- it calls a large change ready, but not that independent reviews were done, or it says so and this
-  session has no run of Codex or of a review agent;
+"""Stop hook (Claude Code): ask Jev what the agent's final message says, and send the agent back when
+- it calls a large change ready without two independent reviews. Large: Jev says so, or the size of the
+  pull request. A review counts when it ran in this session (Codex, or a fresh Opus agent), is finished,
+  is not older than 12 hours and was not used for another pull request;
 - it reports a mistake of its own: append a record (kind "self") to <feedback>/unhappy.jsonl and
-  tell the agent to learn from it in a background subagent.
-Any error means: no stop. Always exits 0.
+  tell the agent to learn from it in a background subagent (one time per hour).
+<feedback>/ready/<session>.json holds the state. Any error means: no stop. Always exits 0.
 """
 import json
 import os
 import re
+import subprocess
 import sys
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jev  # noqa: E402
@@ -22,7 +24,12 @@ import lib  # noqa: E402
 SURE_READY = 0.7
 SURE_LARGE = 0.8
 SURE_OWN = 0.8    # own mistake
+MAX_STOPS = 3     # for the same user prompt
 HOUR = 3600
+CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:[\w./~-]*/)?codex\s+(?:exec|review)\b")
+REVIEW_RE = re.compile(r"\breview|code-reviewer|рев[\u02bc'\u2019\u044c]?ю", re.I)
+RISKY_RE = re.compile(r"(^|/)(hooks?|skills|migrations?|auth|payments?)(/|\.|$)|CLAUDE\.md$|AGENTS\.md$", re.I)
+PR_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 CTX = "`agent_message` is the final message of an AI coding agent to its user, at the end of a turn. "
 QUESTIONS = {
     "state": {
@@ -61,108 +68,183 @@ QUESTIONS = {
         "type": "choice",
         "instructions": CTX + "Does it report a mistake that the agent itself made?",
         "criteria": {
-            "own": "Says that the agent did something wrong, said something false, forgot something or "
-                   "caused a problem, or that a review or test found faults in the agent's work.",
-            "none": "Reports no mistake of the agent: normal results, limits, open points, or problems "
-                    "made by others.",
+            "own": "Says that the agent did something wrong that matters to the user: said something false, "
+                   "broke or lost something, forgot a step or a rule, or that a review found faults in its work.",
+            "slip": "Reports only a small slip that was corrected at once and had no effect: a wrong path or "
+                    "command, a test that failed and was fixed during the work, a number corrected in talk.",
+            "none": "Reports no mistake of the agent: normal results, limits, open points, problems made by "
+                    "others, or the result of a learning run (devkit:learn) and its pull request.",
         },
     },
 }
 NOT_REVIEWED = (
-    "devkit: you call a large change ready, but not reviewed independently. Follow \"Before you say ready\" of "
-    "the devkit context: start the missing reviews now and tell the user that the change is not reviewed "
-    "yet and must wait. If the reviews are done, say so in the answer. Then write the complete corrected "
-    "answer, it replaces the last one. If the change is really small, end with one short line.")
+    "devkit: you call a large change ready, but it is not reviewed independently. Follow \"Before you say "
+    "ready\" of the devkit context: start the missing reviews now (missing here: %s) and tell the user that "
+    "the change is not reviewed yet and must not be merged. If the change is really small, say why (files and "
+    "lines). Then write the complete corrected answer, it replaces the last one.")
 NO_RUN = (
-    "devkit: you say that the change had independent reviews, but this session has no run of: %s. Do the "
-    "missing review, or say where it ran. Then write the complete corrected answer, it replaces the last one.")
+    "devkit: you say that the change had independent reviews, but this session has no finished, fresh run for "
+    "this pull request of: %s. Do the missing review and say until then \"not reviewed yet\", or say in which "
+    "session it ran. Then write the complete corrected answer, it replaces the last one.")
 LEARN = (
     "devkit: you report a mistake of your own (saved, id %s). If it is not fixed yet, fix it now, in every "
     "place of the project where it occurs. Then start one subagent in the background (Agent tool, "
     "run_in_background) that runs the devkit:learn skill for this record: give it the id, the cause and this "
-    "transcript: %s. Do not wait for it and do not repeat your answer: end with one short line.")
+    "transcript: %s. Do not wait for it.")
+ONLY_LEARN = " Do not repeat your answer: end with one short line."
 
 
-def tool_calls(path: str) -> list:
-    """[(time, name, input as text)] of the tool calls of the agent in the transcript."""
-    out = []
+def history(path: str) -> list:
+    """[{id, name, input, ts, done}] of the reviews and learning runs in the transcript; None if it cannot be
+    read. `done` is the time of the successful end, or ""."""
+    calls = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"tool_use"' not in line or not re.search("codex|review|devkit:learn", line, re.I):
+                known = [i for i in calls if i in line]
+                if not known and not ('"tool_use"' in line and re.search("codex|devkit:learn|review|\\\\u0440|рев", line, re.I)):
                     continue
                 try:
                     row = json.loads(line)
+                    blocks = (row.get("message") or {}).get("content")
+                    blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+                    ts = str(row.get("timestamp") or "")[:19]
                     if row.get("type") == "assistant":
-                        out += [(str(row.get("timestamp"))[:19], b["name"], json.dumps(b.get("input")))
-                                for b in row["message"]["content"] if b.get("type") == "tool_use"]
+                        for b in blocks:
+                            if b.get("type") == "tool_use":
+                                calls[b["id"]] = {"id": b["id"], "name": b["name"], "input": b.get("input") or {},
+                                                  "ts": ts, "done": ""}
+                        continue
+                    if row.get("type") not in ("user", "queue-operation", "attachment"):
+                        continue  # copies of old messages
+                    if "<task-notification>" in line and "<status>completed</status>" in line:
+                        for i in known:
+                            calls[i]["done"] = calls[i]["done"] or ts
+                    for b in blocks:
+                        if b.get("type") == "tool_result" and b.get("tool_use_id") in calls and not b.get("is_error") \
+                                and not re.search("running in background|Async agent launched", json.dumps(b)):
+                            calls[b["tool_use_id"]]["done"] = calls[b["tool_use_id"]]["done"] or ts
                 except Exception:
                     continue
     except (OSError, TypeError):
-        pass
-    return out
+        return None
+    return list(calls.values())
 
 
-def runs(path: str) -> set:
-    """The kinds of independent review that ran in this session."""
-    found = set()
-    for _, name, text in tool_calls(path):
-        if name == "Bash" and re.search(r"\bcodex\b.*\b(exec|review)\b", text):
-            found.add("Codex")
-        if name in ("Agent", "Task") and re.search("review", text, re.I):
-            found.add("review agent")
-    return found
+def ago(seconds: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - seconds))
 
 
-def learned(path: str, session: str) -> bool:
-    """True when this session learned, or was told to learn, in the last hour."""
-    now = time.time()
-    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - HOUR))
-    if any(ts >= since and name in ("Skill", "Agent", "Task") and "devkit:learn" in text
-           for ts, name, text in tool_calls(path)):
-        return True
-    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - HOUR))
-    return any(r.get("session") == session and str(r.get("ts")) >= since
-               for r in lib._records(os.path.join(lib.feedback_dir(), "unhappy.jsonl")))
+def reviews(path: str) -> dict:
+    """{kind: [ids]} of the finished, fresh, independent reviews in this session; None if unknown."""
+    calls, found = history(path), {}
+    for c in calls or []:
+        i, kind = c["input"], ""
+        if c["name"] == "Bash" and CODEX_RE.search(str(i.get("command"))):
+            kind = "Codex"
+        elif c["name"] in ("Agent", "Task") and "devkit:learn" not in str(i.get("prompt")) \
+                and REVIEW_RE.search("%s %s" % (i.get("description"), i.get("subagent_type"))) \
+                and i.get("model") in (None, "opus", "fable") and i.get("subagent_type") != "fork":
+            kind = "Opus agent"
+        if kind and c["done"] and c["ts"] >= ago(12 * HOUR):
+            found.setdefault(kind, []).append(c["id"])
+    return None if calls is None else found
 
 
-def reasons(event: dict, message: str, answers: dict) -> list:
-    said = {}
-    for name in QUESTIONS:
-        choice, probs = jev.answer(answers, name)
-        said[name] = (choice, probs.get(choice, 0))
-    out, path = [], event.get("transcript_path") or ""
-    if said["state"][0] == "ready" and said["state"][1] >= SURE_READY \
-            and said["size"][0] == "large" and said["size"][1] >= SURE_LARGE:
-        missing = sorted({"Codex", "review agent"} - runs(path))
-        if said["review"][0] in ("silent", "missing"):
-            out.append(NOT_REVIEWED)
-        elif said["review"][0] == "done" and missing:
-            out.append(NO_RUN % ", ".join(missing))
-    session = str(event.get("session_id") or "")
-    if said["mistake"][0] == "own" and said["mistake"][1] >= SURE_OWN and not learned(path, session):
-        row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cwd": event.get("cwd", ""),
-               "p": round(said["mistake"][1], 3), "prompt": "(own mistake, reported by the agent)",
-               "strength": "medium", "harness": "claude", "kind": "self", "agent": message[:1500],
-               "session": session}
-        jev._append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), row)
-        out.append(LEARN % (lib.record_id(row), path))
-    return out
+def pr_is_large(message: str, cwd: str) -> bool:
+    """The size of the pull request that the message names, else of the branch in cwd."""
+    try:
+        out = subprocess.run(["gh", "pr", "view", *PR_RE.findall(message)[:1], "--json", "additions,deletions,files"],
+                             cwd=cwd or None, capture_output=True, text=True, timeout=3, stdin=subprocess.DEVNULL)
+        pr = json.loads(out.stdout)
+        return len(pr["files"]) > 5 or pr["additions"] + pr["deletions"] > 200 \
+            or any(RISKY_RE.search(f["path"]) for f in pr["files"])
+    except Exception:
+        return False
+
+
+def not_ready(event: dict, message: str, said: dict, state: dict) -> str:
+    """The reason to send the agent back, or ""."""
+    choice, p = said["state"]
+    if choice != "ready" or p < SURE_READY or state["stops"] >= MAX_STOPS:
+        return ""
+    if not (said["size"][0] == "large" and said["size"][1] >= SURE_LARGE) \
+            and not pr_is_large(message, event.get("cwd") or ""):
+        return ""
+    prs, found = set(PR_RE.findall(message)), reviews(event.get("transcript_path"))
+    if found is None:  # no transcript: only the words count
+        found = {"Codex": [""], "Opus agent": [""]} if said["review"][0] == "done" else {}
+    # A review that was used for other pull requests does not count for this one.
+    good = {k: [i for i in ids if not state["used"].get(i) or not prs or prs & set(state["used"][i])]
+            for k, ids in found.items()}
+    missing = ", ".join(k for k in ("Codex", "Opus agent") if not good.get(k))
+    known = prs and all(any(prs <= set(state["used"].get(i, [])) for i in ids) for ids in good.values())
+    if missing or said["review"][0] != "done" and not (known and said["review"][0] == "silent"):
+        state["stops"] += 1
+        return (NO_RUN % missing) if said["review"][0] == "done" else \
+            NOT_REVIEWED % (missing or "nothing, but the answer must name the reviews and their result")
+    for i in sum(good.values(), []):
+        state["used"][i] = sorted(prs | set(state["used"].get(i, [])))
+    return ""
+
+
+def own_mistake(event: dict, message: str, said: dict, state: dict) -> str:
+    """Save the mistake. Return the order to learn, one time per hour."""
+    if said["mistake"][0] != "own" or said["mistake"][1] < SURE_OWN or state["own"]:
+        return ""
+    state["own"], path = True, event.get("transcript_path") or ""
+    row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "cwd": event.get("cwd", ""),
+           "p": round(said["mistake"][1], 3), "strength": "medium", "harness": "claude", "kind": "self",
+           "prompt": "(own mistake, reported by the agent, %s)" % uuid.uuid4().hex[:8],
+           "agent": message[:1500], "session": str(event.get("session_id") or "")}
+    jev._append(os.path.join(lib.feedback_dir(), "unhappy.jsonl"), row)
+    learned = any("devkit:learn" in json.dumps(c["input"]) and c["name"] in ("Skill", "Agent", "Task")
+                  and max(c["ts"], c["done"]) >= ago(HOUR) for c in history(path) or [])
+    if learned or time.time() - state["told"] < HOUR:
+        return ""
+    state["told"] = time.time()
+    return LEARN % (lib.record_id(row), path)
 
 
 def handle(event: dict) -> None:
     """Never raises."""
     try:
         message = lib.redact_secrets(str(event.get("last_assistant_message") or "").strip())
-        key = jev.api_key()
-        if not message or event.get("stop_hook_active") or lib.harness() != "claude" \
-                or len(key) < 20 or " " in key:
+        if not message or lib.harness() != "claude":
             return
-        state = {"agent_message": message if len(message) <= 6000 else message[:4000] + "\n...\n" + message[-2000:]}
-        found = reasons(event, message, jev.with_deadline(
-            lambda: jev.ask_jev(state, key, QUESTIONS), jev.JEV_TIMEOUT))
-        if found:
-            print(json.dumps({"decision": "block", "reason": "\n\n".join(found)}))
+        key = jev.api_key()
+        if len(key) < 20 or " " in key:
+            return
+        state = {"stops": 0, "own": False, "told": 0, "used": {}}
+        path = os.path.join(lib.feedback_dir(), "ready", re.sub(r"[^\w-]", "_", str(event.get("session_id"))) + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                state.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+        if not event.get("stop_hook_active"):  # the end of a new turn
+            state.update(stops=0, own=False)
+        text = message if len(message) <= 6000 else message[:4000] + "\n...\n" + message[-2000:]
+        answers = jev.with_deadline(lambda: jev.ask_jev({"agent_message": text}, key, QUESTIONS), jev.JEV_TIMEOUT)
+        said = {}
+        for name in QUESTIONS:
+            choice, probs = jev.answer(answers, name)
+            said[name] = (choice, probs.get(choice, 0))
+        found = []
+        for check in (not_ready, own_mistake):
+            try:
+                found.append(check(event, message, said, state))
+            except Exception:
+                found.append("")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        except OSError:
+            pass
+        if any(found):
+            reason = "\n\n".join(filter(None, found)) + ("" if found[0] else ONLY_LEARN)
+            print(json.dumps({"decision": "block", "reason": reason}))
     except Exception:
         pass
 

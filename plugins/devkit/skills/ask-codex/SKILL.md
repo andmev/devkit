@@ -67,7 +67,8 @@ rex wait <block> --json    # Bash tool, run_in_background: true
 - If the first command fails or times out, first look for the pane (`rex block ls`): it may
   have started. Only if there is none, use the background Bash run above.
 
-If `codex` is not on PATH or the run fails, say so and continue without it.
+If `codex` is not on PATH or the run fails, say so and continue without it. A large change then has only
+one review: say that, do not say that it is ready.
 
 ## Brief template
 

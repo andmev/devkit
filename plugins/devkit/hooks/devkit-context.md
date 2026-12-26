@@ -43,12 +43,16 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   reviews of the diff, always, without a request: `devkit:ask-codex` and a fresh Opus subagent
   (`superpowers:requesting-code-review`). Check each finding yourself, fix the real ones with a test,
   then say "ready" with the result of the reviews and what changed after the last one.
-- Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review.
+  Large fixes after a review need a review again.
+- Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
+  reviewer possible (no Codex)? Say so, and leave the decision to the user.
 - Small change: targeted tests and CI are enough. Name what you did not check.
+- A Stop hook checks this: finished runs of both reviewers for this pull request, in this session.
 
 ## Your own mistakes
 
-A mistake in your own work (you, a review or a test found it) is part of the task:
+A real mistake in your own work (you or a review found it: something false, broken, lost or forgotten; not
+a wrong path that you corrected at once) is part of the task:
 - Fix it now, in every place of the project where it occurs. Do not only record it.
 - Then find why devkit let it through: start one background subagent with `devkit:learn`. Do not wait
   for it and do not wait for a complaint of the user. A Stop hook reminds you if you forget.

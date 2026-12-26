@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import unittest
 from unittest import mock
 
@@ -82,6 +83,26 @@ class UnhandledTest(unittest.TestCase):
             f.write(json.dumps({"id": lib.record_id(recs[0])}) + "\n")
             f.write("not json\n")
         self.assertEqual(lib.unhandled_count(d), 2)
+
+    def test_taken_records_do_not_count_for_two_hours(self):
+        d = tempdir(self)
+        rows = [{"ts": "2026-12-26T10:00:0%d" % n, "prompt": "p"} for n in range(3)]
+        with open(os.path.join(d, "unhappy.jsonl"), "w") as f:
+            f.writelines(json.dumps(r) + "\n" for r in rows)
+        for r, age in ((rows[0], 60), (rows[1], 3 * 3600)):
+            p = os.path.join(d, "taken", lib.record_id(r))
+            os.makedirs(p)
+            os.utime(p, (time.time() - age,) * 2)
+        self.assertEqual(lib.unhandled_count(d), 2)
+
+    def test_redacts_credentials_in_urls_and_headers(self):
+        for text in ("postgres://user:hunter2@localhost/db", "Authorization: Basic dXNlcjpodW50ZXIy",
+                     "curl -H 'Basic dXNlcjpodW50ZXIy'", "redis://:hunter2@host"):
+            out = lib.redact_secrets(text)
+            self.assertNotIn("hunter2", out)
+            self.assertNotIn("dXNlcjpodW50ZXIy", out)
+        for text in ("a basic understanding", "http://localhost:3000/a", "see https://x.y/z and mail"):
+            self.assertEqual(lib.redact_secrets(text), text)
 
     def test_unhandled_count_no_files(self):
         self.assertEqual(lib.unhandled_count(tempdir(self)), 0)

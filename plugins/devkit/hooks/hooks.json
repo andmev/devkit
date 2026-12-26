@@ -18,7 +18,7 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ready.py\"", "timeout": 8 }
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ready.py\"", "timeout": 10 }
         ]
       }
     ]

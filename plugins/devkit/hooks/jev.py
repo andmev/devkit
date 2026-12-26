@@ -27,9 +27,12 @@ WORK_THRESHOLD = 0.6   # large new work
 MAX_CHARS = 4000
 AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
 TAIL_BYTES = 1 << 20   # read only the end of the transcript
-# The app and the harness put this text into the prompt. The user did not write it.
-SERVICE_RE = re.compile(r"<(system-reminder|task-notification)\b[^>]*>.*?</\1\b[^>]*>|<!--.*?-->", re.S)
-PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content>", re.S)
+PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?</pasted_content\b[^>]*>", re.S)
+# The app and the harness put this text before or after the words of the user.
+SERVICE = "system-reminder|task-notification"
+SERVICE_RE = re.compile(r"\s*(?:<(%s)\b[^>]*>.*?</\1\b[^>]*>|<!-- reply \d+ -->|"
+                        r"\[SYSTEM NOTIFICATION[^\n]*(?:\n[^\n<]+)*)" % SERVICE, re.S)
+SERVICE_END_RE = re.compile(r"</(%s)\b[^>]*>$" % SERVICE)
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 JEV_TIMEOUT = 3.0
 STRENGTH_LEVELS = ("mild", "medium", "strong")
@@ -152,6 +155,23 @@ def ask_jev(state: dict, key: str, questions: dict = QUESTIONS) -> dict:
     return answers
 
 
+def own_words(prompt: str) -> str:
+    """The prompt without pasted text and without the service text at its start and its end."""
+    text = PASTED_RE.sub("[pasted text]", prompt)
+    while True:
+        m = SERVICE_RE.match(text)
+        if not m:
+            break
+        text = text[m.end():]
+    text = text.strip()
+    while SERVICE_END_RE.search(text[-200:]):
+        start = text.rfind("<" + SERVICE_END_RE.search(text[-200:]).group(1))
+        if start < 0:
+            break
+        text = text[:start].strip()
+    return text
+
+
 def with_deadline(fn, seconds: float):
     """Run fn() in a daemon thread; raise TimeoutError after `seconds` (urlopen's
     timeout is per socket operation, so this limits the whole call)."""
@@ -175,6 +195,8 @@ NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now
 ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
          "the devkit:backlog skill (inbox).")
 
+NO_ANSWER = ("Jev did not answer. Judge yourself: if the user complains about your work in this message, "
+             "run the devkit:learn skill now, then answer.")
 SAVED = "Jev: the user reports a problem (saved in %s). Sort that line after you act on the next note."
 WORK = ("Jev: this looks like new work with several steps. If the user orders this work (not only asks "
         "about it), follow \"Work in issues\" of the devkit context yourself: with devkit:backlog, make a parent issue "
@@ -208,7 +230,8 @@ def set_status(state: str, error: str = "") -> None:
 def answer(answers: dict, name: str) -> tuple:
     """(choice, probabilities) of one question; empty when Jev gave no complete answer."""
     try:
-        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()}
+        return answers[name]["choice"], {k: float(v) for k, v in answers[name]["probabilities"].items()
+                                         if isinstance(v, (int, float))}
     except Exception:
         return "", {}
 
@@ -241,15 +264,12 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
 def handle(event: dict) -> None:
     """Never raises."""
     try:
-        prompt = SERVICE_RE.sub("", str(event.get("prompt") or "")).strip()
-        if not prompt or prompt.startswith("[SYSTEM NOTIFICATION"):
+        own = own_words(str(event.get("prompt") or ""))
+        if not own.replace("[pasted text]", "").strip():  # nothing that the user wrote
             return
         key = api_key()
         if len(key) < 20 or " " in key:   # not an API key: never send it
             set_status("no_key")
-            return
-        own = PASTED_RE.sub("[pasted text]", prompt)
-        if not own.replace("[pasted text]", "").strip():  # only pasted text: not the user's words
             return
         clean = lib.redact_secrets(own)[:MAX_CHARS]
         agent = last_agent_message(event.get("transcript_path") or "")
@@ -259,8 +279,13 @@ def handle(event: dict) -> None:
             answers = with_deadline(lambda: ask_jev(state, key), JEV_TIMEOUT)
         except Exception as exc:
             set_status("error", "%s: %s" % (type(exc).__name__, exc))
+            if lib.harness() == "claude":
+                print(json.dumps(lib.context_json(NO_ANSWER, "claude", "UserPromptSubmit")))
             return
-        set_status("ok") if answer(answers, "kind")[1] else set_status("error", "incomplete answer")
+        if all(answer(answers, q)[1] for q in ("kind", "work")):
+            set_status("ok")
+        else:
+            set_status("error", "incomplete answer")
         act(event, clean, agent, answers, lib.harness())
     except Exception:
         pass

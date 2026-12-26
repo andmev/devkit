@@ -44,7 +44,11 @@ for r in rows("unhappy.jsonl"):
 EOF
 ```
 
-If it prints nothing, say "no new unhappy records" and stop.
+If your brief names a mistake or an id, handle only that one, also when it has no record yet. Else handle
+all records that it prints. If there is nothing, say "no new unhappy records" and stop.
+
+Take each record before you work on it: `mkdir -p ~/.claude/feedback/taken && mkdir ~/.claude/feedback/taken/<id>`.
+If the second `mkdir` fails, another session has it: skip it, except when the folder is older than two hours.
 
 ## Steps
 
@@ -98,14 +102,16 @@ If it prints nothing, say "no new unhappy records" and stop.
 5. **Fix the cause in devkit.** Ask: why did devkit let this mistake through? A rule in the text that
    the agent did not follow needs a check in a hook or a step in a skill, not one more rule. If nothing
    in devkit could stop it, write "none" and continue. Else, with write access to `andmev/devkit`:
-   - Look at the open pull requests first. Is there one of the branch `claude/learned`? Add to it.
-     Else make a worktree with this branch from `origin/main` (never work in the main checkout).
+   - Look at the open pull requests first: is the cause fixed there already? Then name that one and stop.
+     Else make a worktree with a new branch `claude/learned-<name>` from `origin/main` (never work in the
+     main checkout).
    - Write a test that fails because of the cause, then the smallest fix. Run the targeted tests, push,
-     open the pull request. The repository is public: no names of projects or customers, no words of
+     open the pull request as a draft with "Not reviewed yet, do not merge". The repository is public: no names of projects or customers, no words of
      the user. Never merge, and never change the installed plugin.
-   - Hooks and skills are a large change: the rules of "Before you say ready" apply. The main session
-     gets the link and the words "not reviewed yet" until both reviews are done.
-   Without write access: add `~/.devkit/projects/github.com/andmev/devkit/backlog/<date>-<name>.md`.
+   - Hooks and skills are a large change. You start both reviews ("Before you say ready"), fix the real
+     findings and write the result into the pull request. If you cannot start one, tell the main session
+     which one is missing: it starts it.
+   Without write access, or in a project that belongs to an employer: add `~/.devkit/projects/github.com/andmev/devkit/backlog/<date>-<name>.md`.
 6. **Mark as handled.** After the fix is in place, append one line per record to
    `~/.claude/feedback/handled.jsonl`:
    `{"id": "<id>", "handled": "YYYY-MM-DD", "strength": "<strength>", "action": "memory|rule|merged|none", "file": "<path>", "cause": "<one sentence>", "devkit": "<PR or file or none>"}`
@@ -114,10 +120,11 @@ If it prints nothing, say "no new unhappy records" and stop.
 
 ## Limits
 
-- One step of learning: a mistake in the learning itself is fixed there. It does not start a new one.
+- One step of learning: a mistake in the learning itself is fixed there. It does not start a new learning.
 - Add or make stricter only. Never remove or weaken a rule. If a new rule conflicts with an
   existing one, change neither and report the conflict.
 - One idea per rule. Short. Each rule has its date and cause.
 - Never copy the prompt text, secrets or personal data into a rule, a note or
   `handled.jsonl`.
-- Never write `CLAUDE.md`, `AGENTS.md` or other files in a project repository.
+- Never write `CLAUDE.md`, `AGENTS.md` or other files in a project repository. The only exception is the
+  worktree of devkit in step 5.

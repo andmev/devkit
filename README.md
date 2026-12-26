@@ -15,11 +15,12 @@ execute, review). devkit adds only:
   integration) makes the agent create the issues and work them to the end; pasted text is not
   judged. In Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
-- a second Jev hook that reads the agent's final message (Claude Code). It sends the agent back one time
-  when it calls a large change ready without two independent reviews (Codex and a fresh Opus agent), or
-  when it claims a review that did not run in the session. When the agent reports a mistake of its own, the
-  hook makes a record and the agent learns from it in the background: one rule, and a pull request here if
-  devkit could have stopped the mistake;
+- a second Jev hook that reads the agent's final message (Claude Code). It sends the agent back
+  (at most three times per prompt) when it calls a large change ready without two independent reviews: a
+  finished run of Codex and of a fresh Opus agent in this session, not older than 12 hours and not used for
+  another pull request. It cannot see if the review looked at the right diff or if the findings are fixed.
+  When the agent reports a real mistake of its own, the hook makes a record and the agent learns from it in
+  the background: one rule, and a pull request here if devkit could have stopped the mistake;
 - the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a
   parent issue with sub-issues without a request from you, and the agent takes one after the
   other until the parent is done. "Blocked by" and codes in the titles (`E2.1:`) give the order,
