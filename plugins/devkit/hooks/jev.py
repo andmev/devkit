@@ -2,7 +2,8 @@
 """UserPromptSubmit hook: ask TypeSafe Jev what the prompt does, given the agent's last
 message: a correction of the agent (append a record to <feedback>/unhappy.jsonl, tell the
 agent to run learn now), design feedback (nothing), an issue (append it to the project's
-<store>/backlog/inbox.jsonl, tell the agent) or an instruction (nothing). Pasted text is not
+<store>/backlog/inbox.jsonl, tell the agent) or an instruction (nothing). When the prompt
+starts large new work, tell the agent to make issues and work them to the end. Pasted text is not
 judged. <feedback>/jev-status.json says if Jev works. Always exits 0.
 
 Source: andmev/devkit core/hooks/jev_prompt.py @ 226c5b0 (v2). Cut only: removed the
@@ -23,6 +24,7 @@ import lib  # noqa: E402
 
 THRESHOLD = 0.8        # correction
 ISSUE_THRESHOLD = 0.5  # issue: Jev's top choice is enough
+WORK_THRESHOLD = 0.6   # large new work
 MAX_CHARS = 4000
 AGENT_CHARS = 1500     # end of the agent's last message (its questions are at the end)
 TAIL_BYTES = 1 << 20   # read only the end of the transcript
@@ -44,6 +46,20 @@ QUESTIONS = {
             "issue": "Reports a bug or problem in the project, a tool or a machine, not "
                      "caused by the agent.",
             "instruction": "Gives a task, an answer, approval or a question; neutral.",
+        },
+    },
+    "work": {
+        "type": "choice",
+        "instructions": CTX + "What work does `user_message` start?",
+        "criteria": {
+            "large": "Orders new work on the project that needs several steps: a new feature, an "
+                     "integration with another service, a redesign, a migration, a large fix or "
+                     "an investigation that leads to a change.",
+            "small": "Orders one small, clear change or one single action: change a text or a "
+                     "color, rename something, run a command, merge, update a version.",
+            "none": "Starts no new work: a question (also a question whether something can be "
+                    "done), an idea to talk about, an answer, a choice, an approval, thanks, a "
+                    "complaint, or an order to continue work that runs already.",
         },
     },
     "strength": {
@@ -158,6 +174,11 @@ NOTICE = "Jev: the user is unhappy with you (%s). Run the devkit learn skill now
 ISSUE = ("Jev: the user reports a problem%s. If you do not fix it in this turn, add it with "
          "the devkit:backlog skill (inbox).")
 
+WORK = ("Jev: this looks like new work with several steps. Follow \"Work in issues\" of the devkit "
+        "context yourself, do not wait for the user to ask: with devkit:backlog, make a parent issue "
+        "(or add to the open parent that it belongs to), then work its sub-issues one after the other "
+        "until the parent is done.")
+
 
 def _append(path: str, row: dict) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -200,6 +221,10 @@ def act(event: dict, clean: str, agent: str, answers: dict, harness: str) -> Non
             _append(inbox, {"ts": ts, "cwd": cwd, "prompt": clean, "harness": harness,
                             "p": round(float(probs["issue"]), 3)})
         notice = ISSUE % (" (saved in %s)" % inbox if inbox else "")
+    work = answers.get("work") or {}
+    if work.get("choice") == "large" and float(work["probabilities"]["large"]) >= WORK_THRESHOLD \
+            and cwd and lib.store_dir(cwd):
+        notice = (notice + "\n" + WORK).strip()
     if notice and harness == "claude":  # Copilot CLI drops the output of this hook
         print(json.dumps(lib.context_json(notice, harness, "UserPromptSubmit")))
 

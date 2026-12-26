@@ -20,6 +20,8 @@ create a label, use the text of "Use it when" as its description.
 | `type:research` | the answer is not known; the result is a decision, not product code | the answer with its sources, in a comment | none | C2E0C6 |
 
 - Two types fit: take the main result. Wrong behavior is always `type:bug`, also when the fix is large.
+- No access to the other system yet (no key, no account): the task ends with the error case, and a
+  `needs-me` task after it makes the real call.
 - Two results of different types are two issues with "blocked by" (research first, then the feature).
 - Tests and documentation of a feature belong to the task of the feature. They are not separate tasks.
 - A parent has the type of the whole result. Its sub-issues have their own types.

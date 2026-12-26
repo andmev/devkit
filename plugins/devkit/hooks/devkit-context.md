@@ -19,6 +19,18 @@ Decide the size of the request first. Then use this path:
 
 If you are not sure about the size, ask the user one time.
 
+## Work in issues
+
+The user never asks for this. Do it yourself, with `devkit:backlog`:
+- New work with several steps (a feature, an integration, a large fix): before you start, make a
+  parent issue. Its first sub-issue is the research or the plan. When the user has approved the
+  plan, add one sub-issue per task, with "blocked by" for the order.
+- Then take the next sub-issue, finish it, close it and take the next one, until the parent is done.
+  Do not stop between them and do not ask if you can continue. Stop only when each open sub-issue
+  needs the user, or for an action that the user's rules mark "ask".
+- "Continue" or "what is next": first the parent that is in progress.
+- A small change needs no issue.
+
 ## Subagents
 
 - Implementer and task reviewer subagents: model Sonnet.
@@ -62,8 +74,6 @@ is down, do the work the normal way.
 devkit store: {store}
 - Save superpowers specs to `{store}/specs/` and plans to `{store}/plans/`. Never save them
   to `docs/superpowers/` in the repository.
-- After the user approves a plan with two or more tasks, make its issues with `devkit:backlog`: a
-  parent, one sub-issue per task, "blocked by" for the order. Keep them current while you work.
 - Never commit, stage or push store files.
 - A problem that you find during a task and that does not block the task: record it with
   `devkit:backlog` (GitHub issues; files in `{store}/backlog/` when it cannot use them). Do not

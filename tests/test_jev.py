@@ -184,6 +184,32 @@ class JevTest(unittest.TestCase):
             out = self.run_handle(kind("issue"))
         self.assertIn("devkit:backlog", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
+    # ---- new work becomes issues (2026-12-26) ----
+
+    def work(self, choice, p=0.9, kind_name="instruction", store="/s"):
+        answers = dict(kind(kind_name), work={"choice": choice, "probabilities": {choice: p}})
+        with mock.patch.object(jev.lib, "store_dir", return_value=store):
+            return self.run_handle(answers)
+
+    def test_large_work_tells_agent_to_make_issues(self):
+        ctx = json.loads(self.work("large"))["hookSpecificOutput"]["additionalContext"]
+        for needle in ("devkit:backlog", "parent issue", "until the parent is done"):
+            self.assertIn(needle, ctx)
+
+    def test_other_work_says_nothing(self):
+        self.assertEqual(self.work("small"), "")
+        self.assertEqual(self.work("none"), "")
+        self.assertEqual(self.work("large", 0.55), "")  # not sure
+        self.assertEqual(self.work("large", store=""), "")  # no git repository, no issues
+
+    def test_large_work_does_not_hide_a_correction(self):
+        ctx = json.loads(self.work("large", kind_name="correction"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("learn", ctx)
+        self.assertIn("parent issue", ctx)
+
+    def test_work_question_is_sent(self):
+        self.assertEqual(set(jev.QUESTIONS["work"]["criteria"]), {"large", "small", "none"})
+
     def status(self):
         with open(os.path.join(self.fb, "jev-status.json")) as f:
             return json.load(f)

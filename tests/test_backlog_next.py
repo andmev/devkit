@@ -62,6 +62,12 @@ class NextTest(unittest.TestCase):
                          [2, 1, 3])
         self.assertEqual(self.next(issue(1, "priority:p0", subs=(5,)), issue(2), issue(5, parent=1)), [5, 2])
 
+    def test_a_started_parent_comes_first(self):
+        items = [issue(1, title="E1: a", subs=(3,)), issue(2, "in-progress", title="E2: b", subs=(4,)),
+                 issue(3, parent=1), issue(4, parent=2), issue(5)]
+        self.assertEqual(self.next(*items), [4, 3, 5])
+        self.assertEqual(self.next(*items, issue(6, "priority:p0")), [6, 4, 3, 5])
+
     def test_a_waiting_parent_holds_its_tasks(self):
         for parent in (issue(1, "priority:p2", subs=(2,)), issue(1, "needs-me", subs=(2,)),
                        issue(1, subs=(2,), blocked=[(9, "OPEN")])):

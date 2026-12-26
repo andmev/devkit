@@ -1,13 +1,12 @@
 ---
 name: backlog
-description: Keep the work of the project as GitHub issues - labels, sub-issues and "blocked by" show the hierarchy and the order (files in the devkit store when GitHub issues cannot be used). Use when the user says "backlog", "add to backlog", "make an issue for this", "make issues from the plan", "what is next", "work the backlog", "clean up the backlog". Use it by yourself when a task finds a problem that is not related to the task and does not block it, when the user approves a plan with two or more tasks, and when the session context or Jev says that problems the user reported wait in the inbox.
+description: Keep the work of the project as GitHub issues - labels, sub-issues and "blocked by" show the hierarchy and the order (files in the devkit store when GitHub issues cannot be used). Use when the user says "backlog", "add to backlog", "make an issue for this", "make issues from the plan", "what is next", "work the backlog", "clean up the backlog". Use it by yourself, the user does not ask for it: when new work with several steps starts (a feature, an integration, a large fix), when a plan is approved, when a sub-issue is done and the next one starts, when a task finds a problem that is not related to the task and does not block it, and when the session context or Jev says that problems the user reported wait in the inbox.
 ---
 
 # Backlog
 
-The backlog holds deferred work (a defect that the current change did not make, an idea, a fix
-that is too large now) and the tasks of approved plans. It is in GitHub issues. Files in the
-store are only the fallback.
+The backlog holds new work with several steps and deferred work (a defect that the current change did
+not make, an idea). It is in GitHub issues. Files in the store are only the fallback.
 
 ## Choose the place
 
@@ -76,11 +75,13 @@ people: GitHub notifies them.
 **By yourself during a task:** add the issue and continue. Do not stop and do not ask. A problem
 that blocks the task is fixed in the task, not recorded.
 
-## Issues from a plan
+## Issues for new work
 
-When the user approves a plan with two or more tasks, create the parent, then one sub-issue for
-each task in the order of work. First look for an open parent with the same result: if there is one,
-add the missing tasks to it. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
+When work with several steps starts, first look for an open parent with the same result: if there is
+one, add the missing tasks to it. Else create the parent and its first sub-issue: the research
+(`type:research`) or the plan. When the user has approved the plan, add one sub-issue for each task in
+the order of work, blocked by the first one. Only then close the first one: a parent without open
+sub-issues looks finished. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
 
 ```bash
 gh issue create -R <owner>/<repo> --title "E2: <result>" --body-file <file> --label type:feature --label priority:p1
@@ -91,7 +92,6 @@ Read the parent back (`gh issue view <P> -R <owner>/<repo> --json subIssues`) an
 plan. Show the user the tree: number, title, blocked by. Write `Issue: #N` under each task in the plan.
 The session that controls the plan keeps the issues current (not its subagents): a task that is
 complete in the ledger = its sub-issue closed. After a resume, compare the ledger with the issues first.
-
 A task that comes later, or another order: "Add or move a task" in the types and order reference.
 
 ## What is next
@@ -100,9 +100,21 @@ A task that comes later, or another order: "Add or move a task" in the types and
 gh issue list -R <owner>/<repo> --state open --limit 1000 --json number,title,url,labels,parent,blockedBy,subIssues --jq "$(cat <folder of this skill>/next.jq)"
 ```
 
-It prints the open issues in groups. The first line under `Next:` is the next task. If there is
-a group `Fix the order:`, correct that first ("Add or move a task" in the reference). Also tell the user what is under `Needs the user:`, and the files in `<store>/backlog/`. All projects:
+It prints the open issues in groups. The first line under `Next:` is the next task. If there is a group
+`Fix the order:`, correct that first ("Add or move a task" in the reference). Also name what is under
+`Needs the user:` and the files in `<store>/backlog/`. All projects:
 `gh search issues --author @me --state open --limit 200 --json repository,number,title,labels`.
+
+## Work a parent to the end
+
+1. Put `in-progress` on the parent. Take the first issue of this parent under `Next:` and do "Work an issue".
+2. When it is closed, run "What is next" and take the next issue of the same parent. Do not stop
+   between them, do not ask if you can continue.
+3. An issue needs the user: add `needs-me`, continue with an issue that does not wait for it, and ask all
+   questions together when nothing else is left. The parent stays `in-progress`.
+4. The parent is done when all sub-issues are closed and its `Done when:` is checked. Then do step 5 of
+   "Work an issue", or, if the last task had no commit, close the parent by hand after the merge. Report
+   the result. Do not start another parent by yourself.
 
 ## Work an issue
 
@@ -114,7 +126,7 @@ a group `Fix the order:`, correct that first ("Add or move a task" in the refere
 3. Check that your branch contains the commits of the issues that blocked it (the closing comment names
    them). If not, start from the branch that has them. Then do the work by the normal routing.
 4. **Sub-issue** done and tested: put `Refs #N` in the commit, then close it with the commit in the
-   comment, and remove `in-progress`. This opens the next task.
+   comment, and remove `in-progress`. This opens the next task, also before the merge.
 5. **Parent or single issue**: put `Fixes #N` in the message of the last commit, not only in the PR
    text. For a parent, only in the commit that finishes its last sub-issue: GitHub closes a parent
    also when sub-issues are open. When the PR is open, replace `in-progress` with `in-review`.
@@ -125,9 +137,8 @@ a group `Fix the order:`, correct that first ("Add or move a task" in the refere
 
 `Fixes #N` in a commit closes the issue when the commit reaches the default branch. After a merge
 into `develop` it stays open with `in-review` until the release. The PR text alone does not close it there.
-Close by hand when the problem no longer exists or the user decides it:
-`gh issue close N -R <owner>/<repo> --reason "not planned" --comment "<why>"`. This also opens the issues
-that it blocked: check first that they still make sense. Never delete an issue.
+The problem no longer exists or the user drops it: `gh issue close N -R <owner>/<repo> --reason "not planned" --comment "<why>"`.
+This also opens the issues that it blocked: check first that they still make sense. Never delete an issue.
 
 ## Clean up
 

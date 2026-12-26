@@ -1,6 +1,6 @@
 # Open issues in the order of work, in groups. Input: gh issue list --state open
 #   --json number,title,url,labels,parent,blockedBy,subIssues
-# Order: priority, then the code of the parent (E2: ...), then the position in its sub-issue list.
+# Order: priority, then a parent in progress, then the code of the parent (E2: ...), then the position in its sub-issue list.
 # A waiting parent holds its tasks. "Fix the order": titles, lists and "blocked by" do not agree.
 (map({key: .url, value: .}) | from_entries) as $all
 | def names: [.labels[].name];
@@ -31,10 +31,10 @@
       elif $k and any(waits[]; key | . and family == ($k | family) and step >= ($k | step)) then "its blocker does not have an earlier number"
       elif [.subIssues.nodes[] | select(.state == "OPEN") | key | select(.)] | . != sort then "the sub-issue list has another order"
       else empty end;
-  map({g: group, p: prio, o: path, number, title, parent, w: ([line | waits[] | "#\(.number)"] | unique | join(", "))}) as $rows
+  map({g: group, p: prio, s: ([up | line | has("in-progress")] | any | not), o: path, number, title, parent, w: ([line | waits[] | "#\(.number)"] | unique | join(", "))}) as $rows
 | ([.[] | (wrong as $why | "#\(.number) \(.title) - \($why)")] | select(length > 0) | "Fix the order:", .[]),
   (("Next", "In progress", "In review", "Needs the user", "Blocked", "Later", "All sub-issues closed") as $g
-| ($rows | map(select(.g == $g)) | sort_by(.p, .o)) as $list
+| ($rows | map(select(.g == $g)) | sort_by(.p, .s, .o)) as $list
 | select($list | length > 0)
 | "\($g):", ($list[] | "#\(.number) \(.title) [\(.p)]" + (if .parent then " in #\(.parent.number) \(.parent.title)" else "" end)
     + (if $g == "Blocked" then " - waits for \(.w)" else "" end)))

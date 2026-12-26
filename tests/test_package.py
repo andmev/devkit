@@ -20,7 +20,8 @@ JSON_FILES = (
 # section filter and devkit-rex-run path in session_start.py (354 -> 381).
 # 2026-12-18: 385 -> 470 for Jev with context: message kinds (question text is data),
 # transcript reading, issue inbox, pasted-text filter, status file and its notes (381 -> 470).
-MAX_HOOK_LINES = 470
+# 2026-12-26: 470 -> 495 for the Jev question "work" (large new work becomes issues): 494.
+MAX_HOOK_LINES = 495
 
 
 def load(path):

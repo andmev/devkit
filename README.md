@@ -11,14 +11,16 @@ execute, review). devkit adds only:
 - a Jev hook that reads each prompt together with the agent's last message (Claude Code) and
   sorts it: a **correction** of the agent becomes a record that the `learn` skill turns into
   a rule; **design feedback** (disagreeing in a brainstorm) is not recorded; an **issue**
-  (a bug you report) goes to the project's backlog inbox; pasted text is not judged. In
-  Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
+  (a bug you report) goes to the project's backlog inbox; **large new work** (a feature, an
+  integration) makes the agent create the issues and work them to the end; pasted text is not
+  judged. In Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
 - the skills `ask-codex` and `backlog`. The backlog is in GitHub issues: a plan becomes a
-  parent issue with sub-issues, "blocked by" and codes in the titles (`E2.1:`) give the order,
+  parent issue with sub-issues without a request from you, and the agent takes one after the
+  other until the parent is done. "Blocked by" and codes in the titles (`E2.1:`) give the order,
   and labels show the type (`type:*`), the priority (`priority:p0` to `p2`) and the state
-  (`needs-me`, `in-progress`, `in-review`). It uses files in the store without `gh`, without write access, or with the line
-  `backlog: files` in the project's `rules.md`. In a public repository Claude asks first;
+  (`needs-me`, `in-progress`, `in-review`). It uses files in the store without `gh`, without
+  write access, or with the line `backlog: files` in the project's `rules.md`. In a public repository Claude asks first;
 - [Rex](https://www.superlogical.com/rex/docs) support: in a Rex terminal, `ask-codex`
   and CI watches run in a split pane below the agent (a tab if a split is already open),
   marked working, then done or failed, in the Rex tab bar; dev servers run in a `server` tab
