@@ -144,8 +144,9 @@ app. Containers and other computers install `devkit` alone, which never names Th
 
 `things-start <to-do ID>` starts Claude for one Things to-do: it finds the repository of the Things
 project, makes the worktree `.claude/worktrees/things-<ID>` from `origin/develop` (else `origin/main`)
-and opens Claude in plan mode. On the iPhone, a Shortcut runs it: Things "Get Selected Items", then
-Rex "New Rex Session" on this Mac with the command `things-start <ID>`. The user runs it, never an agent.
+and opens Claude in plan mode with high effort. On the iPhone, iPad and Mac, a Shortcut runs it:
+Things "Get Selected Items", then Rex "New Rex Session" on this Mac with the command
+`things-start <ID>`. The user runs it, never an agent.
 
 ```bash
 claude plugin install devkit-things@devkit --scope user

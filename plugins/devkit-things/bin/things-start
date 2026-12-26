@@ -161,7 +161,6 @@ copy_local_files || die "cannot copy the files that .worktreeinclude names"
 
 command_line="$(printf '%q' "$launcher") guard"
 jq -n --arg guard "$command_line" '{
-  useAutoModeDuringPlan: false,
   inputNeededNotifEnabled: true,
   permissions: {allow: ["mcp__things__FindItems", "mcp__things__GetListContents"]},
   hooks: {PreToolUse: [{matcher: "Bash|Monitor|mcp__[Tt]hings.*",
@@ -191,4 +190,4 @@ running && die "Claude already works on this to-do. Look for its session in Rex"
 rm -f "$lock/pid"
 rmdir "$lock"
 trap - EXIT
-exec claude --permission-mode plan --remote-control "$name" --settings "$devkit/things-session.json" "$prompt"
+exec claude --permission-mode plan --effort high --remote-control "$name" --settings "$devkit/things-session.json" "$prompt"

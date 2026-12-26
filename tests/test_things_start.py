@@ -204,11 +204,11 @@ class ThingsStartTest(unittest.TestCase):
         call = self.started()
         args = call["args"]
         self.assertEqual(call["cwd"], self.wt)
-        self.assertEqual(args[:5], ["--permission-mode", "plan", "--remote-control", "Things: Fix it", "--settings"])
-        self.assertEqual(args[5], os.path.join(self.devkit, "things-session.json"))
-        self.assertEqual(len(args), 7)
-        prompt = args[6]
-        for needle in (TODO, "draft PR", "claude/things-" + TODO, "origin/main"):
+        self.assertEqual(args[:-1], ["--permission-mode", "plan", "--effort", "high",
+                                     "--remote-control", "Things: Fix it",
+                                     "--settings", os.path.join(self.devkit, "things-session.json")])
+        prompt = args[-1]
+        for needle in (TODO, "draft PR", "claude/things-" + TODO, "origin/main", "devkit instructions"):
             self.assertIn(needle, prompt)
         self.assertNotRegex(prompt, r"\{[A-Z]+\}")
         self.assertNotIn("Fix it", prompt)
@@ -229,9 +229,9 @@ class ThingsStartTest(unittest.TestCase):
         self.assertEqual(self.started()["cwd"], self.wt)
 
     def test_settings_file(self):
-        with open(self.started()["args"][5]) as f:
+        with open(self.started()["args"][-2]) as f:
             s = json.load(f)
-        self.assertIs(s["useAutoModeDuringPlan"], False)
+        self.assertNotIn("useAutoModeDuringPlan", s)  # the default asks less: a classifier reviews the commands
         self.assertIs(s["inputNeededNotifEnabled"], True)
         self.assertEqual(s["permissions"]["allow"], ["mcp__things__FindItems", "mcp__things__GetListContents"])
         [group] = s["hooks"]["PreToolUse"]
@@ -255,7 +255,7 @@ class ThingsStartTest(unittest.TestCase):
         git(self.seed, "checkout", "-q", "-b", "develop")
         git(self.seed, "commit", "-q", "--allow-empty", "-m", "new on develop")
         git(self.seed, "push", "-q", self.origin, "develop")
-        prompt = self.started()["args"][6]
+        prompt = self.started()["args"][-1]
         self.assertEqual(self.out("log", "-1", "--format=%s"), "new on develop")
         self.assertIn("origin/develop", prompt)
 
@@ -264,7 +264,7 @@ class ThingsStartTest(unittest.TestCase):
                                  (None, "Do not push")):
             with self.subTest(delivery=delivery):
                 self.projects(**({"delivery": delivery} if delivery else {}))
-                self.assertIn(needle, self.started()["args"][6])
+                self.assertIn(needle, self.started()["args"][-1])
 
     def test_local_files_copied(self):
         for name, text in ((".worktreeinclude", ".env\n.env.*\n"), (".env", "A=1"), ("sub dir/.env.dev", "B=2"),
@@ -298,20 +298,20 @@ class ThingsStartTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.wt, ".env.dev")))
 
     def test_other_branch_in_the_worktree_is_named(self):
-        self.assertNotIn("find out why", self.started()["args"][6])
+        self.assertNotIn("find out why", self.started()["args"][-1])
         git(self.wt, "checkout", "-q", "-b", "renamed")
-        prompt = self.started()["args"][6]
+        prompt = self.started()["args"][-1]
         self.assertIn("`renamed`", prompt)
         self.assertIn("find out why", prompt)
         git(self.wt, "checkout", "-q", "--detach")
-        self.assertIn("`no branch`", self.started()["args"][6])
+        self.assertIn("`no branch`", self.started()["args"][-1])
 
     def test_second_start_keeps_the_work(self):
         self.started()
         os.remove(self.call)
         with open(os.path.join(self.wt, "work.txt"), "w") as f:
             f.write("half done")
-        self.assertIn("earlier", self.started()["args"][6])
+        self.assertIn("earlier", self.started()["args"][-1])
         self.assertTrue(os.path.exists(os.path.join(self.wt, "work.txt")))
 
     def test_branch_without_worktree_is_reused(self):
@@ -319,7 +319,7 @@ class ThingsStartTest(unittest.TestCase):
         git(self.wt, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty",
             "-m", "saved")
         git(self.repo, "worktree", "remove", "--force", self.wt)
-        self.assertIn("earlier", self.started()["args"][6])
+        self.assertIn("earlier", self.started()["args"][-1])
         self.assertEqual(self.out("log", "-1", "--format=%s"), "saved")
 
     def test_stale_lock_is_replaced(self):
@@ -331,7 +331,7 @@ class ThingsStartTest(unittest.TestCase):
 
     def test_title_is_never_run(self):
         self.items(todo={"title": "Fix `touch x` $(touch y) \"q\" 'z'; Ціна " + "w" * 90}, project={})
-        name = self.started()["args"][3]
+        name = self.started()["args"][5]
         self.assertTrue(name.startswith("Things: Fix touch x touch y"), name)
         self.assertIn("Ціна", name)
         self.assertNotRegex(name, r"[`$\"'();]")
