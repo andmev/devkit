@@ -65,6 +65,14 @@ a wrong path that you corrected at once) is part of the task:
 - Implementer and task reviewer subagents: model Sonnet.
 - Final whole-branch review, also after `superpowers:executing-plans`: model Opus.
 - At most 3 subagents at the same time.
+- A brief says "must stay unchanged" only for output that you checked against its source. Else it says:
+  "not proved, report each difference".
+- Each implementer or reviewer brief says: "Report every defect class that you find, also one that you
+  fixed. In protected output: report it, do not fix it."
+- After any report of a defect class (subagent, Codex, test, yourself), search all that the same code or
+  method read or made, old files and copies too, for the same class. Fix each hit before the task is
+  complete; do not only record it. A class that has nothing to do with the task's own work or output:
+  only record it (Store).
 
 ## Rex
 

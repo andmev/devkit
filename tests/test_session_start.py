@@ -61,6 +61,21 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("Do not give it to the user as a result before the independent review", ctx)
         self.assertIn("claimed by the subagent, not reviewed yet", ctx)
 
+    def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
+        ctx = " ".join(self.context().split())
+        for part in (
+            '"must stay unchanged" only for output that you checked against its source',
+            '"not proved, report each difference"',
+            "Each implementer or reviewer brief says",
+            "Report every defect class that you find, also one that you fixed. In protected output: report it, do not fix it.",
+            "After any report of a defect class (subagent, Codex, test, yourself)",
+            "search all that the same code or method read or made, old files and copies too, for the same class",
+            "Fix each hit before the task is complete; do not only record it",
+            "A class that has nothing to do with the task's own work or output: only record it (Store).",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, ctx)
+
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
             with self.subTest(copilot=copilot):
