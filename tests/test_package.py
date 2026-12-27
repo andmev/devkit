@@ -25,7 +25,8 @@ JSON_FILES = (
 # 2026-12-26: 505 -> 860 for ready.py: no "ready" without two finished reviews in the transcript, size of
 # the pull request, learning from own mistakes. About 80 of its lines are question and reason text (501 -> 773).
 # 2026-12-27: 860 -> 1035 for merge_guard.py: no `gh pr merge` of a large pull request without its reviews.
-MAX_HOOK_LINES = 1035
+# 2026-12-27: 1035 -> 1065: merge_guard.py needs the strict URL form, the parallel lookups and the review text rules.
+MAX_HOOK_LINES = 1065
 
 
 def load(path):

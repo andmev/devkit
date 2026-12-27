@@ -23,10 +23,10 @@ name = args[0] if args and not args[0].startswith("-") else ""
 pr = table.get(name)
 if pr is None:
     sys.exit(1)
-print(json.dumps(dict(pr, url=pr.get("url", "https://github.com/o/r/pull/7"))))
+print(json.dumps(dict(pr, url=name)))
 """
-TABLE = {"7": BIG, U7: BIG, "feature": BIG, "": BIG, "9": SMALL,
-         "8": dict(BIG, url=U8)}
+U9, U99 = "https://github.com/o/r/pull/9", "https://github.com/o/r/pull/99"
+TABLE = {U7: BIG, U8: BIG, U9: SMALL}
 CODEX_CMD = 'codex exec -s read-only "$(cat %s)" # review'
 
 
@@ -78,40 +78,73 @@ class MergeGuardTest(unittest.TestCase):
     def test_commands(self):
         both7 = self.reviews("Review " + U7)
         both_hash = self.reviews("Review PR #7 and o/r#8")
+        both_list = self.reviews("Review PRs 7 and 8")
+        other_repo = self.reviews("Review https://github.com/o/other/pull/7 and o/other#7")
+        m7, m8 = "gh pr merge " + U7, "gh pr merge " + U8
         table = [  # (command, reviews, expected)
-            ("gh pr merge 7", (), "deny"),
-            ("gh pr merge 7", both7, "allow"),
-            ("gh pr merge 7", both_hash, "allow"),
-            ("gh pr merge 8 --squash", both_hash, "allow"),          # one run covers two pull requests
-            ("gh pr merge 7 && gh pr merge 8", both7, "deny"),       # every merge is checked
-            ("gh pr merge 7 && gh pr merge 8", both_hash, "allow"),
-            ("for i in 1; do gh pr merge 7; done", (), "deny"),
-            ("if x; then gh pr merge 7; fi", (), "deny"),
-            ("gh -R o/r pr merge 7", (), "deny"),
-            ("gh pr merge 7 -R o/r", (), "deny"),
-            ("gh pr merge \\\n  7", (), "deny"),
-            ("echo hi\ngh pr merge 7", (), "deny"),
-            ("echo 'a;b' && gh pr merge 7", (), "deny"),
-            ("FOO=1 gh pr merge 7", (), "deny"),
-            ("bash -c 'gh pr merge 7'", (), "deny"),
-            ("gh pr merge $N", (), "deny"),
-            ("gh pr merge $(cat n)", (), "deny"),
-            ("gh pr merge `cat n`", (), "deny"),
-            ("gh pr merge 99", (), "deny"),                          # the lookup fails
-            ("gh pr merge", (), "deny"),                             # branch of cwd
-            ("gh pr merge feature", (), "deny"),
-            ("gh pr merge 'unclosed", (), "deny"),
-            ("gh pr merge 7", self.reviews("Review something else"), "deny"),
-            ("gh pr merge 7", self.reviews("Review PR #70"), "deny"),
-            ("gh pr merge 9", (), "allow"),                          # small
+            (m7, (), "deny"),
+            (m7, both7, "allow"),
+            (m7, both_hash, "allow"),
+            (m8 + " --squash", both_hash, "allow"),
+            (m8, both_list, "allow"),                                  # "PRs 7 and 8" names both
+            (m7 + " && " + m8, both7, "deny"),                         # every merge is checked
+            (m7 + " && " + m8, both_list, "allow"),
+            (m7, self.reviews("Review something else"), "deny"),
+            (m7, self.reviews("Review PR #70"), "deny"),               # 7 is not 70
+            (m7, self.reviews("Review https://github.com/o/r/pull/70"), "deny"),
+            (m7, other_repo, "deny"),                                  # same owner/repo only
+            ("gh pr merge " + U9, (), "allow"),                        # small
+            # forms that hide the target: denied
+            ("gh pr merge 7", both7, "deny"),
+            ("gh pr merge", both7, "deny"),
+            ("gh pr merge $N", both7, "deny"),
+            ("gh pr merge $(cat n)", both7, "deny"),
+            ("gh pr merge " + U7 + " " + U8, both7, "deny"),
+            ("gh -R o/r pr merge 7", both7, "deny"),
+            ("gh pr merge 7 -R o/r", both7, "deny"),
+            ("GH_REPO=o/r gh pr merge 7", both7, "deny"),
+            ("cd x && gh pr merge 7", both7, "deny"),
+            ("gh pr merge \\\n  7", both7, "deny"),
+            ("echo hi\ngh pr merge 7", both7, "deny"),
+            ("for i in 1; do gh pr merge 7; done", both7, "deny"),
+            ("if x; then gh pr merge 7; fi", both7, "deny"),
+            ("bash -c 'gh pr merge 7'", both7, "deny"),
+            ("sh -c \"gh pr merge $N\"", both7, "deny"),
+            ("eval 'gh pr merge 7'", both7, "deny"),
+            ("echo $(gh pr merge 7)", both7, "deny"),
+            ("echo \"$(gh pr merge 7)\"", both7, "deny"),
+            ("echo `gh pr merge 7`", both7, "deny"),
+            ("(gh pr merge 7)", both7, "deny"),
+            ("timeout 5 gh pr merge 7", both7, "deny"),
+            ("env X=1 gh pr merge 7", both7, "deny"),
+            ("/opt/bin/gh pr merge 7", both7, "deny"),
+            ("command gh pr merge 7", both7, "deny"),
+            ("gh --repo o/r pr merge 7", both7, "deny"),
+            ("gh pr merge 'unclosed", both7, "deny"),
+            # the same forms with the literal URL are fine
+            ("timeout 5 /opt/bin/gh pr merge " + U7, both7, "allow"),
+            ("GH_REPO=o/r gh -R o/r pr merge " + U7, both7, "allow"),
+            ("bash -c 'gh pr merge %s'" % U7, both7, "allow"),
+            ("x=$(gh pr merge %s)" % U7, both7, "allow"),
+            ("gh pr merge " + U99, both7, "deny"),                    # the lookup fails
+            (m7, both7[:1], "deny"),                                   # one review is not two
+            # help and disable-auto
             ("gh pr merge 7 --disable-auto", (), "allow"),
             ("gh pr merge --help", (), "allow"),
+            # plain mentions
             ("gh pr view 7", (), "allow"),
             ("echo gh pr merge 7", (), "allow"),
             ("echo 'gh pr merge 7'", (), "allow"),
+            ("echo \"gh pr merge 7\"", (), "allow"),
             ("git commit -m 'gh pr merge 7'", (), "allow"),
             ("grep 'gh pr merge' x", (), "allow"),
+            ("grep -r gh\\ pr\\ merge x", (), "allow"),
             ("cat <<EOF\ngh pr merge 7\nEOF", (), "allow"),
+            ("git commit -m \"$(cat <<'EOF'\nDon't gh pr merge 7\nEOF\n)\"", (), "allow"),
+            ("ls # gh pr merge 7", (), "allow"),
+            ("ls # don't gh pr merge 7", (), "allow"),
+            ("# it's gh pr merge 7\nls", (), "allow"),
+            # overrides
             ("DEVKIT_REVIEWS_ELSEWHERE=1 gh pr merge 7", (), "allow"),
             ("DEVKIT_USER_APPROVED=1 gh pr merge $N", (), "allow"),
         ]
@@ -119,19 +152,41 @@ class MergeGuardTest(unittest.TestCase):
             with self.subTest(command=command, calls=len(calls)):
                 self.assertEqual(self.run_hook(command, calls), want)
 
-    def test_lookup_uses_name_repo_and_cd(self):
-        os.mkdir(os.path.join(self.d, "sub"))
-        self.run_hook("cd sub && gh pr merge 7 -R o/r")
-        args, cwd = json.loads(open(self.log).readlines()[-1])
-        self.assertEqual((args[:3], args[3:5], os.path.basename(cwd)), (["pr", "view", "7"], ["-R", "o/r"], "sub"))
+    def test_codex_counts_brief_not_output_file(self):
+        def brief(name, text):
+            with open(os.path.join(self.d, name), "w") as f:
+                f.write(text)
+        brief("brief.md", "Review something else")
+        brief("out.md", "Review " + U7)
+        opus = ("Agent", {"description": "Independent review", "prompt": "Review " + U7, "model": "opus"})
+        cmd = 'codex exec -s read-only -o out.md "$(cat brief.md)" # review'
+        self.assertEqual(self.run_hook("gh pr merge " + U7, [("Bash", {"command": cmd}), opus]), "deny")
+        cmd = 'S=%s; codex exec -s read-only -o "$S/out.md" "$(cat "$S/brief.md")" # review' % self.d
+        brief("brief.md", "Review " + U7)
+        self.assertEqual(self.run_hook("gh pr merge " + U7, [("Bash", {"command": cmd}), opus]), "allow")
+
+    def test_lookups_run_together(self):
+        import time
+        slow = os.path.join(self.bin, "gh")
+        with open(slow, "w") as f:
+            f.write("#!/bin/sh\nsleep 1\nexit 1\n")
+        start = time.time()
+        self.assertEqual(self.run_hook("gh pr merge %s; gh pr merge %s; gh pr merge %s" % (U7, U8, U9)), "deny")
+        self.assertLess(time.time() - start, 2.5)
+
+    def test_no_import_of_ready_without_merge(self):
+        import sys
+        sys.modules.pop("ready", None)
+        self.assertEqual(self.run_hook("ls && echo merge"), "allow")
+        self.assertNotIn("ready", sys.modules)
 
     def test_explained_elsewhere_and_no_state_write(self):
         state = os.path.join(self.d, "fb", "ready")
         os.makedirs(state)
         with open(os.path.join(state, "s.json"), "w") as f:
             json.dump({"explained": {U7: "elsewhere"}}, f)
-        self.assertEqual(self.run_hook("gh pr merge 7"), "allow")
-        self.assertEqual(self.run_hook("gh pr merge 7", self.reviews("Review " + U7)), "allow")
+        self.assertEqual(self.run_hook("gh pr merge " + U7), "allow")
+        self.assertEqual(self.run_hook("gh pr merge " + U7, self.reviews("Review " + U7)), "allow")
         self.assertEqual(os.listdir(state), ["s.json"])
         with open(os.path.join(state, "s.json")) as f:
             self.assertEqual(json.load(f), {"explained": {U7: "elsewhere"}})
