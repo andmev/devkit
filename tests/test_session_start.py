@@ -76,6 +76,24 @@ class SessionStartTest(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, ctx)
 
+    def test_context_says_brief_is_checked_against_design_and_fix_order_names_class(self):
+        ctx = " ".join(self.context().split())
+        for part in (
+            "before you send the brief, check it against that file",
+            "Each output field and each step that replaces earlier output",
+            "must not drop or change earlier output without a sign",
+            "A fix order names the whole class of failing input, not only the examples",
+            "orders a test for each kind (short, empty, outdated too)",
+            "A kind without a test is an open point with a reason, not done",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, ctx)
+
+    def test_context_stays_below_the_cap_of_claude_code(self):
+        # Over 10,000 characters Claude Code gives only a path and a preview:
+        # https://code.claude.com/docs/en/hooks.md. The rest is room for the project's rules.md.
+        self.assertLess(len(self.context(rex_block="b1")), 9200)
+
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
             with self.subTest(copilot=copilot):
