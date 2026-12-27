@@ -65,7 +65,20 @@ Three things must say the same: the code, "blocked by" and the position in the s
 is blocked by the tasks with the number before it. No reason to wait? Then give both the same number
 and letters.
 
+## Check the tree
+
+Read the parent back (`gh issue view <P> -R <owner>/<repo> --json subIssues`) and compare it with the
+plan. Show the user the tree: number, title, blocked by. Write `Issue: #N` under each task in the plan.
+The session that controls the plan keeps the issues current (not its subagents): a task that is
+complete in the ledger = its sub-issue closed. After a resume, compare the ledger with the issues first.
+
 ## Add or move a task
+
+The task sub-issues of a large plan (more than 3 tasks) wait until both plan reviews ran (or the user
+accepted one) and the user approved the plan: a task of a plan that is not reviewed yet gets no issue (also a task added to an
+existing parent). One small task added to a plan that was
+reviewed already, or that has at most 3 tasks with it, needs no review; more of them, or one that changes
+the design, do.
 
 A new task comes between two others, or #31 must be done before #30:
 

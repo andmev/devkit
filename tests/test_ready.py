@@ -147,6 +147,33 @@ class ReadyTest(unittest.TestCase):
         self.assertIn("Codex", self.run_hook(DONE, [OPUS]))
         self.assertIn("Opus", self.run_hook(DONE, [CODEX]))
 
+    def test_a_plan_review_is_not_a_review_of_the_diff(self):
+        plan_codex = bash("codex exec -s read-only -o /store/runs/codex-plan-20260101-120000.md \"$(cat brief.md)\"")
+        plan_opus = agent("Plan review: the plan of the parent issue")
+        self.assertIn("Codex", self.run_hook(DONE, [plan_codex, plan_opus]))
+        self.assertIn("Opus", self.run_hook(DONE, [CODEX, plan_opus]))
+        self.assertEqual(self.run_hook(DONE, [plan_codex, plan_opus, CODEX, OPUS]), "")
+        for cmd, yes in (("R=/s/runs; codex exec -o \"$R/codex-plan-1.md\" \"$(cat $R/codex-plan-1-brief.md)\"", False),
+                         ("cd /s/runs && codex exec --output-last-message=codex-plan-1.md \"$(cat brief.md)\"", False),
+                         ("rex split -- devkit-rex-run codex \"Plan\" -- codex exec \\\n  -o '/s/runs/codex-plan-1.md' \"$(cat brief.md)\"", False),
+                         ('N=codex-plan-1; codex exec -o "/s/runs/$N.md" "$(cat brief.md)"', False),
+                         ('R=/s/runs\nOUT="$R/codex-plan-1.md"\ntimeout -k5s 600 codex exec -o "${OUT}" "$(cat brief.md)"', False),
+                         ('grep -o "codex-plan-[0-9]*" x; codex exec -o /s/runs/codex-2.md "$(cat brief.md)"', True),
+                         ("codex exec -o runs/codex-2.md 'Review the diff. Plan report: runs/codex-plan-1.md'", True),
+                         ("cat runs/codex-plan-1.md >> brief.md; codex exec -o runs/codex-2.md \"$(cat brief.md)\"", True)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual("Codex" in ready.reviews(self.transcript(bash(cmd))), yes)
+        call = bash('codex exec -o runs/codex-2.md "$(cat brief.md)"')
+        self.assertIn("Codex", ready.reviews(self.transcript(call)))
+        for text, yes in (("Plan review 2: after the fixes", False), ("Second plan review", False), ("Re-review plan after fixes", False),
+                          ("Review the implementation plan", False), ("Skeptical review of Phase 0 plan", False),
+                          ("Opus reviews the corpus plan", False), ("Final whole-branch review of the plan", True),
+                          ("Review plan compliance of the diff", True), ("Review PR 31 (plan review gate)", True),
+                          ("Review the plan implementation", True), ("Review of plan tasks 1-4", True),
+                          ("Review the diff of PR 5", True), ("Review the diff against the plan", True)):
+            with self.subTest(text=text):
+                self.assertEqual("Opus agent" in ready.reviews(self.transcript(agent(text))), yes)
+
     def test_silence_is_enough_only_after_a_reviewed_answer_for_this_pull_request(self):
         silent = answers("ready", "large", "silent")
         self.assertIn("not reviewed", self.run_hook(silent, [CODEX, OPUS]))  # can be reviews of other work

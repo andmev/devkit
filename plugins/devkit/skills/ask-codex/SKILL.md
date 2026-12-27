@@ -1,6 +1,6 @@
 ---
 name: ask-codex
-description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
+description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes) or a large plan (more than 3 tasks), also when it is not risky; on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
 ---
 
 # Ask Codex
@@ -12,16 +12,19 @@ decide what to do with each finding.
 
 - The user asks for it.
 - A risky change: run it on the plan before the user approves the plan.
+- A large plan (more than 3 tasks, also when it is not risky): run it on the plan before the user
+  approves it and before the task issues are made. A fresh Opus subagent (description starts
+  "Plan review:") reviews the same plan.
 - A large change (a feature, several tasks, hooks, skills, shared rules): run it on the diff before you
   say that the change is ready. A fresh Opus subagent reviews the same diff.
 - You are stuck: 4 or more failed attempts at the same bug.
 
-Codex is slow (2 to 5 minutes). Do not use it for a small change.
+Codex is slow (2 to 5 minutes). Do not use it for a small change (a large plan is not one).
 
 ## Limit: 2 rounds
 
-One round = one Codex run and your fixes. Do at most 2 rounds for one change. After round
-2, stop. Put the open findings into the final report or record them with `devkit:backlog`.
+One round = one Codex run and your fixes. Do at most 2 rounds for the plan and 2 rounds for the
+diff of one change. After round 2 of each, stop. Put the open findings into the final report or record them with `devkit:backlog`.
 Do not start round 3, also if Codex finds new things. Did round 2 lead to large fixes? Let a fresh Opus
 agent check them, or say "not reviewed after the last fixes" and leave the decision to the user.
 
@@ -29,14 +32,16 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 
 1. Get the store path from the line `devkit store: <path>` of your session context. If there
    is no store, use the scratchpad folder for the output file.
-2. Write the brief (template below) to `<store>/runs/codex-<YYYYMMDD-HHMMSS>-brief.md` with
+   `<name>` below is `codex-<YYYYMMDD-HHMMSS>`, for a review of a plan `codex-plan-<YYYYMMDD-HHMMSS>`: by this
+   name the Stop hook knows that it is no review of the diff. Write the name out, without a shell variable.
+2. Write the brief (template below) to `<store>/runs/<name>-brief.md` with
    the Write tool. Pass it as `"$(cat <file>)"`: a brief typed into the command line runs
    its backticks as shell commands.
 3. Run in the background with the Bash tool (`run_in_background: true`):
 
 ```bash
 timeout -k5s 600 codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")" < /dev/null
+  -o "<store>/runs/<name>.md" "$(cat "<brief file>")" < /dev/null
 ```
 
    The `< /dev/null` is needed: with a prompt as argument, `codex exec` also reads stdin, and the
@@ -58,7 +63,7 @@ the `## Rex` section of your session context):
 rex split -b "$REX_BLOCK" --split=below --ratio 30 --focus=false --keep-open \
   --label codex-<topic> --json -- devkit-rex-run codex "Codex review" -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
+  -o "<store>/runs/<name>.md" "$(cat "<brief file>")"
 rex wait <block> --for 10m --json    # Bash tool, run_in_background: true
 ```
 
@@ -76,7 +81,8 @@ rex wait <block> --for 10m --json    # Bash tool, run_in_background: true
   have started. Only if there is none, use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it. A large change then has only
-one review: say that, do not say that it is ready.
+one review: say that, do not say that it is ready. A large plan then has only one review too: say that before
+the approval, the user decides.
 
 ## Brief template
 
@@ -104,4 +110,4 @@ At most 10 findings, most severe first. If nothing is CRITICAL or MAJOR, say so.
 1. Check each CRITICAL and MAJOR finding against the code yourself. Codex can be wrong.
 2. Fix the real ones (with a test first when it is code).
 3. Report to the user in short: per finding one line: real or not, fixed or open.
-4. Round 2 only if round 1 had a real CRITICAL or MAJOR finding.
+4. Round 2 only if round 1 had a real CRITICAL or MAJOR finding, or if the plan or the diff changed much after it.

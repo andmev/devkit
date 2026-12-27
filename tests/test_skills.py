@@ -39,6 +39,31 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
+    def read(self, *path):
+        with open(os.path.join(SKILLS, *path), encoding="utf-8") as f:
+            return " ".join(f.read().split())
+
+    def test_ask_codex_names_the_large_plan_and_separate_limits(self):
+        text = self.read("ask-codex", "SKILL.md")
+        front, body = text.split("---")[1], text.split("---", 2)[2]
+        self.assertIn("large plan (more than 3 tasks)", front)
+        self.assertIn("A large plan (more than 3 tasks, also when it is not risky)", body)
+        self.assertIn("2 rounds for the plan and 2 rounds for the diff", body)
+        self.assertIn("for a review of a plan `codex-plan-<YYYYMMDD-HHMMSS>`", body)
+        self.assertEqual(body.count('-o "<store>/runs/<name>.md"'), 2)
+        self.assertIn("Plan review:", body)
+
+    def test_backlog_waits_with_task_issues_for_reviews_of_a_large_plan(self):
+        for path in (("backlog", "SKILL.md"), ("backlog", "references", "types-and-order.md")):
+            text = self.read(*path)
+            with self.subTest(path=path):
+                self.assertIn("task sub-issues", text)
+                self.assertIn("large plan", text)
+                self.assertIn("not reviewed", text)
+        text = self.read("backlog", "SKILL.md")
+        self.assertIn("These two may exist before the plan", text)
+        self.assertIn("also for tasks added to an existing parent", text)
+
     def test_ask_codex_background_run_closes_stdin(self):
         with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
@@ -166,6 +191,11 @@ class SkillsTest(unittest.TestCase):
             self.assertIn(needle, text)
         with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
             self.assertIn("## Work a parent to the end", f.read())
+
+    def test_issues_wait_for_the_plan_review(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertIn("The task sub-issues wait: for a large plan (more than 3 tasks) until both plan reviews ran", text)
 
     def test_learn_knows_new_fields(self):
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:

@@ -12,7 +12,7 @@ execute, review). devkit adds only:
   sorts it: a **correction** of the agent becomes a record that the `learn` skill turns into
   a rule; **design feedback** (disagreeing in a brainstorm) is not recorded; an **issue**
   (a bug you report) goes to the project's backlog inbox; **large new work** (a feature, an
-  integration) makes the agent create the issues and work them to the end; pasted text is not
+  integration) makes the agent create the issues and work them to the end (a large plan, more than 3 tasks, is reviewed twice first); pasted text is not
   judged. In Claude Code the hook tells the agent in the same turn (Copilot CLI drops the output of
   this hook, so there the reminders come at the next session start);
 - a second Jev hook that reads the agent's final message (Claude Code). It sends the agent back

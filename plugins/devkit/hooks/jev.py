@@ -200,8 +200,8 @@ NO_ANSWER = ("Jev did not answer. Judge yourself: if the user complains about yo
 SAVED = "Jev: the user reports a problem (saved in %s). Sort that line after you act on the next note."
 WORK = ("Jev: this looks like new work with several steps. If the user orders this work (not only asks "
         "about it), follow \"Work in issues\" of the devkit context yourself: with devkit:backlog, make a parent issue "
-        "(or add to the open parent that it belongs to), then work its sub-issues one after the other "
-        "until the parent is done.")
+        "(or add to the open parent that it belongs to). The task sub-issues of a large plan wait for the plan "
+        "reviews and the approval. Then work the sub-issues one after the other until the parent is done.")
 
 
 def _append(path: str, row: dict) -> None:
