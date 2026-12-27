@@ -63,8 +63,9 @@ class SessionStartTest(unittest.TestCase):
             "Each implementer or reviewer brief says",
             "Report every defect class that you find, also one that you fixed. In protected output: report it, do not fix it.",
             "After any report of a defect class (subagent, Codex, test, yourself)",
-            "all that the same code or method read or made, old files and copies too, for the same class",
+            "search all that the same code or method read or made, old files and copies too, for the same class",
             "Fix each hit before the task is complete; do not only record it",
+            "A class that has nothing to do with the task's own work or output: only record it (Store).",
         ):
             with self.subTest(part=part):
                 self.assertIn(part, ctx)
