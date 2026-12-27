@@ -62,10 +62,11 @@ a wrong path that you corrected at once) is part of the task:
 - Implementer and task reviewer subagents: model Sonnet.
 - Final whole-branch review, also after `superpowers:executing-plans`: model Opus.
 - At most 3 subagents at the same time.
-- A brief says "must stay unchanged" only for output that you proved correct. It also says: "If you find
-  a defect in the input or output that is protected, report it. Do not fix it there, and do not leave it."
-  When a subagent finds a defect class in one input, search every other input for the same class
-  yourself, the old ones too.
+- A brief says "must stay unchanged" only for output that you proved correct. It also says: "Report every
+  defect class that you find, also one that you fixed. A defect in the protected part: report it, do not
+  fix it."
+  After such a report the main session searches all other inputs and outputs, the old ones too, for the
+  same class before the task is complete.
 
 ## Rex
 

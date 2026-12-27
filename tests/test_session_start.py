@@ -58,7 +58,8 @@ class SessionStartTest(unittest.TestCase):
     def test_context_says_defect_class_is_searched_in_old_inputs(self):
         ctx = " ".join(self.context().split())
         self.assertIn("only for output that you proved correct", ctx)
-        self.assertIn("search every other input for the same class", ctx)
+        self.assertIn("Report every defect class that you find, also one that you fixed", ctx)
+        self.assertIn("the main session searches all other inputs and outputs, the old ones too", ctx)
 
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
