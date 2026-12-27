@@ -26,7 +26,8 @@ JSON_FILES = (
 # the pull request, learning from own mistakes. About 80 of its lines are question and reason text (501 -> 773).
 # 2026-12-27: 860 -> 895 for the check of an action on data: read at its destination, not in a local copy.
 # 24 of its lines are question and reason text (855 -> 894).
-MAX_HOOK_LINES = 895
+# 2026-12-27: 895 -> 900 for the mark of a plan review, which the check of the diff skips (898).
+MAX_HOOK_LINES = 900
 
 
 def load(path):

@@ -64,11 +64,36 @@ class SessionStartTest(unittest.TestCase):
     def test_context_needs_two_reviews_of_a_large_plan_before_approval(self):
         ctx = " ".join(self.context().split())
         for part in (
-            "Large plan (more than 3 tasks, or a plan that becomes issues)",
-            "two independent reviews of the plan before you show it for approval and before you make issues",
+            "Large plan (more than 3 tasks)",
+            "## Before the user approves a plan",
             "plan not reviewed yet, do not approve",
+            "The parent issue and its first sub-issue (research or plan) may exist before the plan",
+            "The task sub-issues wait for both reviews and the approval",
+            "If only one reviewer is possible, say so and leave the decision to the user",
+            "a review again and a new approval",
+            "after round 2 a fresh Opus agent checks it, or say \"not reviewed after the last fixes\"",
+            "the plan reviews come before it",
+            "A risky and large plan: both rows apply",
         ):
-            self.assertIn(part, ctx)
+            with self.subTest(part=part):
+                self.assertIn(part, ctx)
+        self.assertNotIn("a plan that becomes issues", ctx)
+
+    def test_longest_realistic_context_stays_below_the_limit(self):
+        os.makedirs(os.path.join(self.store, "backlog"))
+        with open(os.path.join(self.store, "rules.md"), "w") as f:
+            f.write("- A project rule of about one hundred characters, written as a short line.\n" * 10)
+        with open(os.path.join(self.store, "backlog", "inbox.jsonl"), "w") as f:
+            f.write('{"a": 1}\n')
+        with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
+            f.write(json.dumps({"id": "x", "ts": "2026-01-01T00:00:00", "text": "t"}) + "\n")
+        ctx = self.context(rex_block="block:test")
+        self.assertIn("## Rex\n", ctx)
+        self.assertIn("problem(s) that the user reported wait in", ctx)
+        # Paths of a real machine, not of the temporary folders of the test.
+        ctx = ctx.replace(self.store, "/Users/someone/.devkit/projects/github.com/owner/repo").replace(
+            self.fb, "/Users/someone/.claude/feedback")
+        self.assertLess(len(ctx), 9800, "the session context must stay below 10,000 characters")
 
     def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
         ctx = " ".join(self.context().split())

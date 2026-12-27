@@ -147,6 +147,13 @@ class ReadyTest(unittest.TestCase):
         self.assertIn("Codex", self.run_hook(DONE, [OPUS]))
         self.assertIn("Opus", self.run_hook(DONE, [CODEX]))
 
+    def test_a_plan_review_is_not_a_review_of_the_diff(self):
+        plan_codex = bash("codex exec -s read-only -o /store/runs/codex-plan-20260101-120000.md \"$(cat brief.md)\"")
+        plan_opus = agent("Plan review: the plan of the parent issue")
+        self.assertIn("Codex", self.run_hook(DONE, [plan_codex, plan_opus]))
+        self.assertIn("Opus", self.run_hook(DONE, [CODEX, plan_opus]))
+        self.assertEqual(self.run_hook(DONE, [plan_codex, plan_opus, CODEX, OPUS]), "")
+
     def test_silence_is_enough_only_after_a_reviewed_answer_for_this_pull_request(self):
         silent = answers("ready", "large", "silent")
         self.assertIn("not reviewed", self.run_hook(silent, [CODEX, OPUS]))  # can be reviews of other work

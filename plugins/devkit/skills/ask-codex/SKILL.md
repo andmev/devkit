@@ -1,6 +1,6 @@
 ---
 name: ask-codex
-description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes); on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
+description: Ask OpenAI Codex (codex CLI, read-only) for a second opinion on a plan, a diff, or a hard bug. Use when the user says "ask codex", "check with codex", "codex review"; before the user approves a plan for a risky change (migrations, auth, payments or money, deletes) or a large plan (more than 3 tasks), also when it is not risky; on the diff of a large change before you say that it is ready; or when you are stuck after 4 or more failed attempts at a fix. Codex analyzes; you implement.
 ---
 
 # Ask Codex
@@ -12,16 +12,19 @@ decide what to do with each finding.
 
 - The user asks for it.
 - A risky change: run it on the plan before the user approves the plan.
+- A large plan (more than 3 tasks, also when it is not risky): run it on the plan before the user
+  approves it and before the task issues are made. A fresh Opus subagent (description starts
+  "Plan review:") reviews the same plan.
 - A large change (a feature, several tasks, hooks, skills, shared rules): run it on the diff before you
   say that the change is ready. A fresh Opus subagent reviews the same diff.
 - You are stuck: 4 or more failed attempts at the same bug.
 
-Codex is slow (2 to 5 minutes). Do not use it for a small change.
+Codex is slow (2 to 5 minutes). Do not use it for a small change (a large plan is not one).
 
 ## Limit: 2 rounds
 
-One round = one Codex run and your fixes. Do at most 2 rounds for one change. After round
-2, stop. Put the open findings into the final report or record them with `devkit:backlog`.
+One round = one Codex run and your fixes. Do at most 2 rounds for the plan and 2 rounds for the
+diff of one change. After round 2 of each, stop. Put the open findings into the final report or record them with `devkit:backlog`.
 Do not start round 3, also if Codex finds new things. Did round 2 lead to large fixes? Let a fresh Opus
 agent check them, or say "not reviewed after the last fixes" and leave the decision to the user.
 
@@ -29,6 +32,9 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 
 1. Get the store path from the line `devkit store: <path>` of your session context. If there
    is no store, use the scratchpad folder for the output file.
+   A review of a plan uses `<store or scratchpad>/runs/codex-plan-<YYYYMMDD-HHMMSS>.md` as output name (and
+   `codex-plan-<YYYYMMDD-HHMMSS>-brief.md` for the brief). The Stop hook does not count it as a review
+   of the diff.
 2. Write the brief (template below) to `<store>/runs/codex-<YYYYMMDD-HHMMSS>-brief.md` with
    the Write tool. Pass it as `"$(cat <file>)"`: a brief typed into the command line runs
    its backticks as shell commands.
