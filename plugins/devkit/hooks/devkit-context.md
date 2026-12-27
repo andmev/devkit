@@ -46,6 +46,9 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   Large fixes after a review need a review again.
 - Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
   reviewer possible (no Codex)? Say so, and leave the decision to the user.
+- What an implementer subagent says about its own work ("tests pass", "nothing lost") is a claim. Do not
+  give it to the user as a result before the independent review of that task has run.
+  Until then say "claimed by the subagent, not reviewed yet", and continue the work.
 - Small change: targeted tests and CI are enough. Name what you did not check.
 - An action on data or on a remote service (mail, files, records, settings) is done only when you read the
   result where it must arrive: the server, the web page, the other device. A local app or cache is no proof,
@@ -69,6 +72,14 @@ a wrong path that you corrected at once) is part of the task:
 - Implementer and task reviewer subagents: model Sonnet.
 - Final whole-branch review, also after `superpowers:executing-plans`: model Opus.
 - At most 3 subagents at the same time.
+- A brief says "must stay unchanged" only for output that you checked against its source. Else it says:
+  "not proved, report each difference".
+- Each implementer or reviewer brief says: "Report every defect class that you find, also one that you
+  fixed. In protected output: report it, do not fix it."
+- After any report of a defect class (subagent, Codex, test, yourself), search all that the same code or
+  method read or made, old files and copies too, for the same class. Fix each hit before the task is
+  complete; do not only record it. A class that has nothing to do with the task's own work or output:
+  only record it (Store).
 
 ## Rex
 
