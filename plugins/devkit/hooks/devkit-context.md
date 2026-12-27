@@ -48,8 +48,10 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   reviewer possible (no Codex)? Say so, and leave the decision to the user.
 - Small change: targeted tests and CI are enough. Name what you did not check.
 - A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session.
-- A PreToolUse hook blocks `gh pr merge` of a large pull request until both reviews of that pull request ran in
-  this session. Reviews are counted per pull request, never per task. Name the reviewer for each repository.
+- A PreToolUse hook denies `gh pr merge` of a large pull request until Codex and a fresh Opus review ran in
+  this session, each with a text that names that pull request. Name the reviewer for each repository. Write the
+  merge with a literal pull request URL. Override in front of the command: `DEVKIT_REVIEWS_ELSEWHERE=1` (the
+  reviews ran in another session: name it) or `DEVKIT_USER_APPROVED=1` (the user decided to merge without review).
 
 ## Your own mistakes
 
