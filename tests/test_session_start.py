@@ -55,11 +55,19 @@ class SessionStartTest(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
 
-    def test_context_says_defect_class_is_searched_in_old_inputs(self):
+    def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
         ctx = " ".join(self.context().split())
-        self.assertIn("only for output that you proved correct", ctx)
-        self.assertIn("Report every defect class that you find, also one that you fixed", ctx)
-        self.assertIn("the main session searches all other inputs and outputs, the old ones too", ctx)
+        for part in (
+            '"must stay unchanged" only for output that you checked against its source',
+            '"not proved, report each difference"',
+            "Each implementer or reviewer brief says",
+            "Report every defect class that you find, also one that you fixed. In protected output: report it, do not fix it.",
+            "After any report of a defect class (subagent, Codex, test, yourself)",
+            "all that the same code or method read or made, old files and copies too, for the same class",
+            "Fix each hit before the task is complete; do not only record it",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, ctx)
 
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
