@@ -36,6 +36,24 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
 
+    def test_ask_codex_background_run_closes_stdin(self):
+        with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        block = text.split("### In Rex")[0]
+        self.assertRegex(block, r'"\$\(cat "<brief file>"\)" < /dev/null')
+        self.assertIn("more than 10 minutes", text)
+        self.assertIn("probably hung", " ".join(text.split()))
+        # In a Rex pane stdin is a terminal: a redirect there would apply to `rex`, not to Codex.
+        self.assertNotIn("< /dev/null", text.split("### In Rex")[1])
+
+    def test_no_skill_limits_agents_or_sessions(self):
+        for root, _, files in os.walk(os.path.join(SKILLS, "..")):
+            for name in files:
+                if name.endswith(".md"):
+                    with open(os.path.join(root, name), encoding="utf-8") as f:
+                        text = " ".join(f.read().split())
+                    self.assertNotRegex(text, r"(?i)at most (3|three) subagents|limit of 3|Never start an agent CLI", name)
+
     def test_backlog_has_inbox(self):
         with open(os.path.join(SKILLS, "backlog", "references", "files.md"), encoding="utf-8") as f:
             text = f.read()

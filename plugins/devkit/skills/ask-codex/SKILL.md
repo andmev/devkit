@@ -36,10 +36,13 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 
 ```bash
 codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")" < /dev/null
 ```
 
-4. Wait for the completion notice. Do not poll with sleep.
+   The `< /dev/null` is needed: with a prompt as argument, `codex exec` also reads stdin, and the
+   stdin of a background shell can stay open for ever.
+4. Wait for the completion notice. Do not poll with sleep. A run that takes more than 10 minutes is
+   probably hung: look at the process, stop it, start it one more time.
 5. Read the `-o` file. It holds the last message of Codex.
 
 ### In Rex
