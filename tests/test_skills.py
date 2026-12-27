@@ -45,7 +45,7 @@ class SkillsTest(unittest.TestCase):
         block = text.split("### In Rex")[0]
         flat = " ".join(text.split())
         for needle in ("exit status 124", "Stop only your own run", "Never `pkill codex`",
-                       "A stopped run is not a round", "--for 10m"):
+                       "A stopped run is not a round", "--for 10m", "exit status 124 or 137", "Check that it is closed"):
             self.assertIn(needle, flat)
         # Run the command of the skill with a fake codex and a stdin that never ends.
         command = re.search(r"```bash\n(.*?)```", block, re.S).group(1)
@@ -57,7 +57,7 @@ class SkillsTest(unittest.TestCase):
                 f.write("a `brief` with $marks")
             command = command.replace("<brief file>", os.path.join(d, "brief")).replace("<store>", d).replace("<repo root>", d)
             if not shutil.which("timeout"):
-                command = re.sub(r"^timeout \d+ ", "", command)
+                command = re.sub(r"^timeout -k5s \d+ ", "", command)
             env = dict(os.environ, OUT=d, PATH=d + os.pathsep + os.environ["PATH"])
             p = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, env=env)
             try:
@@ -66,11 +66,16 @@ class SkillsTest(unittest.TestCase):
                 p.kill()
                 p.stdin.close()
                 p.wait()
+            if shutil.which("timeout"):  # a run that ignores the first signal ends too
+                with open(os.path.join(d, "codex"), "w") as f:
+                    f.write("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.1; done\n")
+                short = command.replace("-k5s 600", "-k1s 1")
+                self.assertNotEqual(subprocess.run(["bash", "-c", short], env=env, timeout=10).returncode, 0)
             with open(os.path.join(d, "stdin")) as f:
                 self.assertEqual(f.read(), "")
             with open(os.path.join(d, "prompt")) as f:
                 self.assertEqual(f.read(), "a `brief` with $marks")
-        self.assertRegex(block, r"\ntimeout 600 codex exec ")
+        self.assertRegex(block, r"\ntimeout -k5s 600 codex exec ")
         # In a Rex pane stdin is a terminal: a redirect there would apply to `rex`, not to Codex.
         self.assertNotIn("< /dev/null", text.split("### In Rex")[1])
 

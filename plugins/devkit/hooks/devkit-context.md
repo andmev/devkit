@@ -96,7 +96,7 @@ is down, do the work the normal way.
   (`rex window new <name> --focus=false --keep-open --json -- ...`).
 - The wrapper (`devkit-rex-run`) marks the pane working, then done or failed, in the Rex tab bar and session
   picker. `<app>` is one word (`codex`, `ci`); `<text>` is a short label.
-- Wait with `rex wait <block> --json` in the background (Bash tool,
+- Wait with `rex wait <block> --json` (Codex: with `--for 10m`) in the background (Bash tool,
   `run_in_background: true`) and act on the completion notice. Do not poll.
 - After you read the result: `rex block close <block>` (a split) or `rex window close <id>`
   (a tab). If the job failed, keep it open for the user and say so.
