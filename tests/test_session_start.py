@@ -55,6 +55,11 @@ class SessionStartTest(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("devkit store: " + self.store, out["hookSpecificOutput"]["additionalContext"])
 
+    def test_context_says_defect_class_is_searched_in_old_inputs(self):
+        ctx = " ".join(self.context().split())
+        self.assertIn("only for output that you proved correct", ctx)
+        self.assertIn("search every other input for the same class", ctx)
+
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
             with self.subTest(copilot=copilot):
