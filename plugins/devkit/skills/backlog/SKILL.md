@@ -71,11 +71,11 @@ Never put secrets, customer data or the exact words of the user in an issue, and
 
 ## Issues for new work
 
-When work with several steps starts, first look for an open parent with the same result: if there is
-one, add the missing tasks to it. Else create the parent and its first sub-issue: the research
-(`type:research`) or the plan. When the user has approved the plan, add one sub-issue for each task in
-the order of work, blocked by the first one. Only then close the first one: a parent without open
-sub-issues looks finished. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
+When work with several steps starts, first look for an open parent with the same result: if there is one, add the missing tasks
+to it. Else create the parent and its first sub-issue: the research (`type:research`) or the plan. Large plan: no sub-issues
+before both plan reviews ran (`devkit:ask-codex`, fresh Opus) and the real findings are fixed. After approval, add one sub-issue
+per task in the order of work, blocked by the first one. Only then close the first one: a parent without open sub-issues looks
+finished. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
 
 ```bash
 gh issue create -R <owner>/<repo> --title "E2: <result>" --body-file <file> --label type:feature --label priority:p1

@@ -114,6 +114,11 @@ class SkillsTest(unittest.TestCase):
         with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
             self.assertIn("## Work a parent to the end", f.read())
 
+    def test_issues_wait_for_the_plan_review(self):
+        with open(os.path.join(SKILLS, "backlog", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        self.assertIn("Large plan: no sub-issues before both plan reviews ran", text)
+
     def test_learn_knows_new_fields(self):
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()

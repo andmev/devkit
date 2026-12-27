@@ -17,6 +17,7 @@ Decide the size of the request first. Then use this path:
 | Plan with about 3 tasks or fewer | `superpowers:executing-plans` (inline). |
 | Plan with more tasks | `superpowers:subagent-driven-development`. |
 | Risky change (migrations, auth, payments or money, deletes) | Full path. Also run `devkit:ask-codex` on the plan before the user approves it. |
+| Large plan (more than 3 tasks, or a plan that becomes issues) | Two independent reviews of the plan first: see "Before you approve a plan". |
 
 If you are not sure about the size, ask the user one time.
 
@@ -35,6 +36,14 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   the full suites. You never merge.
 - "Continue": first the work in progress, also when another session started it.
 - A small change needs no issue.
+
+## Before you approve a plan
+
+Large plan (more than 3 tasks, or a plan that becomes issues): run two independent reviews of the plan
+before you show it for approval and before you make issues: `devkit:ask-codex` and a fresh Opus subagent.
+Check each finding, fix the real ones in the plan, then show it with the result of the reviews. Before
+that, say "plan not reviewed yet, do not approve". A plan that changed much after a review needs a review
+again. This holds also when the plan is not risky.
 
 ## Before you say "ready"
 

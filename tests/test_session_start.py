@@ -61,6 +61,15 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("Do not give it to the user as a result before the independent review", ctx)
         self.assertIn("claimed by the subagent, not reviewed yet", ctx)
 
+    def test_context_needs_two_reviews_of_a_large_plan_before_approval(self):
+        ctx = " ".join(self.context().split())
+        for part in (
+            "Large plan (more than 3 tasks, or a plan that becomes issues)",
+            "two independent reviews of the plan before you show it for approval and before you make issues",
+            "plan not reviewed yet, do not approve",
+        ):
+            self.assertIn(part, ctx)
+
     def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
         ctx = " ".join(self.context().split())
         for part in (
