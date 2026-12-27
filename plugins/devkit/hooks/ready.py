@@ -33,9 +33,8 @@ MAX_STOPS = 3     # for the same user prompt
 HOUR = 3600
 CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:g?timeout\s+(?:-\S+\s+)*\d\S*\s+)?"
                       r"(?:[\w./~-]*/)?codex\s+(?:exec|review)\b(?!\s+(?:--help|-h)\b)")
-# the marks of a review of a plan: the output file of Codex, the description of the agent
-PLAN_RUN_RE = re.compile(r"(?:\s-o|--output-last-message)[\s=]*[\"']?[^\s\"']*codex-plan-")
-PLAN_AGENT_RE = re.compile(r"\bplan review\b|\breview (?:of )?(?:the )?plan\b", re.I)
+OUTPUT_RE = re.compile(r"(?:\s-o|--output-last-message)[\s=]*[\"']?([^\s\"']+)")
+DIFF_WORD = r"\b(?:diff|prs?|pull|branch|code|implementation of|plan implementation|compliance|against|tasks?)\b"
 REVIEW_RE = re.compile(r"\breview|code-reviewer|рев[\u02bc'\u2019\u044c]?ю", re.I)
 RISKY_RE = re.compile(r"(^|/)(hooks?|skills|migrations?|auth|payments?)(/|\.|$)|CLAUDE\.md$|AGENTS\.md$", re.I)
 PR_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -204,14 +203,25 @@ def is_review(call: dict) -> bool:
         and bool(REVIEW_RE.search("%s %s" % (i.get("description"), i.get("subagent_type"))))
 
 
+def is_plan_review(call: dict) -> bool:
+    """Codex: the name of its output file. An agent: its description."""
+    text, command = str(call["input"].get("description")), str(call["input"].get("command"))
+    if call["name"] != "Bash":
+        return bool(re.match(r"\s*plan review|(?!.*%s).*\bplan\b" % DIFF_WORD, text, re.I | re.S))
+    run = CODEX_RE.search(command)
+    out = (run and OUTPUT_RE.search(command, run.end()) or [""])[0]
+    return "codex-plan-" in out or any(  # also in a variable of the same command
+        re.search(r"\b%s=\S*codex-plan-" % v, command) for v in re.findall(r"\$\{?(\w+)", out))
+
+
 def reviews(path: str, used=()) -> dict:
     """{kind: [ids]} of the finished, independent reviews in this session, fresh or used before; None if unknown."""
     calls, found = history(path), {}
     for c in calls or []:
         i, kind = c["input"], ""
         command = str(i.get("command"))
-        if (c["name"] == "Bash" and PLAN_RUN_RE.search(command)) or PLAN_AGENT_RE.search(str(i.get("description"))):
-            continue  # a review of a plan is not a review of the diff
+        if is_plan_review(c):
+            continue  # not a review of the diff
         if c["name"] == "Bash" and CODEX_RE.search(command) and re.search("review|brief|runs/codex-", command, re.I):
             kind = "Codex"
             if REX_RE.search(command):  # the command only opens a pane: `rex wait <pane>` ends with Codex

@@ -71,14 +71,14 @@ Never put secrets, customer data or the exact words of the user in an issue, and
 
 ## Issues for new work
 
-When work with several steps starts, first look for an open parent with the same result. If there is one, use it. Else
-create the parent and its first sub-issue: the research (`type:research`) or the plan. The parent and its first
-sub-issue (research or plan) may exist before the plan. The task sub-issues wait: for a large plan (more than 3 tasks) until
-both plan reviews ran (`devkit:ask-codex`, fresh Opus; or the user accepted one) and the real findings are fixed, and until the user approves the
-plan. This holds also for tasks added to an existing parent: a task of a large plan that is not reviewed yet gets no
-issue. After approval, add one sub-issue per task in the order of work, blocked by the first one. Only then close the
-first one: a parent without open sub-issues looks finished. Bodies: goal, `Done when:`, tests. The full plan stays in
-the store.
+When work with several steps starts, first look for an open parent with the same result. If there is one, use
+it. Else create the parent and its first sub-issue: the research (`type:research`) or the plan. These two may
+exist before the plan. The task sub-issues wait: for a large plan (more than 3 tasks) until both plan reviews
+ran (`devkit:ask-codex`, fresh Opus; or the user accepted one) and the real findings are fixed, and until the
+user approves the plan. This holds also for tasks added to an existing parent: a task of a large plan that is
+not reviewed yet gets no issue (one small task more: "Add or move a task"). After approval, add one sub-issue
+per task in the order of work, blocked by the first one. Only then close the first one: a parent without open
+sub-issues looks finished. Bodies: goal, `Done when:`, tests. The full plan stays in the store.
 
 ```bash
 gh issue create -R <owner>/<repo> --title "E2: <result>" --body-file <file> --label type:feature --label priority:p1

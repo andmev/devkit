@@ -68,7 +68,7 @@ class SessionStartTest(unittest.TestCase):
             "Large plan (more than 3 tasks)",
             "## Before the user approves a plan",
             "plan not reviewed yet, do not approve",
-            "The parent issue and its first sub-issue (research or plan) may exist before the plan",
+            "make a parent issue and its first sub-issue: the research or the plan",
             "The task sub-issues wait for the approval, those of a large plan also for its reviews",
             "Only one reviewer possible? Say so; the user decides",
             "both reviews again and a new approval",
@@ -79,6 +79,9 @@ class SessionStartTest(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, ctx)
         self.assertNotIn("a plan that becomes issues", ctx)
+        section = ctx.split("## Before the user approves a plan")[1].split("## ")[0]
+        self.assertIn("`devkit:ask-codex`", section)
+        self.assertIn("a fresh Opus subagent", section)
 
     def test_longest_realistic_context_stays_below_the_limit(self):
         os.makedirs(os.path.join(self.store, "backlog"))

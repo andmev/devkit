@@ -61,7 +61,7 @@ class SkillsTest(unittest.TestCase):
                 self.assertIn("large plan", text)
                 self.assertIn("not reviewed", text)
         text = self.read("backlog", "SKILL.md")
-        self.assertIn("The parent and its first sub-issue (research or plan) may exist before the plan", text)
+        self.assertIn("These two may exist before the plan", text)
         self.assertIn("also for tasks added to an existing parent", text)
 
     def test_ask_codex_background_run_closes_stdin(self):

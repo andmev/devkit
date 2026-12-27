@@ -33,7 +33,7 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 1. Get the store path from the line `devkit store: <path>` of your session context. If there
    is no store, use the scratchpad folder for the output file.
    `<name>` below is `codex-<YYYYMMDD-HHMMSS>`, for a review of a plan `codex-plan-<YYYYMMDD-HHMMSS>`: by this
-   name the Stop hook knows that it is no review of the diff.
+   name the Stop hook knows that it is no review of the diff. Write the name out, without a shell variable.
 2. Write the brief (template below) to `<store>/runs/<name>-brief.md` with
    the Write tool. Pass it as `"$(cat <file>)"`: a brief typed into the command line runs
    its backticks as shell commands.
