@@ -67,6 +67,9 @@ class SessionStartTest(unittest.TestCase):
             self.assertNotIn(gone, ctx)
         self.assertIn("start as many agents as the work needs", ctx.lower())
         self.assertIn("one browser test run at a time", ctx)
+        self.assertIn("Another `claude` or `codex` session is permitted", ctx)
+        self.assertIn("the two reviews before \"ready\" run in this session", ctx)
+        self.assertIn("Never start `copilot` in a pane", ctx)
 
     def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
         ctx = " ".join(self.context().split())

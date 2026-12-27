@@ -1,5 +1,8 @@
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from tests import helpers
@@ -31,7 +34,7 @@ class SkillsTest(unittest.TestCase):
         for needle in ('rex split -b "$REX_BLOCK" --split=below --ratio 30', "devkit-rex-run",
                        "rex block close <block>", "rex window new codex-<topic>",
                        "--keep-open", "--focus=false",
-                       "rex wait <block> --json", "run_in_background",
+                       "rex wait <block> --for 10m --json", "run_in_background",
                        "rex window close <window_id>", '"$(cat "<brief file>")"', "rex block ls"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
@@ -40,9 +43,34 @@ class SkillsTest(unittest.TestCase):
         with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
         block = text.split("### In Rex")[0]
-        self.assertRegex(block, r'"\$\(cat "<brief file>"\)" < /dev/null')
-        self.assertIn("more than 10 minutes", text)
-        self.assertIn("probably hung", " ".join(text.split()))
+        flat = " ".join(text.split())
+        for needle in ("exit status 124", "Stop only your own run", "Never `pkill codex`",
+                       "A stopped run is not a round", "--for 10m"):
+            self.assertIn(needle, flat)
+        # Run the command of the skill with a fake codex and a stdin that never ends.
+        command = re.search(r"```bash\n(.*?)```", block, re.S).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "codex"), "w") as f:
+                f.write('#!/bin/sh\nprintf "%s" "$(cat)" > "$OUT/stdin"\nfor a; do :; done\nprintf "%s" "$a" > "$OUT/prompt"\n')
+            os.chmod(os.path.join(d, "codex"), 0o755)
+            with open(os.path.join(d, "brief"), "w") as f:
+                f.write("a `brief` with $marks")
+            command = command.replace("<brief file>", os.path.join(d, "brief")).replace("<store>", d).replace("<repo root>", d)
+            if not shutil.which("timeout"):
+                command = re.sub(r"^timeout \d+ ", "", command)
+            env = dict(os.environ, OUT=d, PATH=d + os.pathsep + os.environ["PATH"])
+            p = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, env=env)
+            try:
+                self.assertEqual(p.wait(timeout=10), 0)
+            finally:
+                p.kill()
+                p.stdin.close()
+                p.wait()
+            with open(os.path.join(d, "stdin")) as f:
+                self.assertEqual(f.read(), "")
+            with open(os.path.join(d, "prompt")) as f:
+                self.assertEqual(f.read(), "a `brief` with $marks")
+        self.assertRegex(block, r"\ntimeout 600 codex exec ")
         # In a Rex pane stdin is a terminal: a redirect there would apply to `rex`, not to Codex.
         self.assertNotIn("< /dev/null", text.split("### In Rex")[1])
 
@@ -53,6 +81,8 @@ class SkillsTest(unittest.TestCase):
                     with open(os.path.join(root, name), encoding="utf-8") as f:
                         text = " ".join(f.read().split())
                     self.assertNotRegex(text, r"(?i)at most (3|three) subagents|limit of 3|Never start an agent CLI", name)
+        with open(os.path.join(SKILLS, "..", "..", "..", "README.md"), encoding="utf-8") as f:
+            self.assertNotRegex(f.read(), r"Subagents stay in the session|concurrency rules")
 
     def test_backlog_has_inbox(self):
         with open(os.path.join(SKILLS, "backlog", "references", "files.md"), encoding="utf-8") as f:
