@@ -50,7 +50,14 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   give it to the user as a result before the independent review of that task has run.
   Until then say "claimed by the subagent, not reviewed yet", and continue the work.
 - Small change: targeted tests and CI are enough. Name what you did not check.
-- A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session.
+- An action on data or on a remote service (mail, cloud files, records, settings) is done only when you read the
+  result where it must arrive: the server, the web page, the other device. A local app or cache is no proof,
+  also when a script asks it.
+  Then compare what is left with the whole agreed rule, not only with the part that you did. Else name
+  what still runs or is missing.
+- A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session, and
+  where you read the result of an action. Project work (issues, labels, reviews, deploys, DNS, project settings)
+  is not part of the check of actions.
 
 ## Your own mistakes
 
