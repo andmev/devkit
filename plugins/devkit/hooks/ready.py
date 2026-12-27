@@ -28,7 +28,7 @@ import lib  # noqa: E402
 SURE_READY = 0.6
 SURE_LARGE = 0.8
 SURE_OWN = 0.8    # own mistake
-SURE_ACTION = 0.4  # result of an action, not read at its destination (73 messages in tests/action_messages.py)
+SURE_ACTION = 0.4  # result of an action, not read at its destination (75 messages in tests/action_messages.py)
 MAX_STOPS = 3     # for the same user prompt
 HOUR = 3600
 CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:g?timeout\s+(?:-\S+\s+)*\d\S*\s+)?"
@@ -113,10 +113,9 @@ QUESTIONS["action"] = {
         "open": "Says plainly that the action still runs, that a part is missing, or that the final place is not "
                 "checked yet.",
         "none": "Reports no such action: an answer, a plan, a question, a proposal, a finding; a fix of a program, also when "
-                "it tells what the program now does with mail, contacts or records; a note or memory that the agent "
-                "saved for itself; work on software and its "
+                "it tells what the program now does with mail, contacts or records; work on software and its "
                 "project: code, commits, pull requests, issues, sub-issues, labels, backlog, review comments, deploys, DNS; "
-                "or an action on this computer only (local files, installs, local settings).",
+                "or an action on this computer only (local files, installs, local settings, the memory files of the agent).",
     },
 }
 ONE_OF_THEM = {"state": {
@@ -354,7 +353,8 @@ def handle(event: dict) -> None:
         for name in QUESTIONS:
             choice, probs = jev.answer(answers, name)
             said[name] = (choice, probs.get(choice, 0))
-        found, told, used = [], state["told"], dict(state["used"])
+        found, told = [], state["told"]
+        old = {"passed": state["passed"], "used": dict(state["used"]), "explained": dict(state["explained"])}
         for check in (not_ready, not_checked, own_mistake):
             try:
                 found.append(check(event, message, said, state))
@@ -363,7 +363,7 @@ def handle(event: dict) -> None:
         if any(found) and state["stops"] >= MAX_STOPS:
             found, state["told"] = [], told  # the agent does not see the reminder
         if any(found[1:2]):  # the agent writes this answer again: it did not pass
-            state.update(passed=False, used=used)
+            state.update(old)
         state["stops"] += any(found)
         state["warned"] = state["warned"] or bool(found and found[0])
         try:

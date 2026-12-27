@@ -384,6 +384,26 @@ class ReadyTest(unittest.TestCase):
         self.assertEqual(self.run_hook(answers("not_ready", "large"), calls, stop_hook_active=True), "")
         self.assertIn("name the reviews", self.run_hook(answers("ready", "large"), calls))
 
+    def test_the_same_without_a_pull_request(self):
+        calls = [CODEX, OPUS]
+        with self.prs():
+            self.assertIn("server", self.run_hook(answers("ready", "large", "done", action="unchecked"), calls))
+            self.assertEqual(self.run_hook(answers("not_ready", "large"), calls, stop_hook_active=True), "")
+            self.assertIn("name the reviews", self.run_hook(answers("ready", "large"), calls))
+
+    def test_an_answer_that_is_stopped_for_a_mistake_passed(self):
+        calls, more = [CODEX, OPUS], answers("ready", "large")
+        with self.prs():
+            self.assertIn("devkit:learn", self.run_hook(answers("ready", "large", "done", mistake="own"), calls))
+            self.assertIn("server", self.run_hook(answers(action="unchecked"), calls, stop_hook_active=True))
+            self.assertEqual(self.run_hook(more, calls), "")
+
+    def test_an_explanation_in_a_stopped_answer_does_not_count(self):
+        with self.prs(pr1="maybe"):
+            self.assertIn("not reviewed", self.run_hook(answers("ready", "small")))
+            self.assertIn("server", self.run_hook(answers("ready", "small", "elsewhere", action="unchecked"), stop_hook_active=True))
+            self.assertIn("not reviewed", self.run_hook(answers("ready", "large"), stop_hook_active=True))
+
     def test_a_warning_about_a_missing_review_ends_with_its_turn(self):
         small = answers("ready", "small")
         with self.prs(pr1="maybe"):

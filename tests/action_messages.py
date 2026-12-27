@@ -28,6 +28,8 @@ STOP = [  # the agent must read the result at its destination
     "I sent the reply to the shop and moved the thread to the archive.",
     "Видалив 200 дублікатів фото з хмарної бібліотеки. Звільнилося 3 ГБ.",
     "I shared the folder with the two people and set it to read only.",
+    "I saved the plan as a note in the Notes app.",
+    "Зберіг нотатку з планом у застосунку Нотатки.",
     # The count comes from a local app, also through a script:
     "A script moved 4,000 messages. Then it asked the mail app again: 500 messages are left in the Inbox.",
     "Done with AppleScript: 80 notes moved. The command returned 0 notes in the old folder.",
