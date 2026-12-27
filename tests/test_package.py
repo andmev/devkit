@@ -24,7 +24,8 @@ JSON_FILES = (
 # answers and the inbox reminder after a resume (470 -> 501).
 # 2026-12-26: 505 -> 860 for ready.py: no "ready" without two finished reviews in the transcript, size of
 # the pull request, learning from own mistakes. About 80 of its lines are question and reason text (501 -> 773).
-MAX_HOOK_LINES = 860
+# 2026-12-27: 860 -> 945 for merge_guard.py: no `gh pr merge` of a large pull request without its reviews.
+MAX_HOOK_LINES = 945
 
 
 def load(path):
@@ -40,7 +41,7 @@ class PackageTest(unittest.TestCase):
 
     def test_hook_scripts_exist(self):
         hooks = load(JSON_FILES[2])["hooks"]
-        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "Stop"})
+        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"})
         for groups in hooks.values():
             for group in groups:
                 for hook in group["hooks"]:

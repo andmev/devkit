@@ -48,6 +48,8 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
   reviewer possible (no Codex)? Say so, and leave the decision to the user.
 - Small change: targeted tests and CI are enough. Name what you did not check.
 - A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session.
+- A PreToolUse hook blocks `gh pr merge` of a large pull request until both reviews of that pull request ran in
+  this session. Reviews are counted per pull request, never per task. Name the reviewer for each repository.
 
 ## Your own mistakes
 
