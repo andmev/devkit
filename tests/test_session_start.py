@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -68,11 +69,11 @@ class SessionStartTest(unittest.TestCase):
             "## Before the user approves a plan",
             "plan not reviewed yet, do not approve",
             "The parent issue and its first sub-issue (research or plan) may exist before the plan",
-            "The task sub-issues wait for both reviews and the approval",
+            "The task sub-issues wait for the approval, those of a large plan also for its reviews",
             "Only one reviewer possible? Say so; the user decides",
-            "a review again and a new approval",
+            "both reviews again and a new approval",
             "after round 2 a fresh Opus agent checks it, or say \"not reviewed after the last fixes\"",
-            "the plan reviews come before it",
+            "the reviews of a large or risky plan come before it",
             "A risky and large plan: both rows apply",
         ):
             with self.subTest(part=part):
@@ -82,7 +83,7 @@ class SessionStartTest(unittest.TestCase):
     def test_longest_realistic_context_stays_below_the_limit(self):
         os.makedirs(os.path.join(self.store, "backlog"))
         with open(os.path.join(self.store, "rules.md"), "w") as f:
-            f.write("- A project rule of about one hundred characters, written as a short line.\n" * 10)
+            f.write((("- " + "A project rule of one hundred characters. " * 3)[:99] + "\n") * 10)
         with open(os.path.join(self.store, "backlog", "inbox.jsonl"), "w") as f:
             f.write('{"a": 1}\n')
         with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
@@ -92,8 +93,10 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("problem(s) that the user reported wait in", ctx)
         # Paths of a real machine, not of the temporary folders of the test.
         ctx = ctx.replace(self.store, "/Users/someone/.devkit/projects/github.com/owner/repo").replace(
-            self.fb, "/Users/someone/.claude/feedback")
-        self.assertLess(len(ctx), 9800, "the session context must stay below 10,000 characters")
+            self.fb, "/Users/someone/.claude/feedback").replace(
+            os.path.dirname(helpers.HOOKS), "/Users/someone/.claude/plugins/cache/devkit/devkit/3.13.0")
+        self.assertNotIn(helpers.ROOT, ctx)
+        self.assertLess(len(ctx), 9900, "the session context must stay below 10,000 characters")
 
     def test_context_has_no_agent_limit(self):
         ctx = " ".join(self.context(rex_block="blk_1").split())
@@ -137,6 +140,11 @@ class SessionStartTest(unittest.TestCase):
         # Over 10,000 characters Claude Code gives only a path and a preview:
         # https://code.claude.com/docs/en/hooks.md. The rest is room for the project's rules.md.
         self.assertLess(len(self.context(rex_block="b1")), 9200)
+
+    def test_context_names_the_rex_server_rules(self):
+        path = re.search(r"read `(\S+rex-servers\.md)`", self.context(rex_block="b1")).group(1)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("rex block call -b <block> ports", f.read())
 
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):

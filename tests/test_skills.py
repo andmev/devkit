@@ -49,7 +49,8 @@ class SkillsTest(unittest.TestCase):
         self.assertIn("large plan (more than 3 tasks)", front)
         self.assertIn("A large plan (more than 3 tasks, also when it is not risky)", body)
         self.assertIn("2 rounds for the plan and 2 rounds for the diff", body)
-        self.assertIn("runs/codex-plan-<YYYYMMDD-HHMMSS>.md", body)
+        self.assertIn("for a review of a plan `codex-plan-<YYYYMMDD-HHMMSS>`", body)
+        self.assertEqual(body.count('-o "<store>/runs/<name>.md"'), 2)
         self.assertIn("Plan review:", body)
 
     def test_backlog_waits_with_task_issues_for_reviews_of_a_large_plan(self):

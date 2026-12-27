@@ -153,6 +153,16 @@ class ReadyTest(unittest.TestCase):
         self.assertIn("Codex", self.run_hook(DONE, [plan_codex, plan_opus]))
         self.assertIn("Opus", self.run_hook(DONE, [CODEX, plan_opus]))
         self.assertEqual(self.run_hook(DONE, [plan_codex, plan_opus, CODEX, OPUS]), "")
+        for cmd, yes in (("R=/s/runs; codex exec -o \"$R/codex-plan-1.md\" \"$(cat $R/codex-plan-1-brief.md)\"", False),
+                         ("cd /s/runs && codex exec --output-last-message=codex-plan-1.md \"$(cat brief.md)\"", False),
+                         ("rex split -- devkit-rex-run codex \"Plan\" -- codex exec \\\n  -o '/s/runs/codex-plan-1.md' \"$(cat brief.md)\"", False),
+                         ("cat runs/codex-plan-1.md >> brief.md; codex exec -o runs/codex-2.md \"$(cat brief.md)\"", True)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual("Codex" in ready.reviews(self.transcript(bash(cmd))), yes)
+        for text, yes in (("Plan review 2: after the fixes", False), ("Second plan review", False), ("Re-review plan after fixes", False),
+                          ("Review the diff of PR 5", True), ("Review the diff against the plan", True)):
+            with self.subTest(text=text):
+                self.assertEqual("Opus agent" in ready.reviews(self.transcript(agent(text))), yes)
 
     def test_silence_is_enough_only_after_a_reviewed_answer_for_this_pull_request(self):
         silent = answers("ready", "large", "silent")

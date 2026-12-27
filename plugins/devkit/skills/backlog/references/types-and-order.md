@@ -74,9 +74,10 @@ complete in the ledger = its sub-issue closed. After a resume, compare the ledge
 
 ## Add or move a task
 
-The task sub-issues of a large plan (more than 3 tasks) wait until both plan reviews ran and the user
-approved the plan: a task of a plan that is not reviewed yet gets no issue (also a task added to an
-existing parent). One single task needs no review.
+The task sub-issues of a large plan (more than 3 tasks) wait until both plan reviews ran (or the user
+accepted one) and the user approved the plan: a task of a plan that is not reviewed yet gets no issue (also a task added to an
+existing parent). One small task that comes up during the work
+needs no review; more of them, or one that changes the design, do.
 
 A new task comes between two others, or #31 must be done before #30:
 

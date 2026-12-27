@@ -33,8 +33,9 @@ MAX_STOPS = 3     # for the same user prompt
 HOUR = 3600
 CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:g?timeout\s+(?:-\S+\s+)*\d\S*\s+)?"
                       r"(?:[\w./~-]*/)?codex\s+(?:exec|review)\b(?!\s+(?:--help|-h)\b)")
-PLAN_RUN_RE = re.compile(r"runs/codex-plan-")  # the marks of a review of a plan
-PLAN_AGENT_RE = re.compile(r"\s*plan review:", re.I)
+# the marks of a review of a plan: the output file of Codex, the description of the agent
+PLAN_RUN_RE = re.compile(r"(?:\s-o|--output-last-message)[\s=]*[\"']?[^\s\"']*codex-plan-")
+PLAN_AGENT_RE = re.compile(r"\bplan review\b|\breview (?:of )?(?:the )?plan\b", re.I)
 REVIEW_RE = re.compile(r"\breview|code-reviewer|рев[\u02bc'\u2019\u044c]?ю", re.I)
 RISKY_RE = re.compile(r"(^|/)(hooks?|skills|migrations?|auth|payments?)(/|\.|$)|CLAUDE\.md$|AGENTS\.md$", re.I)
 PR_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -209,7 +210,7 @@ def reviews(path: str, used=()) -> dict:
     for c in calls or []:
         i, kind = c["input"], ""
         command = str(i.get("command"))
-        if (c["name"] == "Bash" and PLAN_RUN_RE.search(command)) or PLAN_AGENT_RE.match(str(i.get("description"))):
+        if (c["name"] == "Bash" and PLAN_RUN_RE.search(command)) or PLAN_AGENT_RE.search(str(i.get("description"))):
             continue  # a review of a plan is not a review of the diff
         if c["name"] == "Bash" and CODEX_RE.search(command) and re.search("review|brief|runs/codex-", command, re.I):
             kind = "Codex"

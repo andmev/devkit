@@ -38,7 +38,8 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
             skip = line.strip() in drop
         if not skip:
             keep.append(line)
-    text = "\n".join(keep).replace("{store}", store).replace("{rex_run}", REX_RUN)
+    text = "\n".join(keep).replace("{store}", store).replace("{rex_run}", REX_RUN).replace(
+        "{rex_servers}", os.path.join(os.path.dirname(TEXT), "rex-servers.md"))
     parts = [text.strip()]
     rules = _read(os.path.join(store, "rules.md")) if store else ""
     if rules.strip():

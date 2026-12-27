@@ -32,17 +32,16 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 
 1. Get the store path from the line `devkit store: <path>` of your session context. If there
    is no store, use the scratchpad folder for the output file.
-   A review of a plan uses `<store or scratchpad>/runs/codex-plan-<YYYYMMDD-HHMMSS>.md` as output name (and
-   `codex-plan-<YYYYMMDD-HHMMSS>-brief.md` for the brief). The Stop hook does not count it as a review
-   of the diff.
-2. Write the brief (template below) to `<store>/runs/codex-<YYYYMMDD-HHMMSS>-brief.md` with
+   `<name>` below is `codex-<YYYYMMDD-HHMMSS>`, for a review of a plan `codex-plan-<YYYYMMDD-HHMMSS>`: by this
+   name the Stop hook knows that it is no review of the diff.
+2. Write the brief (template below) to `<store>/runs/<name>-brief.md` with
    the Write tool. Pass it as `"$(cat <file>)"`: a brief typed into the command line runs
    its backticks as shell commands.
 3. Run in the background with the Bash tool (`run_in_background: true`):
 
 ```bash
 timeout -k5s 600 codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")" < /dev/null
+  -o "<store>/runs/<name>.md" "$(cat "<brief file>")" < /dev/null
 ```
 
    The `< /dev/null` is needed: with a prompt as argument, `codex exec` also reads stdin, and the
@@ -64,7 +63,7 @@ the `## Rex` section of your session context):
 rex split -b "$REX_BLOCK" --split=below --ratio 30 --focus=false --keep-open \
   --label codex-<topic> --json -- devkit-rex-run codex "Codex review" -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
+  -o "<store>/runs/<name>.md" "$(cat "<brief file>")"
 rex wait <block> --for 10m --json    # Bash tool, run_in_background: true
 ```
 
@@ -82,7 +81,8 @@ rex wait <block> --for 10m --json    # Bash tool, run_in_background: true
   have started. Only if there is none, use the background Bash run above.
 
 If `codex` is not on PATH or the run fails, say so and continue without it. A large change then has only
-one review: say that, do not say that it is ready.
+one review: say that, do not say that it is ready. A large plan then has only one review too: say that before
+the approval, the user decides.
 
 ## Brief template
 
@@ -110,4 +110,4 @@ At most 10 findings, most severe first. If nothing is CRITICAL or MAJOR, say so.
 1. Check each CRITICAL and MAJOR finding against the code yourself. Codex can be wrong.
 2. Fix the real ones (with a test first when it is code).
 3. Report to the user in short: per finding one line: real or not, fixed or open.
-4. Round 2 only if round 1 had a real CRITICAL or MAJOR finding.
+4. Round 2 only if round 1 had a real CRITICAL or MAJOR finding, or if the plan or the diff changed much after it.
