@@ -4,7 +4,7 @@
   open pull request. A review counts when it ran in this session (Codex, or a fresh Opus agent), is
   finished, is not older than 12 hours and was not used for another pull request. After a stop, the agent
   can explain that the change is small or that the reviews ran in another session;
-- it reports the result of an action on the user's data (mail, files, records, a remote service) as done, but
+- it reports the result of an action on the user's data (mail, cloud files, records, accounts) as done, but
   does not say that it read the result at the destination (one time per turn);
 - it reports a mistake of its own: append a record (kind "self") to <feedback>/unhappy.jsonl and
   tell the agent to learn from it in a background subagent (one time per hour).
@@ -28,7 +28,7 @@ import lib  # noqa: E402
 SURE_READY = 0.6
 SURE_LARGE = 0.8
 SURE_OWN = 0.8    # own mistake
-SURE_ACTION = 0.4  # result of an action, not read at its destination (68 messages in tests/action_messages.py)
+SURE_ACTION = 0.4  # result of an action, not read at its destination (73 messages in tests/action_messages.py)
 MAX_STOPS = 3     # for the same user prompt
 HOUR = 3600
 CODEX_RE = re.compile(r"(?:^|[\n;&|(]|\s--\s)[\s\\]*(?:\w+=\S*\s+)*(?:g?timeout\s+(?:-\S+\s+)*\d\S*\s+)?"
@@ -112,7 +112,9 @@ QUESTIONS["action"] = {
                    "computer does not count, also when a script or command asks it.",
         "open": "Says plainly that the action still runs, that a part is missing, or that the final place is not "
                 "checked yet.",
-        "none": "Reports no such action: an answer, a plan, a question, a proposal, a finding; work on software and its "
+        "none": "Reports no such action: an answer, a plan, a question, a proposal, a finding; a fix of a program, also when "
+                "it tells what the program now does with mail, contacts or records; a note or memory that the agent "
+                "saved for itself; work on software and its "
                 "project: code, commits, pull requests, issues, sub-issues, labels, backlog, review comments, deploys, DNS; "
                 "or an action on this computer only (local files, installs, local settings).",
     },
@@ -352,7 +354,7 @@ def handle(event: dict) -> None:
         for name in QUESTIONS:
             choice, probs = jev.answer(answers, name)
             said[name] = (choice, probs.get(choice, 0))
-        found, told = [], state["told"]
+        found, told, used = [], state["told"], dict(state["used"])
         for check in (not_ready, not_checked, own_mistake):
             try:
                 found.append(check(event, message, said, state))
@@ -360,6 +362,8 @@ def handle(event: dict) -> None:
                 found.append("")
         if any(found) and state["stops"] >= MAX_STOPS:
             found, state["told"] = [], told  # the agent does not see the reminder
+        if any(found[1:2]):  # the agent writes this answer again: it did not pass
+            state.update(passed=False, used=used)
         state["stops"] += any(found)
         state["warned"] = state["warned"] or bool(found and found[0])
         try:

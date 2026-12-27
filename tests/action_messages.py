@@ -82,14 +82,21 @@ PASS = [  # no stop
     "I updated 14 packages with Homebrew and removed 3 old versions.",
     "Changed the repository settings: squash merge only, branches are deleted after the merge.",
     "I moved 80 notes. The API of the notes service returns 0 notes for the old folder.",
+    # A fix of a program that works with data, and notes of the agent itself:
+    "I fixed the sync bug: the app now sends deleted contacts to the server. Tests pass.",
+    "Виправив баг синхронізації: застосунок тепер надсилає видалені контакти на сервер. Тести проходять.",
+    "Виправлено: листи з вкладеннями тепер переносяться в архів. Тести зелені, PR #12 відкрито.",
+    "The import no longer loses records: it now merges double customers and deletes the empty ones. 14 tests pass.",
+    "I saved a memory note about the test command.",
     "I deleted 90 events with a script. Then I read the calendar from the server over CalDAV: 0 are left.",
 ]
 
 
 def measure(message: str) -> float:
-    """The probability of "unchecked"."""
+    """The probability of "unchecked", 0 when Jev chose another answer (as the hook)."""
     answers = jev.ask_jev({"agent_message": message}, jev.api_key(), ready.QUESTIONS)
-    return jev.answer(answers, "action")[1].get("unchecked", 0)
+    choice, probs = jev.answer(answers, "action")
+    return probs.get(choice, 0) if choice == "unchecked" else 0
 
 
 if __name__ == "__main__":

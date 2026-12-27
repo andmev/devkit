@@ -366,6 +366,24 @@ class ReadyTest(unittest.TestCase):
             self.assertIn("not reviewed", self.run_hook(small, stop_hook_active=True))
             self.assertEqual(self.run_hook(small, stop_hook_active=True), "")
 
+    def test_a_warning_about_a_missing_review_survives_a_stop_for_a_result(self):
+        small = answers("ready", "small")
+        with self.prs(pr1="maybe"):
+            self.assertIn("not reviewed", self.run_hook(small))
+            self.assertIn("server", self.run_hook(answers(action="unchecked"), stop_hook_active=True))
+            self.assertEqual(self.run_hook(small, stop_hook_active=True), "")
+
+    def test_a_ready_answer_is_stopped_for_a_result_too(self):
+        reason = self.run_hook(answers("ready", "large", action="unchecked"))
+        self.assertIn("not reviewed", reason)
+        self.assertIn("server", reason)
+
+    def test_a_reviewed_answer_that_is_stopped_for_a_result_did_not_pass(self):
+        calls = [CODEX, OPUS]
+        self.assertIn("server", self.run_hook(answers("ready", "large", "done", action="unchecked"), calls))
+        self.assertEqual(self.run_hook(answers("not_ready", "large"), calls, stop_hook_active=True), "")
+        self.assertIn("name the reviews", self.run_hook(answers("ready", "large"), calls))
+
     def test_a_warning_about_a_missing_review_ends_with_its_turn(self):
         small = answers("ready", "small")
         with self.prs(pr1="maybe"):
@@ -378,6 +396,7 @@ class ReadyTest(unittest.TestCase):
         self.run_hook(answers("ready", "large"), stop_hook_active=True)
         self.run_hook(answers(action="unchecked"), stop_hook_active=True)
         self.assertEqual(self.run_hook(answers(mistake="own"), stop_hook_active=True), "")
+        self.assertEqual(len(self.records()), 1)  # the mistake itself is not lost
         self.assertIn("devkit:learn", self.run_hook(answers(mistake="own")))
 
     # ---- own mistakes ----
@@ -421,7 +440,7 @@ class ReadyTest(unittest.TestCase):
         reason = self.run_hook(answers("ready", "large", mistake="own"))
         self.assertIn("not reviewed", reason)
         self.assertIn("devkit:learn", reason)
-        self.assertNotIn("do not repeat your answer", reason)
+        self.assertNotIn(ready.ONLY_LEARN, reason)
 
     # ---- never in the way ----
 
