@@ -1,5 +1,8 @@
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 from tests import helpers
@@ -31,10 +34,60 @@ class SkillsTest(unittest.TestCase):
         for needle in ('rex split -b "$REX_BLOCK" --split=below --ratio 30', "devkit-rex-run",
                        "rex block close <block>", "rex window new codex-<topic>",
                        "--keep-open", "--focus=false",
-                       "rex wait <block> --json", "run_in_background",
+                       "rex wait <block> --for 10m --json", "run_in_background",
                        "rex window close <window_id>", '"$(cat "<brief file>")"', "rex block ls"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+    def test_ask_codex_background_run_closes_stdin(self):
+        with open(os.path.join(SKILLS, "ask-codex", "SKILL.md"), encoding="utf-8") as f:
+            text = f.read()
+        block = text.split("### In Rex")[0]
+        flat = " ".join(text.split())
+        for needle in ("exit status 124", "Stop only your own run", "Never `pkill codex`",
+                       "A stopped run is not a round", "--for 10m", "exit status 124 or 137", "Check that it is closed"):
+            self.assertIn(needle, flat)
+        # Run the command of the skill with a fake codex and a stdin that never ends.
+        command = re.search(r"```bash\n(.*?)```", block, re.S).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "codex"), "w") as f:
+                f.write('#!/bin/sh\nprintf "%s" "$(cat)" > "$OUT/stdin"\nfor a; do :; done\nprintf "%s" "$a" > "$OUT/prompt"\n')
+            os.chmod(os.path.join(d, "codex"), 0o755)
+            with open(os.path.join(d, "brief"), "w") as f:
+                f.write("a `brief` with $marks")
+            command = command.replace("<brief file>", os.path.join(d, "brief")).replace("<store>", d).replace("<repo root>", d)
+            if not shutil.which("timeout"):
+                command = re.sub(r"^timeout -k5s \d+ ", "", command)
+            env = dict(os.environ, OUT=d, PATH=d + os.pathsep + os.environ["PATH"])
+            p = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, env=env)
+            try:
+                self.assertEqual(p.wait(timeout=10), 0)
+            finally:
+                p.kill()
+                p.stdin.close()
+                p.wait()
+            if shutil.which("timeout"):  # a run that ignores the first signal ends too
+                with open(os.path.join(d, "codex"), "w") as f:
+                    f.write("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.1; done\n")
+                short = command.replace("-k5s 600", "-k1s 1")
+                self.assertNotEqual(subprocess.run(["bash", "-c", short], env=env, timeout=10).returncode, 0)
+            with open(os.path.join(d, "stdin")) as f:
+                self.assertEqual(f.read(), "")
+            with open(os.path.join(d, "prompt")) as f:
+                self.assertEqual(f.read(), "a `brief` with $marks")
+        self.assertRegex(block, r"\ntimeout -k5s 600 codex exec ")
+        # In a Rex pane stdin is a terminal: a redirect there would apply to `rex`, not to Codex.
+        self.assertNotIn("< /dev/null", text.split("### In Rex")[1])
+
+    def test_no_skill_limits_agents_or_sessions(self):
+        for root, _, files in os.walk(os.path.join(SKILLS, "..")):
+            for name in files:
+                if name.endswith(".md"):
+                    with open(os.path.join(root, name), encoding="utf-8") as f:
+                        text = " ".join(f.read().split())
+                    self.assertNotRegex(text, r"(?i)at most (3|three) subagents|limit of 3|Never start an agent CLI", name)
+        with open(os.path.join(SKILLS, "..", "..", "..", "README.md"), encoding="utf-8") as f:
+            self.assertNotRegex(f.read(), r"Subagents stay in the session|concurrency rules")
 
     def test_backlog_has_inbox(self):
         with open(os.path.join(SKILLS, "backlog", "references", "files.md"), encoding="utf-8") as f:

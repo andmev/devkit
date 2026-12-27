@@ -35,11 +35,17 @@ agent check them, or say "not reviewed after the last fixes" and leave the decis
 3. Run in the background with the Bash tool (`run_in_background: true`):
 
 ```bash
-codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
-  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
+timeout -k5s 600 codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
+  -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")" < /dev/null
 ```
 
-4. Wait for the completion notice. Do not poll with sleep.
+   The `< /dev/null` is needed: with a prompt as argument, `codex exec` also reads stdin, and the
+   stdin of a background shell can stay open for ever.
+   No `timeout` on this computer (older macOS)? Leave it out and check the run after 10 minutes.
+4. Wait for the completion notice. Do not poll with sleep. A run normally takes 2 to 5 minutes. After 10
+   minutes `timeout` ends it (exit status 124 or 137): start it one more time. A stopped run is not a round. If the
+   second run also stops, continue without Codex and say so. Stop only your own run (its task id, in Rex your
+   own pane). Never `pkill codex`: other sessions and the user run Codex too.
 5. Read the `-o` file. It holds the last message of Codex.
 
 ### In Rex
@@ -53,7 +59,7 @@ rex split -b "$REX_BLOCK" --split=below --ratio 30 --focus=false --keep-open \
   --label codex-<topic> --json -- devkit-rex-run codex "Codex review" -- \
   codex exec -s read-only -C "<repo root>" --skip-git-repo-check \
   -o "<store>/runs/codex-<YYYYMMDD-HHMMSS>.md" "$(cat "<brief file>")"
-rex wait <block> --json    # Bash tool, run_in_background: true
+rex wait <block> --for 10m --json    # Bash tool, run_in_background: true
 ```
 
 - Save `.block_ids[0]` (the new pane) from the first command. Run it in the foreground:
@@ -61,7 +67,8 @@ rex wait <block> --json    # Bash tool, run_in_background: true
 - If a split of yours is still open, use a tab instead: `rex window new codex-<topic>
   -c "<repo root>" --keep-open --focus=false --json -- <same command>`; save `.window_id`
   and `.block_ids[0]`.
-- `rex wait` ends when Codex ends and exits with its status. Steps 4 and 5 stay the same.
+- `rex wait` ends when Codex ends and exits with its status. Did it give up after 10 minutes? Close your pane
+  (`rex block close <block>`). Check that it is closed (`rex block ls`), then start one more time. Steps 4 and 5 stay the same.
 - After you read the `-o` file, close the pane: `rex block close <block>` (or
   `rex window close <window_id>` for a tab). If the run failed, keep it open for the user
   and say so.

@@ -61,6 +61,16 @@ class SessionStartTest(unittest.TestCase):
         self.assertIn("Do not give it to the user as a result before the independent review", ctx)
         self.assertIn("claimed by the subagent, not reviewed yet", ctx)
 
+    def test_context_has_no_agent_limit(self):
+        ctx = " ".join(self.context(rex_block="blk_1").split())
+        for gone in ("At most 3 subagents", "limit of 3", "Never start an agent CLI"):
+            self.assertNotIn(gone, ctx)
+        self.assertIn("start as many agents as the work needs", ctx.lower())
+        self.assertIn("one browser test run at a time", ctx)
+        self.assertIn("Another `claude` or `codex` session is permitted", ctx)
+        self.assertIn("the two reviews before \"ready\" run in this session", ctx)
+        self.assertIn("Never start `copilot` in a pane", ctx)
+
     def test_context_says_defect_class_is_searched_and_fixed_everywhere(self):
         ctx = " ".join(self.context().split())
         for part in (
