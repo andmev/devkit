@@ -76,6 +76,18 @@ class SessionStartTest(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, ctx)
 
+    def test_context_says_brief_is_checked_against_design_and_fix_order_names_class(self):
+        ctx = " ".join(self.context().split())
+        for part in (
+            "Before you send a brief for code that shows output to a reader, check it against the design rules of the task",
+            "For each output field and for each step that replaces earlier output",
+            "also compares the result with the earlier output, and shows each difference",
+            "A fix order names the whole class of input that fails, not only the examples",
+            "Its proof lists the inputs that it leaves out",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, ctx)
+
     def test_no_rex_section_without_rex_block(self):
         for copilot in (False, True):
             with self.subTest(copilot=copilot):
