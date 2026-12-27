@@ -80,12 +80,11 @@ a wrong path that you corrected at once) is part of the task:
   method read or made, old files and copies too, for the same class. Fix each hit before the task is
   complete; do not only record it. A class that has nothing to do with the task's own work or output:
   only record it (Store).
-- Before you send a brief for code that shows output to a reader, check it against the design rules of
-  the task. For each output field and for each step that replaces earlier output (a second model call, a
-  rewrite), the brief names its own check, or says "no check" and why. A step that replaces output
-  also compares the result with the earlier output, and shows each difference.
-- A fix order names the whole class of input that fails, not only the examples. Its proof lists the
-  inputs that it leaves out (short, empty, old or repealed ones too), or tests them.
+- A task with a spec or design: before you send the brief, check it against that file. Each output field
+  and each step that replaces earlier output (a second model call, a rewrite) has its own test there. A
+  replacing step must not drop or change earlier output without a sign.
+- A fix order names the whole class of failing input, not only the examples, and orders a test for each
+  kind (short, empty, outdated too). A kind without a test is an open point with a reason, not done.
 
 ## Rex
 
