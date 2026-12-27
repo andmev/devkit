@@ -58,6 +58,7 @@ class SessionStartTest(unittest.TestCase):
     def test_context_says_subagent_report_is_a_claim(self):
         ctx = " ".join(self.context().split())
         self.assertIn("says about its own work", ctx)
+        self.assertIn("Do not give it to the user as a result before the independent review", ctx)
         self.assertIn("claimed by the subagent, not reviewed yet", ctx)
 
     def test_no_rex_section_without_rex_block(self):

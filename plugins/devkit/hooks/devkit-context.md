@@ -47,7 +47,7 @@ The user never asks for this. Do it yourself, with `devkit:backlog`:
 - Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
   reviewer possible (no Codex)? Say so, and leave the decision to the user.
 - What an implementer subagent says about its own work ("tests pass", "nothing lost") is a claim. Do not
-  give it to the user as a result before the review of that task has run or you checked it yourself.
+  give it to the user as a result before the independent review of that task has run.
   Until then say "claimed by the subagent, not reviewed yet", and continue the work.
 - Small change: targeted tests and CI are enough. Name what you did not check.
 - A Stop hook checks this: finished runs of both reviewers for each named pull request, in this session.
