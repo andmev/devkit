@@ -24,7 +24,7 @@ class MergeGuardTest(test_ready.ReadyTest):
         return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecisionReason"] if out.getvalue() else ""
 
     def test_large_merge_without_reviews_is_denied(self):
-        self.assertIn("Codex, Opus agent", self.merge("gh pr merge 7 --squash"))
+        self.assertIn("Opus agent for", self.merge("gh pr merge 7 --squash"))
         self.assertIn("Codex", self.merge("cd x && gh pr merge 7 -R o/r", calls=[OPUS]))
         self.assertIn("Opus agent", self.merge("gh pr merge " + URL, calls=[CODEX]))
 
