@@ -7,7 +7,7 @@ execute, review). devkit adds only:
 - size routing at session start (small changes skip brainstorming and subagents);
 - a store outside the repository (`~/.devkit/projects/<host>/<owner>/<repo>/`) for specs,
   plans and project rules;
-- model and concurrency rules for subagents;
+- model rules for subagents (no limit on their number; only heavy local tests are limited);
 - a Jev hook that reads each prompt together with the agent's last message (Claude Code) and
   sorts it: a **correction** of the agent becomes a record that the `learn` skill turns into
   a rule; **design feedback** (disagreeing in a brainstorm) is not recorded; an **issue**
@@ -38,7 +38,7 @@ execute, review). devkit adds only:
   and CI watches run in a split pane below the agent (a tab if a split is already open),
   marked working, then done or failed, in the Rex tab bar; dev servers run in a `server` tab
   and are ready when Rex sees their port. The agent waits without polling and closes its
-  panes when done (a failed one stays open). Screenshots open with `rex open`. Subagents stay in the session. Rex's own skill
+  panes when done (a failed one stays open). Screenshots open with `rex open`. Rex's own skill
   and hook (`rex skill setup`) give the commands and, in Claude Code, the pane; devkit adds
   the pane in Copilot CLI, where Rex has no hook. Without Rex nothing changes.
 

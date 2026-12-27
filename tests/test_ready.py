@@ -165,7 +165,8 @@ class ReadyTest(unittest.TestCase):
 
     def test_what_is_a_codex_run(self):
         for cmd, yes in (("codex exec review", True), ("cd /r\ncodex review --base main", True),
-                         ("timeout 480 codex exec review", True), ("codex exec --help", False), ("codex exec 'List your MCP servers'", False),
+                         ("timeout 480 codex exec review", True),
+                         ('codex exec -s read-only -o runs/codex-1.md "$(cat runs/codex-1-brief.md)" < /dev/null', True), ("codex exec --help", False), ("codex exec 'List your MCP servers'", False),
                          ("/opt/homebrew/bin/codex exec review", True), ("FOO=1 codex exec review", True),
                          ("grep -rn \"codex exec\" plugins/", False), ("cat runs/codex-1-review.md", False),
                          ("which codex || echo no codex for review", False)):
