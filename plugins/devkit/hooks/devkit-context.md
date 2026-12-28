@@ -48,7 +48,7 @@ findings, show the plan with the result. Before that, say "plan not reviewed yet
 "Ready", "works" and "can be merged" are promises. Say them only after the check:
 - Large change (a feature, several tasks, hooks, skills, shared rules, a risky change): two independent
   reviews of the diff, always, without a request: `devkit:ask-codex` and a fresh Opus subagent
-  (`superpowers:requesting-code-review`). Check each finding, fix the real ones with a test, then say
+  (`superpowers:requesting-code-review`, with the `Limits` text of `ask-codex`). Check each finding, fix the real ones with a test, then say
   "ready" with their result and what changed after the last one. Large fixes need a review again.
 - Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
   reviewer possible? Say so; the user decides.

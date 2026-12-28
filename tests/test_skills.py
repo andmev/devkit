@@ -53,14 +53,21 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(body.count('-o "<store>/runs/<name>.md"'), 2)
         self.assertIn("Plan review:", body)
 
-    def test_ask_codex_reviews_check_limits_with_a_real_count(self):
+    def test_reviews_check_limits_with_a_real_count(self):
         text = self.read("ask-codex", "SKILL.md")
-        template = text.split("## Brief template")[1].split("## After the run")[0]
-        for part in ("Limits (tokens, money, time, size)", "the real counter on the largest real case",
-                     "own estimate", "that can stop or cut normal work", "the last step of a chain still has room", "is MAJOR"):
+        brief = text.split("## Brief template ```text")[1].split("```")[0]
+        for part in ("Limits: for each limit (tokens, money, time, size) that the target adds, changes or newly loads",
+                     "the real counter on the largest real case",
+                     "the last step of a chain still has room for its whole output",
+                     "A plan: a task that does this check before the limit is relied on is enough",
+                     "only an own estimate or made-up test data: a finding",
+                     "MAJOR when a real case can reach the limit"):
             with self.subTest(part=part):
-                self.assertIn(part, template)
-        self.assertIn("Give the Opus reviewer the same `Limits` paragraph", text)
+                self.assertIn(part, brief)
+        when = text.split("## When")[1].split("## Limit: 2 rounds")[0]
+        self.assertIn("give the Opus reviewer the `Limits` paragraph", when)
+        with open(os.path.join(helpers.HOOKS, "devkit-context.md"), encoding="utf-8") as f:
+            self.assertIn("with the `Limits` text of `ask-codex`", " ".join(f.read().split()))
 
     def test_backlog_waits_with_task_issues_for_reviews_of_a_large_plan(self):
         for path in (("backlog", "SKILL.md"), ("backlog", "references", "types-and-order.md")):
