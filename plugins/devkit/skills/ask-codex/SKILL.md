@@ -96,6 +96,10 @@ Threat model: personal local tool, one user. No concurrent writers. No attacker 
 user's home folder. Do not report races between two writers, symlink attacks in the home
 folder, or unusual file encodings that no person writes.
 
+Limits (tokens, money, time, size): for each limit that can stop or cut normal work, name what measures it.
+Does the target show a check with the real counter on the largest real case, and that the last step of a chain
+still has room for its whole output? A limit that rests only on an own estimate or on made-up test data is MAJOR.
+
 Severity:
 - CRITICAL: normal use breaks, data is lost, or a protection is silently removed.
 - MAJOR: a real case that a normal user meets gives a wrong result.
@@ -104,6 +108,8 @@ Severity:
 Reply: one line per finding: SEVERITY: file:line - problem - the case that shows it.
 At most 10 findings, most severe first. If nothing is CRITICAL or MAJOR, say so.
 ```
+
+Give the Opus reviewer the same `Limits` paragraph.
 
 ## After the run
 

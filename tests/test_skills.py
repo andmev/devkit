@@ -53,6 +53,15 @@ class SkillsTest(unittest.TestCase):
         self.assertEqual(body.count('-o "<store>/runs/<name>.md"'), 2)
         self.assertIn("Plan review:", body)
 
+    def test_ask_codex_reviews_check_limits_with_a_real_count(self):
+        text = self.read("ask-codex", "SKILL.md")
+        template = text.split("## Brief template")[1].split("## After the run")[0]
+        for part in ("Limits (tokens, money, time, size)", "the real counter on the largest real case",
+                     "own estimate", "that can stop or cut normal work", "the last step of a chain still has room", "is MAJOR"):
+            with self.subTest(part=part):
+                self.assertIn(part, template)
+        self.assertIn("Give the Opus reviewer the same `Limits` paragraph", text)
+
     def test_backlog_waits_with_task_issues_for_reviews_of_a_large_plan(self):
         for path in (("backlog", "SKILL.md"), ("backlog", "references", "types-and-order.md")):
             text = self.read(*path)
