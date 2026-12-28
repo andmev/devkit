@@ -78,6 +78,9 @@ If the second `mkdir` fails, another session has it: skip it, except when the fo
      - Wrong only in this project: `<store>/rules.md` (`<store>` from the line
        `devkit store: <path>` of the session context). Append a `- ` line. Create the file
        with the heading `# Project rules` if it does not exist.
+     - Is `cwd` not in a git repository? Then its sessions load no store: append the rule to the store of
+       the repository that the work was in, and add a memory note in the memory folder of `cwd` itself
+       (the slug of `cwd`) that names the full path of that `rules.md`. No such repository: only the note.
    - **Memory note.** Folder `~/.claude/projects/<slug>/memory/`. Claude Code keeps memory
      under the main checkout, also when you work in a worktree. Get the main checkout:
      `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`. The slug is that

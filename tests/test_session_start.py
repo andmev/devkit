@@ -144,6 +144,25 @@ class SessionStartTest(unittest.TestCase):
         # https://code.claude.com/docs/en/hooks.md. The rest is room for the project's rules.md.
         self.assertLess(len(self.context(rex_block="b1")), 9200)
 
+    def test_long_project_rules_do_not_push_the_context_over_the_cap(self):
+        # Over the cap Claude Code keeps only a preview, so the devkit text itself is lost.
+        for size, whole in ((5, True), (60, False)):
+            with self.subTest(size=size):
+                self.context()  # makes the store
+                with open(os.path.join(self.store, "rules.md"), "w") as f:
+                    f.write("# Project rules\n" + ("- " + "x" * 98 + "\n") * size)
+                ctx = self.context(rex_block="b1")
+                self.assertLess(len(ctx), 10000)
+                self.assertIn("## Store", ctx)
+                self.assertEqual("x" * 98 in ctx, whole)
+                if not whole:
+                    self.assertIn("read all of %s now" % os.path.join(self.store, "rules.md"), ctx)
+        self.assertIn("x" * 98, self.context(copilot=True))  # no such cap there
+
+    def test_context_says_a_queued_order_checks_the_state_of_other_work(self):
+        self.assertIn("An order that runs later (a queue) says \"check if X has landed\", never \"X has landed\"",
+                      " ".join(self.context().split()))
+
     def test_context_names_the_rex_server_rules(self):
         path = re.search(r"read `(\S+rex-servers\.md)`", self.context(rex_block="b1")).group(1)
         with open(path, encoding="utf-8") as f:

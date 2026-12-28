@@ -91,6 +91,7 @@ wrong path that you corrected at once) is part of the task:
   replacing step must not drop or change earlier output without a sign.
 - A fix order names the whole class of failing input, not only the examples, and orders a test for each
   kind (short, empty, outdated too). A kind without a test is an open point with a reason, not done.
+- An order that runs later (a queue) says "check if X has landed", never "X has landed".
 
 ## Rex
 
