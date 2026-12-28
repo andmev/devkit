@@ -85,8 +85,6 @@ class SessionStartTest(unittest.TestCase):
 
     def test_longest_realistic_context_stays_below_the_limit(self):
         os.makedirs(os.path.join(self.store, "backlog"))
-        with open(os.path.join(self.store, "rules.md"), "w") as f:
-            f.write((("- " + "A project rule of one hundred characters. " * 3)[:99] + "\n") * 10)
         with open(os.path.join(self.store, "backlog", "inbox.jsonl"), "w") as f:
             f.write('{"a": 1}\n')
         with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
@@ -99,6 +97,9 @@ class SessionStartTest(unittest.TestCase):
             self.fb, "/Users/someone/.claude/feedback").replace(
             os.path.dirname(helpers.HOOKS), "/Users/someone/.claude/plugins/cache/devkit/devkit/3.13.0")
         self.assertNotIn(helpers.ROOT, ctx)
+        # Counted here: with the long test paths the hook would name only the path of the rules.
+        ctx += "\n\n## Project rules (/Users/someone/.devkit/projects/github.com/owner/repo/rules.md)\n\n"
+        ctx += (("- " + "A project rule of one hundred characters. " * 3)[:99] + "\n") * 10
         self.assertLess(len(ctx), 9900, "the session context must stay below 10,000 characters")
 
     def test_context_has_no_agent_limit(self):
@@ -143,6 +144,38 @@ class SessionStartTest(unittest.TestCase):
         # Over 10,000 characters Claude Code gives only a path and a preview:
         # https://code.claude.com/docs/en/hooks.md. The rest is room for the project's rules.md.
         self.assertLess(len(self.context(rex_block="b1")), 9200)
+
+    def test_long_project_rules_do_not_push_the_context_over_the_cap(self):
+        # Over the cap Claude Code keeps only a preview, so the devkit text itself is lost.
+        for size, whole in ((5, True), (60, False)):
+            with self.subTest(size=size):
+                self.context()  # makes the store
+                with open(os.path.join(self.store, "rules.md"), "w") as f:
+                    f.write("# Project rules\n" + ("- " + "x" * 98 + "\n") * size)
+                ctx = self.context(rex_block="b1")
+                self.assertLess(len(ctx), 10000)
+                self.assertIn("## Store", ctx)
+                self.assertEqual("x" * 98 in ctx, whole)
+                if not whole:
+                    self.assertIn("read all of %s now" % os.path.join(self.store, "rules.md"), ctx)
+        self.assertEqual(self.context(copilot=True).count("x" * 98), 60)  # no such cap there
+
+    def test_rules_stay_whole_up_to_the_cap(self):
+        self.context()  # makes the store
+        path = os.path.join(self.store, "rules.md")
+        with open(path, "w") as f:
+            f.write("x")
+        room = 10000 - len(self.context(rex_block="b1"))
+        # Claude Code counts UTF-16 units: an emoji is two.
+        for text, whole in (("x" * room, True), ("x" * (room + 1), False), ("x" * (room - 1) + "\U0001F680", False)):
+            with self.subTest(end=text[-1], n=len(text)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(text in self.context(rex_block="b1"), whole)
+
+    def test_context_says_a_queued_order_checks_the_state_of_other_work(self):
+        self.assertIn("A queued order says \"check if X has landed\", not \"X has landed\"",
+                      " ".join(self.context().split()))
 
     def test_context_names_the_rex_server_rules(self):
         path = re.search(r"read `(\S+rex-servers\.md)`", self.context(rex_block="b1")).group(1)

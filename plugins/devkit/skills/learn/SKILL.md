@@ -78,11 +78,19 @@ If the second `mkdir` fails, another session has it: skip it, except when the fo
      - Wrong only in this project: `<store>/rules.md` (`<store>` from the line
        `devkit store: <path>` of the session context). Append a `- ` line. Create the file
        with the heading `# Project rules` if it does not exist.
+     - Wrong only in this project, but `cwd` is not in a git repository: its sessions load no store. Append
+       the rule to the store of the repository that the work was in. Also add a memory note that names the
+       full path of that `rules.md`. No such repository: the note holds the rule itself. In
+       `handled.jsonl`: action `rule` and the `rules.md`; without one, `memory` and the note. Copilot CLI
+       does not load the note: say this in the report.
+     - Keep `rules.md` short: when the session text gets too long, the hook names only its path. Then say
+       this in the report.
    - **Memory note.** Folder `~/.claude/projects/<slug>/memory/`. Claude Code keeps memory
      under the main checkout, also when you work in a worktree. Get the main checkout:
      `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`. The slug is that
      path with `/` and `.` changed to `-`. Check that `~/.claude/projects/<slug>/` exists;
      if not, list `~/.claude/projects/` and use the folder that matches the main checkout.
+     `cwd` not in a git repository: use the folder there that matches `cwd` itself.
      One file `<name>.md`:
 
      ```markdown

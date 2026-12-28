@@ -211,6 +211,14 @@ class SkillsTest(unittest.TestCase):
                        "claude/learned", "Never merge", "never change the installed plugin"):
             self.assertIn(needle, text)
 
+    def test_learn_writes_where_the_project_reads(self):
+        # A folder without git has no store: a rule in the store of another folder is never loaded there.
+        with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for needle in ("`cwd` is not in a git repository: its sessions load no store",
+                       "use the folder there that matches `cwd` itself", "names the full path of that `rules.md`"):
+            self.assertIn(needle, text)
+
     def test_ready_needs_two_reviews(self):
         with open(os.path.join(helpers.ROOT, "plugins", "devkit", "hooks", "devkit-context.md"), encoding="utf-8") as f:
             text = " ".join(f.read().split())

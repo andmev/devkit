@@ -125,12 +125,12 @@ without git there is no store, and the agent gets only the routing text.
 | `.../backlog/` | `backlog` skill: files, only when GitHub issues cannot be used |
 | `.../backlog/inbox.jsonl` | problems you reported, written by Jev, sorted by `backlog` |
 | `.../runs/` | `ask-codex` output and other run logs |
-| `.../rules.md` | project rules; the session hook shows them to the agent |
+| `.../rules.md` | project rules; the session hook shows them to the agent (only their path when the text gets too long) |
 | `~/.claude/feedback/unhappy.jsonl` | Jev records |
 | `~/.claude/feedback/handled.jsonl` | records that `learn` handled |
 | `~/.claude/feedback/jev-status.json` | result of the last Jev call (ok, no key, error) |
 | `~/.claude/CLAUDE.md` | global rules (`learn` adds lines here); Copilot gets it from the hook |
-| `~/.claude/projects/<main checkout slug>/memory/` | memory notes that `learn` writes for mild records |
+| `~/.claude/projects/<main checkout slug>/memory/` | memory notes that `learn` writes for mild records and for folders without git |
 
 A repository without an `origin` remote gets the key `local/<folder>-<root commit>`. A
 worktree uses the store of its main checkout. devkit never writes files into a project

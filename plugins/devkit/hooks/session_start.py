@@ -14,6 +14,7 @@ import lib  # noqa: E402
 import rexctx  # noqa: E402
 
 CAP = 40000
+CLAUDE_CAP = 10000  # UTF-16 units; over it Claude Code keeps only a preview: https://code.claude.com/docs/en/hooks.md
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devkit-context.md")
 REX_RUN = os.path.normpath(os.path.join(TEXT, "..", "..", "bin", "devkit-rex-run"))
 
@@ -40,18 +41,18 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
             keep.append(line)
     text = "\n".join(keep).replace("{store}", store).replace("{rex_run}", REX_RUN).replace(
         "{rex_servers}", os.path.join(os.path.dirname(TEXT), "rex-servers.md"))
-    parts = [text.strip()]
-    rules = _read(os.path.join(store, "rules.md")) if store else ""
-    if rules.strip():
-        parts.append("## Project rules (%s)\n\n%s" % (os.path.join(store, "rules.md"),
-                                                       rules.strip()))
+    path = os.path.join(store, "rules.md")
+    rules = _read(path).strip() if store else ""
+    parts = [text.strip()] + (["## Project rules (%s)\n\n%s" % (path, rules)] if rules else [])
     if harness == "copilot":
         user = _read(os.path.join(home, ".claude", "CLAUDE.md"))
         if user.strip():
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
-    return "\n\n".join(parts + [rexctx.rex_context(env, harness), jev_status(),
-                                inbox_reminder(store), learn_reminder()]).strip()
+    parts += [rexctx.rex_context(env, harness), jev_status(), inbox_reminder(store), learn_reminder()]
+    if rules and harness == "claude" and len("\n\n".join(parts).strip().encode("utf-16-le")) // 2 >= CLAUDE_CAP:
+        parts[1] = "## Project rules\n\nThey are too long for this text: read all of %s now, before other work." % path
+    return "\n\n".join(parts).strip()
 
 
 def jev_status() -> str:
