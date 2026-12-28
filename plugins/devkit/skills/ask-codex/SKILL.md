@@ -91,17 +91,17 @@ the approval, the user decides.
 You review <a plan | a diff | a bug> in <repo root>. Read-only: do not change files.
 
 Target: <plan file path | `git diff <base>...HEAD` | bug: symptom, what was tried>.
-Goal of the change: <one or two sentences>.
+Goal of the change: <one or two sentences>. Measurements and logs: <paths, or none>.
 
 Threat model: personal local tool, one user. No concurrent writers. No attacker in the
 user's home folder. Do not report races between two writers, symlink attacks in the home
 folder, or unusual file encodings that no person writes.
 
 Limits: for each limit (tokens, money, time, size) that the target adds, changes or newly loads, look in the
-target and the logs for a check with the real counter on the largest real case, and that the last step of a
+target and in the logs that the brief names for a check with the real counter on the largest real case, and that the last step of a
 chain still has room for its whole output. A plan: a task that does this check before the limit is relied on is enough.
 No such check, only an own estimate or made-up test data: a finding. MAJOR when a real case can reach the
-limit and then fails or loses its result (CRITICAL when data is lost), else MINOR.
+limit and then fails or loses its result (CRITICAL as defined below), else MINOR.
 
 Severity:
 - CRITICAL: normal use breaks, data is lost, or a protection is silently removed.
