@@ -17,6 +17,7 @@ decide what to do with each finding.
   "Plan review:") reviews the same plan.
 - A large change (a feature, several tasks, hooks, skills, shared rules): run it on the diff before you
   say that the change is ready. A fresh Opus subagent reviews the same diff.
+- In both cases give the Opus reviewer the `Limits` paragraph and the measurement paths of the brief template too.
 - You are stuck: 4 or more failed attempts at the same bug.
 
 Codex is slow (2 to 5 minutes). Do not use it for a small change (a large plan is not one).
@@ -90,11 +91,17 @@ the approval, the user decides.
 You review <a plan | a diff | a bug> in <repo root>. Read-only: do not change files.
 
 Target: <plan file path | `git diff <base>...HEAD` | bug: symptom, what was tried>.
-Goal of the change: <one or two sentences>.
+Goal of the change: <one or two sentences>. Measurements and logs: <paths, or none>.
 
 Threat model: personal local tool, one user. No concurrent writers. No attacker in the
 user's home folder. Do not report races between two writers, symlink attacks in the home
 folder, or unusual file encodings that no person writes.
+
+Limits: for each limit (tokens, money, time, size) that the target adds, changes or newly loads, look in the
+target and in the logs that the brief names for a check with the real counter on the largest real case, and that the last step of a
+chain still has room for its whole output. A plan: a task that does this check before the limit is relied on is enough.
+No such check, only an own estimate or made-up test data: a finding. MAJOR when a real case can reach the
+limit and then fails, loses its result or passes the limit unseen (CRITICAL as defined below), else MINOR.
 
 Severity:
 - CRITICAL: normal use breaks, data is lost, or a protection is silently removed.
