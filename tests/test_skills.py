@@ -67,7 +67,7 @@ class SkillsTest(unittest.TestCase):
         when = text.split("## When")[1].split("## Limit: 2 rounds")[0]
         self.assertIn("give the Opus reviewer the `Limits` paragraph", when)
         with open(os.path.join(helpers.HOOKS, "devkit-context.md"), encoding="utf-8") as f:
-            self.assertIn("with the `Limits` text of `ask-codex`", " ".join(f.read().split()))
+            self.assertIn("with `Limits` from `ask-codex`", " ".join(f.read().split()))
 
     def test_backlog_waits_with_task_issues_for_reviews_of_a_large_plan(self):
         for path in (("backlog", "SKILL.md"), ("backlog", "references", "types-and-order.md")):

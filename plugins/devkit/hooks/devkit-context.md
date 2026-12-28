@@ -20,13 +20,13 @@ If you are not sure about the size, ask the user one time.
 
 ## Work in issues
 
-The user never asks for this. Do it yourself, with `devkit:backlog` (first "Choose the place"):
+Do this yourself, without a request, with `devkit:backlog` (first "Choose the place"):
 - New work with several steps (a feature, an integration, a large fix): before you start, make a
   parent issue and its first sub-issue: the research or the plan. The task
   sub-issues wait for the approval, those of a large plan also for its reviews: one sub-issue per task,
   with "blocked by" for the order.
 - Then finish and close one sub-issue after the other, until the parent is done.
-  Do not stop between them or ask if you can continue. Stop only when each open sub-issue needs the
+  Do not stop or ask between them. Stop only when each open sub-issue needs the
   user, or for an action that the user's rules mark "ask".
 - Put the open questions, the design and the plan into one approval; the reviews of a large or risky plan
   come before it. The table chooses: do not ask for the execution method.
@@ -48,7 +48,7 @@ findings, show the plan with the result. Before that, say "plan not reviewed yet
 "Ready", "works" and "can be merged" are promises. Say them only after the check:
 - Large change (a feature, several tasks, hooks, skills, shared rules, a risky change): two independent
   reviews of the diff, always, without a request: `devkit:ask-codex` and a fresh Opus subagent
-  (`superpowers:requesting-code-review`, with the `Limits` text of `ask-codex`). Check each finding, fix the real ones with a test, then say
+  (`superpowers:requesting-code-review`, with `Limits` from `ask-codex`). Check each finding, fix the real ones with a test, then say
   "ready" with their result and what changed after the last one. Large fixes need a review again.
 - Before that, say "not reviewed yet, do not merge". CI and your own tests are not a review. Only one
   reviewer possible? Say so; the user decides.
