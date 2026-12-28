@@ -85,8 +85,6 @@ class SessionStartTest(unittest.TestCase):
 
     def test_longest_realistic_context_stays_below_the_limit(self):
         os.makedirs(os.path.join(self.store, "backlog"))
-        with open(os.path.join(self.store, "rules.md"), "w") as f:
-            f.write((("- " + "A project rule of one hundred characters. " * 3)[:99] + "\n") * 10)
         with open(os.path.join(self.store, "backlog", "inbox.jsonl"), "w") as f:
             f.write('{"a": 1}\n')
         with open(os.path.join(self.fb, "unhappy.jsonl"), "w") as f:
@@ -99,6 +97,9 @@ class SessionStartTest(unittest.TestCase):
             self.fb, "/Users/someone/.claude/feedback").replace(
             os.path.dirname(helpers.HOOKS), "/Users/someone/.claude/plugins/cache/devkit/devkit/3.13.0")
         self.assertNotIn(helpers.ROOT, ctx)
+        # Counted here: with the long test paths the hook would name only the path of the rules.
+        ctx += "\n\n## Project rules (/Users/someone/.devkit/projects/github.com/owner/repo/rules.md)\n\n"
+        ctx += (("- " + "A project rule of one hundred characters. " * 3)[:99] + "\n") * 10
         self.assertLess(len(ctx), 9900, "the session context must stay below 10,000 characters")
 
     def test_context_has_no_agent_limit(self):
@@ -157,10 +158,23 @@ class SessionStartTest(unittest.TestCase):
                 self.assertEqual("x" * 98 in ctx, whole)
                 if not whole:
                     self.assertIn("read all of %s now" % os.path.join(self.store, "rules.md"), ctx)
-        self.assertIn("x" * 98, self.context(copilot=True))  # no such cap there
+        self.assertEqual(self.context(copilot=True).count("x" * 98), 60)  # no such cap there
+
+    def test_rules_stay_whole_up_to_the_cap(self):
+        self.context()  # makes the store
+        path = os.path.join(self.store, "rules.md")
+        with open(path, "w") as f:
+            f.write("x")
+        room = 10000 - len(self.context(rex_block="b1"))
+        # Claude Code counts UTF-16 units: an emoji is two.
+        for text, whole in (("x" * room, True), ("x" * (room + 1), False), ("x" * (room - 1) + "\U0001F680", False)):
+            with self.subTest(end=text[-1], n=len(text)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(text in self.context(rex_block="b1"), whole)
 
     def test_context_says_a_queued_order_checks_the_state_of_other_work(self):
-        self.assertIn("An order that runs later (a queue) says \"check if X has landed\", never \"X has landed\"",
+        self.assertIn("A queued order says \"check if X has landed\", not \"X has landed\"",
                       " ".join(self.context().split()))
 
     def test_context_names_the_rex_server_rules(self):

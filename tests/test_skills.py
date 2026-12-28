@@ -215,8 +215,8 @@ class SkillsTest(unittest.TestCase):
         # A folder without git has no store: a rule in the store of another folder is never loaded there.
         with open(os.path.join(SKILLS, "learn", "SKILL.md"), encoding="utf-8") as f:
             text = " ".join(f.read().split())
-        for needle in ("Is `cwd` not in a git repository? Then its sessions load no store",
-                       "the memory folder of `cwd` itself", "names the full path of that `rules.md`"):
+        for needle in ("`cwd` is not in a git repository: its sessions load no store",
+                       "use the folder there that matches `cwd` itself", "names the full path of that `rules.md`"):
             self.assertIn(needle, text)
 
     def test_ready_needs_two_reviews(self):

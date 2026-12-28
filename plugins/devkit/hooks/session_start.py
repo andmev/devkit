@@ -14,7 +14,7 @@ import lib  # noqa: E402
 import rexctx  # noqa: E402
 
 CAP = 40000
-CLAUDE_CAP = 10000  # over it Claude Code keeps only a preview: https://code.claude.com/docs/en/hooks.md
+CLAUDE_CAP = 10000  # UTF-16 units; over it Claude Code keeps only a preview: https://code.claude.com/docs/en/hooks.md
 TEXT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devkit-context.md")
 REX_RUN = os.path.normpath(os.path.join(TEXT, "..", "..", "bin", "devkit-rex-run"))
 
@@ -50,7 +50,7 @@ def build_context(cwd: str, harness: str, home: str, env=None) -> str:
             note = "\n[devkit: cut at %d characters]" % CAP if len(user) > CAP else ""
             parts.append("## User rules (~/.claude/CLAUDE.md)\n\n%s%s" % (user[:CAP], note))
     parts += [rexctx.rex_context(env, harness), jev_status(), inbox_reminder(store), learn_reminder()]
-    if rules and harness == "claude" and len("\n\n".join(parts).strip()) >= CLAUDE_CAP:
+    if rules and harness == "claude" and len("\n\n".join(parts).strip().encode("utf-16-le")) // 2 >= CLAUDE_CAP:
         parts[1] = "## Project rules\n\nThey are too long for this text: read all of %s now, before other work." % path
     return "\n\n".join(parts).strip()
 
